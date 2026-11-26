@@ -27,6 +27,22 @@ The read-only `loadorder` module discovers the installed implicit masters, then 
 
 The installed probe pins the ten-plugin Steam profile. Its three light slots are Survival Mode (FE:000), Rare Curios (FE:001) and the Resource Pack (FE:002). This agrees with the order of the installed entries in both `Skyrim.ccc` and Wrye Bash's independent SE list. A different official content selection can give an ingredient a different global number. [Wrye Bash Skyrim SE order](https://github.com/wrye-bash/wrye-bash/blob/dev/Mopy/bash/game/skyrimse/__init__.py#L321-L400).
 
+## Riverwood resident and game time
+
+Embry (NPC_ 03550B, placed ACHR 03550C) is a male Nord in outfit 0B0108. The reader follows his race skeleton, outfit armor add-ons, FaceGen mesh and PKID list in Skyrim.esm. PSDT supplies hour, minute and duration in minutes. PKCU names the template. UNAM indexes its input values, PLDT/PTDA resolve locations and targets, and PNAM identifies the template procedures. His exterior marker's IDLM links to the installed civilian sway. Furniture and ownership checks distinguish usable seats from nearby beds. Breakfast uses the installed seated eating pose and right-hand bread. The evening chair and morning bench use their enabled NIF seat transforms. Sitting, getting up and materializing after a cell change all use time since arrival and time to the next package. [xEdit Skyrim definitions](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas), [NIF furniture slots](https://github.com/niftools/nifxml/blob/develop/nif.xml)
+
+| Package start | Installed package | Destination |
+|---|---|---|
+| 00:00 | 08AFC3 Sleep | Editor location in the Sleeping Giant Inn |
+| 07:00 | 08AFC5 Eat | EmbryEatMarker 08AFC4 and nearby bench 09DCE5 |
+| 08:00 | 08B827 Sandbox | EmbrySandboxMarker 08B823 and outdoor DrunkIdleMarker 08B82F |
+| 17:00 | 08AFC2 Sandbox | Sleeping Giant Inn, chair 09DCF9 |
+| Any hour | 035535 Patrol | Exterior reference 08B829. Higher-priority packages cover every minute. |
+
+Skyrim.esm's GLOB 0000003A (TimeScale, FLTV 20.0) gives 180 fixed ticks per game minute. `--start-hour 0..23` sets the initial hour and `--clock` shows HH:MM in play. The schedule in kiln-core resolves overlapping packages and samples cumulative 3D walking distance by absolute tick. Separate inn and Tamriel meshes share only the reciprocal door transition. Departure uses the source NAVM door triangle and arrival uses XTEL. Within 48 metres in the same place the civilian skeleton animates and the pose drives 18 physical capsules. Away from the player the tick advances without stepping that body. The optional v1 resident record saves the placed actor, package and tick. An F9 reload can resume between two path points.
+
+`--npc-day --shot shots/npc-day.png` checks every tick of two rebuilt days, walks into and out of the Trader using the ordinary activation handler, and reloads a private save partway through the morning journey. It also writes the inn view beside the exterior shot.
+
 ## Riverwood interiors and saves
 
 The Trader has two reciprocal exterior doors and the Sleeping Giant Inn has one. The app resolves each pair from Skyrim.esm. Each source REFR's XTEL supplies the other door, the arrival position in the destination cell, and a clockwise heading in radians. Interior scenes draw the CELL's enabled references and build collision from the same placed meshes. Entering joins the exterior worker and retires its draw and collision blocks. Returning starts a new block at the authored exit and reuses the open install index.

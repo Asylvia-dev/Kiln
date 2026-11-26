@@ -4,6 +4,9 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- Embry eats at the Sleeping Giant Inn, spends the day outside and walks back in the evening. His day continues while you are away and resumes when you load your save.
+- Start at a particular hour with `--start-hour 0..23` and add `--clock` to show the in-game time.
+- Press E within reach of Embry to see his name.
 - The bandit finds his way to you: he walks round fences, rocks and houses on Skyrim's own navigation paths, and once he has taken you on he chases you through Riverwood.
 - When you die, your body falls limp through the same physics as his, and the camera rides your head down so you see the fall and watch him from the ground.
 - Press E at Whiterun’s main gate to enter the city. Walk through the Plains District to the market, look up at Dragonsreach, and use the gate to return to the tundra.
