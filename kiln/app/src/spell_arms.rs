@@ -18,6 +18,8 @@ struct Arm {
     joints: Vec<usize>,
     shoulder: usize,
     wrist: usize,
+    wrist_slot: usize,
+    wrist_parents: Vec<usize>,
     fingers: [usize; 2],
     idle: Clip,
     charge: Clip,
@@ -81,8 +83,17 @@ impl SpellArms {
             };
             let idle = clip("idle")?;
             let current = idle.frames[0].clone();
+            let wrist = find("Hand", "Hnd")?;
+            let wrist_slot = joints.iter().position(|&j| j == wrist).ok_or("hand outside spell arm")?;
+            let mut wrist_parents = Vec::new();
+            let mut parent = nif.parent[wrist];
+            while let Some(slot) = parent.and_then(|p| joints.iter().position(|&j| j == p)) {
+                wrist_parents.push(slot);
+                parent = nif.parent[joints[slot]];
+            }
+            wrist_parents.reverse();
             let mut arm = Arm {
-                shoulder: find("UpperArm", "Uar")?, wrist: find("Hand", "Hnd")?,
+                shoulder: find("UpperArm", "Uar")?, wrist, wrist_slot, wrist_parents,
                 fingers: [find("Finger10", "F10")?, find("Finger40", "F40")?],
                 prev: current.clone(), current, active: false, clock: 0.0,
                 idle, charge: clip("precharge")?, ready: clip("readyloop")?,
@@ -146,13 +157,23 @@ impl SpellArms {
             if let HandPose::SpellCharge(f) = pose {
                 let u = ((f - 0.65) / 0.35).clamp(0., 1.);
                 if u > 0. {
+                    let parent = |joints: &[Joint]| arm.wrist_parents.iter()
+                        .fold(Quat::IDENTITY, |q, &slot| q * joints[slot].rotation);
+                    let cupped = parent(&arm.current) * arm.current[arm.wrist_slot].rotation;
                     let at = u * arm.launch * (arm.release.frames.len() - 1) as f32;
                     let (a, b) = (at.floor() as usize, at.ceil() as usize);
                     let weight = 0.58 * u * u * (3. - 2. * u);
-                    for (slot, joint) in arm.current.iter_mut().enumerate() {
+                    for (slot, joint) in arm.current[..arm.wrist_slot].iter_mut().enumerate() {
                         let take = arm.release.frames[a][slot].between(arm.release.frames[b][slot], at.fract());
                         *joint = joint.between(take, weight);
                     }
+                    // Carry the elbow forward, keeping the cupped palm and its charge
+                    // visible until the hand opens and turns outward on release.
+                    let slot = arm.wrist_slot;
+                    let releasing = arm.release.frames[a][slot].rotation
+                        .slerp(arm.release.frames[b][slot].rotation, at.fract());
+                    let ready = parent(&arm.current).inverse() * cupped;
+                    arm.current[slot].rotation = ready.slerp(releasing, 0.7 * weight);
                 }
             }
             let aim = aims[side].normalize_or(Vec3::Y);

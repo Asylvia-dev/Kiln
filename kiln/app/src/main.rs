@@ -1885,6 +1885,9 @@ impl App {
                 // What the blade met: bracers and boots are leather, the rest is flesh.
                 self.sound(if leather { 3 } else { 2 }, (0.35 + 0.65 * s / 1.5).min(1.0), (0.94, 2100.0), pan);
             }
+            fight::Event::LowMagicka { cost, available } => {
+                if let Some(hud) = &mut self.hud { hud.notice(&format!("Spell needs {cost:.1} magicka   ·   {available:.1} available")); }
+            }
             fight::Event::Clash { strength: s, pan } => {
                 self.hitstop = (0.02 + 0.03 * s) * self.tune.value.hitstop;
                 self.sound(3, (0.45 + 0.55 * s / 1.5).min(1.0), (1.05, 1800.0), pan);

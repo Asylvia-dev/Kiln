@@ -224,7 +224,11 @@ impl Scene<'_> {
                 body.tick(self.ground, 0.0, 0.0, self.yaw, 0);
                 let mut you = fight::You { body: &mut body, swing: &mut swing, cut_aim: &mut cut_aim, last_pose: &mut last,
                     landed: &mut landed, cam_yaw: self.yaw, cam_pitch: 0.0, sprint_held: false };
-                casting.tick(&mut b, &mut you, self.ground, &t, [V3::Z, V3::Y]);
+                let events = casting.tick(&mut b, &mut you, self.ground, &t, [V3::Z, V3::Y]);
+                if k == 36 {
+                    assert!(events.iter().any(|e| matches!(e, fight::Event::LowMagicka { cost, available }
+                        if *cost == expensive.cost() && *available == pool - *cost)));
+                }
                 if k == 0 { assert!(swing.block_engaged() && casting.has_sword()); }
                 if k == 1 { assert!(swing.block_engaged() && b.rd.phys.bodies[b.sword.body].radius == 0.0); }
                 if k == 2 {

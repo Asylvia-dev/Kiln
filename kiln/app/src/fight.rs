@@ -71,6 +71,7 @@ pub enum Event {
     Clash { strength: f32, pan: f32 },
     /// You were knocked off balance: your swing is cut short and your feet pushed.
     YouStaggered,
+    LowMagicka { cost: f32, available: f32 },
     FoeDown,
     YouDown,
     Restart,

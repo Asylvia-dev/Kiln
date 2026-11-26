@@ -63,8 +63,11 @@ impl SpellFrame {
             let side = axis.any_orthonormal_vector();
             for j in 0..4 {
                 let angle = (phase + strength * 0.8 + j as f32 * 0.25) * std::f32::consts::TAU;
-                let pos = center + r * (side * angle.cos() + axis.cross(side) * angle.sin());
-                self.sprites.push(Instance::new(pos, r * 0.17, color, 2.8 * power, axis, phase));
+                // Energy gathers around the fingers before it reaches the palm.
+                // The near half of the spiral remains visible from behind the glove.
+                let ring = side * angle.cos() + axis.cross(side) * angle.sin();
+                let pos = palm + r * (ring * 1.20 + axis * (0.82 * angle.sin() - 0.12));
+                self.sprites.push(Instance::new(pos, r * 0.26, color, 2.8 * power, axis, phase));
             }
             self.lights.push(Instance::new(center, 0.42 + strength * 0.45, color, 3.0 * power, axis, phase));
         }
@@ -75,7 +78,7 @@ impl SpellFrame {
         let direction = (current - previous).try_normalize().unwrap_or(-Vec3::Z);
         let r = radius.max(0.035);
         let color = effects.first().map_or(Vec3::ONE, |e| hue(e.kind));
-        self.models.push((Art::Projectile(projectile), Instance::new(center, r * 1.6, color, 3.6, direction, random(seed, 0))));
+        self.models.push((Art::Projectile(projectile), Instance::new(center, r, color, 3.6, direction, random(seed, 0))));
         self.sprites.push(Instance::new(center, r * 0.86, color, 3.4, direction, random(seed, 1)));
         for (i, effect) in effects.iter().enumerate() {
             let color = hue(effect.kind);
@@ -118,7 +121,7 @@ impl SpellFrame {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ModelVertex { position: [f32; 3], uv: [f32; 2], color: [f32; 4], billboard: [f32; 3] }
+struct ModelVertex { position: [f32; 3], uv: [f32; 2], color: [f32; 4], billboard: [f32; 3], fixed_axis: [f32; 3] }
 
 struct Part { vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32, texture: wgpu::BindGroup }
 struct Batch {
@@ -141,7 +144,7 @@ impl Renderer {
     pub(super) fn new(d: &wgpu::Device, globals: &wgpu::Buffer) -> Self {
         let shader = shader(d, "spell", include_str!("spell.wgsl"));
         let attr = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let mesh = wgpu::vertex_attr_array![3 => Float32x3, 4 => Float32x2, 5 => Float32x4, 6 => Float32x3];
+        let mesh = wgpu::vertex_attr_array![3 => Float32x3, 4 => Float32x2, 5 => Float32x4, 6 => Float32x3, 7 => Float32x3];
         let ins = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attr };
         let vert = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<ModelVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &mesh };
         let build = |vs, fs, buffers: &[wgpu::VertexBufferLayout], depth_compare| {

@@ -47,14 +47,23 @@ fn vary(s: Source) -> Vary {
     let soft = smoothstep(0.0,max(i.source.w*0.55,0.015),clearance);
     return vec4((i.radiance * (mask*mask + hot*2.2) + dot(i.radiance,vec3(0.17))*hot*hot)*soft, 0.);
 }
-@vertex fn vs_model(s: Source, @location(3) position: vec3<f32>, @location(4) uv: vec2<f32>, @location(5) color: vec4<f32>, @location(6) billboard: vec3<f32>) -> Vary {
+@vertex fn vs_model(s: Source, @location(3) position: vec3<f32>, @location(4) uv: vec2<f32>, @location(5) color: vec4<f32>, @location(6) billboard: vec3<f32>, @location(7) fixed_axis: vec3<f32>) -> Vary {
     var v = vary(s);
     let forward = s.axis_phase.xyz;
     let ref_up = select(vec3(0.,1.,0.),vec3(0.,0.,1.),abs(forward.y)>0.95);
     let right = normalize(cross(forward,ref_up));
     let up = cross(right,forward);
-    let camera_facing = (transpose(g.view)*vec4(billboard,0.)).xyz;
-    let world = s.center_size.xyz + (right*position.x + forward*position.y + up*position.z + camera_facing)*s.center_size.w;
+    let basis = mat3x3(right,forward,up);
+    var facing = (transpose(g.view)*vec4(billboard,0.)).xyz;
+    if (dot(fixed_axis,fixed_axis) > 0.5) {
+        let axis = basis * fixed_axis;
+        let side = cross(axis,g.cam_pos.xyz-s.center_size.xyz);
+        // End-on the trail foreshortens behind the rigid camera-facing head.
+        var lateral = right;
+        if (dot(side,side)>1e-8) { lateral = normalize(side); }
+        facing = lateral*billboard.x + cross(lateral,axis)*billboard.z;
+    }
+    let world = s.center_size.xyz + (basis*position + facing)*s.center_size.w;
     v.p = g.view_proj * vec4(world,1.);
     v.uv = uv;
     v.radiance *= color.rgb * color.a;

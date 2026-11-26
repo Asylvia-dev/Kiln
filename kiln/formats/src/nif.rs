@@ -13,7 +13,7 @@ pub struct Shape {
     pub colors: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
     /// Pivot and orientation for camera-facing effect art, in mesh root space.
-    pub billboard: Option<Xf>,
+    pub billboard: Option<(Xf, u16)>,
     /// An animated effect material can be transparent in its dormant bind pose.
     pub effect_controller: bool,
     /// SSE BSSubIndexTriShape segments, in index offsets. Empty segments keep their slot.
@@ -321,9 +321,13 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 let active = if b.kind == "NiLODNode" { 0 } else { c.u32()? as usize };
                 children = children.get(active).copied().into_iter().collect();
             }
+            let facing = if effect_art && b.kind == "NiBillboardNode" {
+                let effects = c.u32()? as usize;
+                c.skip(effects * 4)?;
+                Some((xf, c.u16()?)) // BillboardMode follows NiNode children and effects.
+            } else { billboard };
             for ch in children {
                 if ch >= 0 {
-                    let facing = if effect_art && b.kind == "NiBillboardNode" { Some(xf) } else { billboard };
                     stack.push((ch as usize, xf, facing));
                 }
             }

@@ -70,13 +70,20 @@ pub(super) fn load(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, records:
                 let opacity = if s.effect_controller && s.mat.alpha == 0.0 { 1.0 } else { s.mat.alpha };
                 let alpha = if s.mat.flags1 & 8 != 0 { c[3] } else { 1.0 };
                 let rgb = if s.mat.vertex_colors() { Vec3::new(c[0], c[1], c[2]) } else { Vec3::ONE };
-                let (position, billboard) = if let Some(node) = s.billboard {
+                let (position, billboard, fixed_axis) = if let Some((node, mode)) = s.billboard {
                     let pivot = Vec3::from_array(node.t);
                     // Invert the stored node rotation, preserving authored scale in the delta.
                     let inverse = glam::Mat3::from_cols_array_2d(&node.m);
-                    (pivot, inverse * (Vec3::from_array(p) - pivot))
-                } else { (Vec3::from_array(p), Vec3::ZERO) };
+                    let local = inverse * (Vec3::from_array(p) - pivot);
+                    if mode == 1 || mode == 9 {
+                        // NiBillboard ROTATE_ABOUT_UP keeps local Y fixed. On Fireball and
+                        // Ice Spike that is the missile axis, including the authored long tail.
+                        let axis = Vec3::from_array(node.rotate([0., 1., 0.]));
+                        (pivot + axis * local.y, Vec3::new(local.x, 0., local.z), axis)
+                    } else { (pivot, local, Vec3::ZERO) }
+                } else { (Vec3::from_array(p), Vec3::ZERO, Vec3::ZERO) };
                 ModelVertex { position: (position / extent).to_array(), billboard: (billboard / extent).to_array(), uv,
+                    fixed_axis: fixed_axis.to_array(),
                     color: (rgb * tint).extend(alpha * opacity).to_array() }
             }).collect();
             let buffer = |name, usage, contents: &[u8]| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(name), usage, contents });

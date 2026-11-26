@@ -217,9 +217,11 @@ impl Casting {
             if !dead {
                 for (i, spells) in pending.into_iter().enumerate() {
                     for spell in spells {
-                        if let Action::Cast(bolt) = self.caster.launch(spell, self.palms[i], tune_magic) {
-                            self.bolts.push(bolt);
-                            spent = true;
+                        let cost = spell.cost();
+                        match self.caster.launch(spell, self.palms[i], tune_magic) {
+                            Action::Cast(bolt) => { self.bolts.push(bolt); spent = true; }
+                            Action::InsufficientMagicka => events.push(fight::Event::LowMagicka { cost, available: self.caster.magicka }),
+                            _ => {}
                         }
                     }
                 }
