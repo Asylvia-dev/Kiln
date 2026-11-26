@@ -273,6 +273,9 @@ fn smoothness(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>, st
             if turn > 0.0 { face = yaw0 + 0.45 * (turn * clock).sin(); }
             if him { Input::default() } else { Input { mz, sprint, face: Some(face), ..Input::default() } }
         };
+        // Standing first: how high the hips ride at rest, against which the walk is compared.
+        for k in 0..40 { let dt = frame_dt(k); a.render_step(&mut p, Input { face: Some(heading), ..Input::default() }, dt); }
+        let standing = { let t = tracked(a, &p, p.body.acc / DT); if him { t[8].y - a.fight().foe.walker.feet(1.0).y } else { t[7].y + p.body.eye(1.0).y + 0.3 - p.body.feet(1.0).y } };
         // Start moving first: the measurement is of steady walking, not of the first step.
         for k in 0..60 { let dt = frame_dt(k); let inp = input(dt); a.render_step(&mut p, inp, dt); }
         let mut series: Vec<Vec<(f32, Vec3)>> = vec![Vec::new(); 11];
@@ -315,8 +318,12 @@ fn smoothness(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>, st
         // not yet held to the limit (see docs/DECISIONS.md).
         let gentle = label.contains("step");
         let drop = step.filter(|_| label.contains("step")).map(|(_, d)| format!(" (a {d:.2} m step)")).unwrap_or_default();
-        println!("{} {label}{drop} drawn at an uneven 144 Hz over {} frames{}: the largest frame-to-frame jolt is {:.2} m/s ({}, frame {}; limit {limit}); {}; hips {mean:.3} m above the feet, {:.3} m peak to peak; a planted boot pulled the hips down past their spring on {clamps} ticks", if gentle && !pass { "NOTE" } else { verdict(pass) }, series[0].len(), if blocked { " (until the ground stopped you)" } else { "" }, worst.0 .0, worst.1, worst.0 .1, all.join(", "), hi - lo);
-        ok &= pass || gentle;
+        // How far the sword hand travels up and down in view while moving (smooth or not).
+        let travel = { let (l, h) = series[if him { 5 } else { 0 }].iter().fold((f32::MAX, f32::MIN), |(l, h), s| (l.min(s.1.y), h.max(s.1.y))); h - l };
+        let note = if gentle && !pass { if worst.0 .0 < 2.5 { "NOTE" } else { "FAIL" } } else { verdict(pass) };
+        println!("{note} {label}{drop} drawn at an uneven 144 Hz over {} frames{}: the largest frame-to-frame jolt is {:.2} m/s ({}, frame {}; limit {limit}); {}; the sword hand rises and falls {:.3} m{}; hips {mean:.3} m above the feet ({standing:.3} m standing), {:.3} m peak to peak; a planted boot pulled the hips down past their spring on {clamps} ticks", series[0].len(), if blocked { " (until the ground stopped you)" } else { "" }, worst.0 .0, worst.1, worst.0 .1, all.join(", "), travel, if him { " in the world" } else { " in view" }, hi - lo);
+        // The step is reported against a ceiling halfway to master's 4.1 m/s, so a slide back fails.
+        ok &= pass || (gentle && worst.0 .0 < 2.5);
         if let Some(out) = shot {
             let name = label.replace(' ', "-");
             film(w, a, &frames, &out.replace(".png", &format!("-gait-{name}.png")), Some(0.0), Some(!him));

@@ -656,7 +656,8 @@ pub fn you_drawn(b: &Bandit, body: &Body, cut_aim: &CutAim, cam_yaw: f32, cam_pi
     let aim = cut_aim.render(sword::view_basis(cam_yaw, cam_pitch), alpha);
     let yaw = player_body::heading(aim);
     let physical = b.sword.pose(&b.rd, alpha);
-    let sword = if carry_aim { b.carry.drawn(physical, to_local(b.rd.origin, body.eye(alpha)), aim, alpha) } else { physical };
+    // A blade held against a body, a guard or a wall stays where the contact holds it.
+    let sword = if carry_aim && !b.rd.phys.in_contact(b.sword.body) { b.carry.drawn(physical, to_local(b.rd.origin, body.eye(alpha)), aim, alpha) } else { physical };
     let (pose, _) = player.pose(feet, yaw, b.rd.origin, sword.0, sword.1, alpha);
     Some(YouDrawn { pose, feet, yaw, sword })
 }
