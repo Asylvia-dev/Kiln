@@ -120,7 +120,7 @@ enum Job {
 
 struct Prepared {
     tile: Tile,
-    data: Result<Option<(GpuChunk, Collision)>, String>,
+    data: Result<Option<(GpuChunk, Option<Collision>)>, String>,
     read: Duration,
     upload: Duration,
 }
@@ -161,7 +161,13 @@ impl Stream {
                         Job::Load(tile) | Job::Upgrade(tile) => {
                             let upgrade = matches!(job, Job::Upgrade(_));
                             let start = Instant::now();
-                            let cpu = files.load_chunk(tile.centre.0, tile.centre.1, tile.radius);
+                            let cpu = files.load_chunk_scene(tile.centre.0, tile.centre.1, tile.radius).map(|chunk| {
+                                chunk.map(|scene| {
+                                    // A material refresh keeps the resident tile's collision grid.
+                                    let ground = (!upgrade).then(|| Collision::build(&scene));
+                                    (scene, ground)
+                                })
+                            });
                             let read = start.elapsed();
                             let upload = Instant::now();
                             let data = cpu.map_err(|e| e.to_string()).map(|chunk| {
@@ -244,9 +250,9 @@ impl Stream {
                         let spare = gpu.upgrade_chunk(tile.centre, chunk);
                         println!("kiln: exterior {:?} textures re-prepared at {edge} px, {}", tile.centre,
                             if spare.as_ref().is_some_and(|s| s.texture_edge() == edge) { "kept the live copy" } else { "swapped in" });
-                        self.send(Job::Retire(spare, Some(collision)))?
+                        self.send(Job::Retire(spare, collision))?
                     }
-                    Ok(Some((chunk, collision))) if tile.distance(pos) <= KEEP_M => {
+                    Ok(Some((chunk, Some(collision)))) if tile.distance(pos) <= KEEP_M => {
                         let bytes = chunk.upload_bytes();
                         let start = Instant::now();
                         gpu.publish_chunk(tile.centre, chunk);
@@ -264,7 +270,7 @@ impl Stream {
                         });
                     }
                     Ok(Some((chunk, collision))) => {
-                        self.send(Job::Retire(Some(chunk), Some(collision)))?
+                        self.send(Job::Retire(Some(chunk), collision))?
                     }
                     Ok(None) => {
                         self.unavailable.insert(tile);

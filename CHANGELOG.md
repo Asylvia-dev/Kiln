@@ -4,6 +4,8 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- Walk past the textured lighthouse, boardwalks and houses of Seyda Neen with `--world morrowind`.
+- Explore the wooded shore at the Imperial Prison sewer exit with `--world oblivion`. Both worlds accept `--cell X Y` and use your usual movement controls.
 - Walk through the doors of the Riverwood Trader and Sleeping Giant Inn and return where Skyrim places you outside.
 - Press E to take a loose item in reach. Its name appears on screen and I browses what you carry. E still shoves when there is nothing to activate.
 - F5 saves your place and inventory. F9 or `--load <file>` brings you back with the same items in your pack and their old spots empty.
