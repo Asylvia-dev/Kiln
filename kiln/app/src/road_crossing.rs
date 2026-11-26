@@ -211,6 +211,8 @@ pub(crate) struct PresentTimes {
     pub acquired: Instant,
     pub rendered: Instant,
     pub end: Instant,
+    /// Streamed tiles resident when the frame was drawn.
+    pub tiles: usize,
 }
 
 struct Frame {
@@ -224,6 +226,8 @@ struct Frame {
     acquire: Duration,
     draw_submit: Duration,
     present: Duration,
+    tiles: usize,
+    scene_bytes: u64,
 }
 
 struct Integration {
@@ -232,16 +236,18 @@ struct Integration {
     tile: (i32,i32),
     prepare: Duration,
     publish: Duration,
+    upload: u64,
 }
 
 enum Recording {
     Cobbles(Vec<Sample>),
     Regional(Vec<crate::region_routes::Sample>),
+    Trip(crate::road_trip::Recording),
 }
 
 impl Recording {
     fn len(&self) -> usize {
-        match self { Self::Cobbles(v) => v.len(), Self::Regional(v) => v.len() }
+        match self { Self::Cobbles(v) => v.len(), Self::Regional(v) => v.len(), Self::Trip(r) => r.trace.len() }
     }
 
     fn pose(&self, tick: usize) -> (Vec3, f32) {
@@ -251,13 +257,28 @@ impl Recording {
                 let p = v[tick].p;
                 (Vec3::new(p.x,p.y,p.z),p.yaw)
             }
+            Self::Trip(r) => (r.trace[tick].feet(), r.trace[tick].yaw),
         }
+    }
+
+    fn flags(&self, tick: usize) -> u32 {
+        match self { Self::Trip(r) => r.trace[tick].flags, _ => 0 }
     }
 
     fn validate(&self, ground: &Collision, p: &PState, tick: usize) -> Result<f32,String> {
         match self {
             Self::Cobbles(v) => compare(ground,p,tick,&v[tick]).map_err(|e| e.to_string()),
             Self::Regional(v) => v[tick].validate(ground,*p,tick),
+            Self::Trip(r) => {
+                let expected = &r.trace[tick];
+                let got = crate::road_trip::observe(ground, *p, expected.yaw, expected.flags)
+                    .ok_or_else(|| format!("tick {tick}: no streamed ground under the feet at {:?}", (p.x, p.z)))?;
+                let error = expected.difference(&got);
+                if error > crate::road_trip::LIMIT || !expected.state_matches(p) {
+                    return Err(format!("tick {tick}: {error:.4} m from the direct load, expected {expected:?}, got {got:?}"));
+                }
+                Ok(error)
+            }
         }
     }
 }
@@ -295,6 +316,26 @@ impl RoadReplay {
         let (source, incoming) = trip.tiles();
         let label = format!("regional {} {region:?}", trip.mode);
         Ok((source,Self::recorded(Recording::Regional(trip.trace),trip.entry,trip.back,incoming,label)))
+    }
+
+    /// The whole road: three round trips from Riverwood's block to the meadery and back.
+    /// The outbound crossing is the first step out of the starting block; the return is the
+    /// first step back into it on the way home from the first trip.
+    pub(crate) fn trip(files: &world::WorldFiles, start: crate::stream::Tile) -> Result<Self, String> {
+        let t = Instant::now();
+        let (lo, hi) = crate::road_trip::route_cells();
+        let direct = files.load_collision_rect(lo, hi).map_err(|e| e.to_string())?;
+        let rec = crate::road_trip::record(&direct)?;
+        let inside = |s: &crate::road_trip::Sample| {
+            let (x, y) = crate::road_trip::cell(s);
+            (x - start.centre.0).abs() <= start.radius && (y - start.centre.1).abs() <= start.radius
+        };
+        let outbound = rec.trace.iter().position(|s| !inside(s)).ok_or("the road never leaves the starting block")?;
+        let returning = outbound + rec.trace[outbound..].iter().position(inside).ok_or("the road never returns to the starting block")?;
+        let first = crate::road_trip::cell(&rec.trace[outbound]);
+        println!("kiln: recorded the whole road on a direct load in {:.2} s: {} ticks, {} cell crossings, leaving block {:?} at tick {outbound} into {first:?}",
+            t.elapsed().as_secs_f64(), rec.trace.len() - 1, rec.crossings().len(), start.centre);
+        Ok(Self::recorded(Recording::Trip(rec), outbound, returning, first, "whole road".into()))
     }
 
     pub(crate) fn whiterun(files: &world::WorldFiles) -> Result<Self, String> {
@@ -344,15 +385,16 @@ impl RoadReplay {
         Ok(())
     }
 
-    pub(crate) fn next_input(&self) -> Option<f32> {
+    /// The next recorded heading and movement flags (sprint), once the first frame is up.
+    pub(crate) fn next_input(&self) -> Option<(f32, u32)> {
         self.first_present?;
-        (self.tick + 1 < self.trace.len()).then(|| self.trace.pose(self.tick + 1).1)
+        (self.tick + 1 < self.trace.len()).then(|| (self.trace.pose(self.tick + 1).1, self.trace.flags(self.tick + 1)))
     }
 
     pub(crate) fn blocked(&mut self) { self.blocked += 1; }
 
-    pub(crate) fn integration(&mut self, tile: (i32,i32), prepare: Duration, publish: Duration) {
-        self.integrations.push(Integration { frame: self.presents + 1, tick: self.tick, tile, prepare, publish });
+    pub(crate) fn integration(&mut self, tile: (i32,i32), prepare: Duration, publish: Duration, upload: u64) {
+        self.integrations.push(Integration { frame: self.presents + 1, tick: self.tick, tile, prepare, publish, upload });
     }
 
     pub(crate) fn validate(&mut self, ground: &Collision, p: &PState) -> Result<(), String> {
@@ -367,6 +409,15 @@ impl RoadReplay {
             if let Recording::Cobbles(trace) = &self.trace {
                 check_seam(ground, trace, tick).map_err(|e| e.to_string())?;
                 check_waypoints(ground)?;
+            }
+        }
+        if let Recording::Trip(r) = &self.trace {
+            let (before, now) = (&r.trace[tick - 1], &r.trace[tick]);
+            if crate::road_trip::cell(before) != crate::road_trip::cell(now) {
+                crate::road_trip::check_seam(ground, before.feet(), Vec3::new(p.x, p.y, p.z)).map_err(|e| format!("tick {tick}: {e}"))?;
+            }
+            if let Some(i) = now.waypoint {
+                crate::road_trip::check_waypoint(ground, i as usize).map_err(|e| format!("tick {tick}: {e}"))?;
             }
         }
         self.worst = self.worst.max(error);
@@ -385,7 +436,7 @@ impl RoadReplay {
                 tick_after: self.tick, blocked: std::mem::take(&mut self.blocked),
                 before_redraw: times.redraw - before, update: times.acquire - times.redraw,
                 acquire: times.acquired - times.acquire, draw_submit: times.rendered - times.acquired,
-                present: times.end - times.rendered });
+                present: times.end - times.rendered, tiles: times.tiles, scene_bytes });
         }
         self.last_tick = self.tick;
         let start = *self.first_present.get_or_insert(now);
@@ -431,7 +482,49 @@ impl RoadReplay {
                 percentile(50), percentile(95), percentile(99), ms(durations[n - 1]));
         };
         times("whole run incl. 1 s tail", self.frames.iter().collect());
-        let labels = if matches!(self.trace,Recording::Cobbles(_)) { ["north","south"] } else { ["outbound","return"] };
+        if let Recording::Trip(r) = &self.trace {
+            let last = r.trace.len() - 1;
+            let travel: Vec<&Frame> = self.frames.iter().filter(|f| f.tick_before < last).collect();
+            let fast = travel.iter().filter(|f| f.duration <= Duration::from_micros(16700)).count();
+            println!("road travel frames within 16.7 ms: {fast} of {} ({:.2}%)", travel.len(), 100.0 * fast as f64 / travel.len().max(1) as f64);
+            let mut first = 0;
+            for (k, legs) in r.leg_ends.chunks(2).enumerate() {
+                let end = legs[legs.len() - 1];
+                let kind = if k == 0 { "first visit" } else { "repeat" };
+                times(&format!("round trip {} ({kind}, ticks {first}..={end})", k + 1),
+                    self.frames.iter().filter(|f| f.tick_after >= first && f.tick_before <= end).collect());
+                first = end + 1;
+            }
+            let crossings = r.crossings();
+            let mut windows = std::collections::BTreeSet::new();
+            for &t in &crossings {
+                let (lo, hi) = (t.saturating_sub(30), t + 30);
+                let window: Vec<&Frame> = self.frames.iter().filter(|f| f.tick_after >= lo && f.tick_before <= hi).collect();
+                windows.extend(window.iter().map(|f| f.number));
+                if let Some(worst) = window.iter().map(|f| f.duration).max().filter(|&d| d > Duration::from_micros(16700)) {
+                    println!("road crossing at tick {t}, {:?} -> {:?}: worst present interval {:.2} ms",
+                        crate::road_trip::cell(&r.trace[t - 1]), crate::road_trip::cell(&r.trace[t]), ms(worst));
+                }
+            }
+            times(&format!("at {} cell crossings (ticks within 30 of each)", crossings.len()),
+                self.frames.iter().filter(|f| windows.contains(&f.number)).collect());
+            let mut by_tiles = std::collections::BTreeMap::<usize, Vec<&Frame>>::new();
+            for f in &travel { by_tiles.entry(f.tiles).or_default().push(f); }
+            for (tiles, frames) in by_tiles {
+                times(&format!("with {tiles} streamed tiles resident"), frames);
+            }
+            let prepare: Duration = self.integrations.iter().map(|e| e.prepare).sum();
+            let slowest = self.integrations.iter().map(|e| e.prepare).max().unwrap_or_default();
+            let upload: u64 = self.integrations.iter().map(|e| e.upload).sum();
+            let largest = self.integrations.iter().map(|e| e.upload).max().unwrap_or_default();
+            println!("road worker: {} tiles published, CPU preparation {:.1} s in all, slowest {:.0} ms; uploads {:.0} MiB in all, largest {:.0} MiB",
+                self.integrations.len(), prepare.as_secs_f64(), ms(slowest), upload as f64 / 1048576.0, largest as f64 / 1048576.0);
+            if let Some((working, private, peak)) = crate::road_trip::process_memory() {
+                println!("road process memory at finish: working set {:.0} MiB, private {:.0} MiB, peak working set {:.0} MiB",
+                    working as f64 / 1048576.0, private as f64 / 1048576.0, peak as f64 / 1048576.0);
+            }
+        }
+        let labels =if matches!(self.trace,Recording::Cobbles(_)) { ["north","south"] } else { ["outbound","return"] };
         for (label, tick) in [(labels[0], self.outbound), (labels[1], self.returning)] {
             let (lo, hi) = (tick.saturating_sub(30), tick + 30);
             times(&format!("{label} crossing tick {tick} (ticks {lo}..{hi})"),
@@ -439,9 +532,11 @@ impl RoadReplay {
         }
         for frame in self.frames.iter().filter(|f| f.duration > Duration::from_micros(33300)) {
             let publish: Duration = self.integrations.iter().filter(|e| e.frame == frame.number).map(|e| e.publish).sum();
-            println!("road frame {}: {:.2} ms, ticks {}..{}, blocked steps {}, CPU ms: before redraw {:.2}, update/stream {:.2} (publish {:.2}), surface acquire {:.2}, draw+submit {:.2}, present {:.2}",
+            let feet = self.trace.pose(frame.tick_after.min(self.trace.len() - 1)).0;
+            println!("road frame {}: {:.2} ms, ticks {}..{}, blocked steps {}, CPU ms: before redraw {:.2}, update/stream {:.2} (publish {:.2}), surface acquire {:.2}, draw+submit {:.2}, present {:.2}; {} tiles, {:.0} MiB tracked, feet X/Z ({:.1}, {:.1})",
                 frame.number, ms(frame.duration), frame.tick_before, frame.tick_after, frame.blocked,
-                ms(frame.before_redraw), ms(frame.update), ms(publish), ms(frame.acquire), ms(frame.draw_submit), ms(frame.present));
+                ms(frame.before_redraw), ms(frame.update), ms(publish), ms(frame.acquire), ms(frame.draw_submit), ms(frame.present),
+                frame.tiles, frame.scene_bytes as f64 / 1048576.0, feet.x, feet.z);
         }
         if self.tick + 1 != self.trace.len() {
             return Err(format!("route stopped at tick {} of {}, {blocked} blocked steps", self.tick, self.trace.len() - 1));

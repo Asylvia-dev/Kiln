@@ -1,9 +1,14 @@
 //! The whole road: from Riverwood's bridge to Honningbrew Meadery's door and home, three times.
 //! The route is recorded once on a direct collision load. The gate replays the same inputs
 //! through the game's streaming worker and compares every tick with that load.
-use crate::{collision::Collision, world, Body, DT, FLAG_SPRINT};
+use crate::gpu::{tile, write_png, Camera, Gpu};
+use crate::stream::{Stream, Tile};
+use crate::{collision::Collision, world, Body, DT, EYE, FLAG_SPRINT};
 use glam::{Vec2, Vec3};
 use kiln_core::player::{Ground, PState};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Streamed and direct ground must agree within 2 cm, well below the 0.45 m step.
 pub(crate) const LIMIT: f32 = 0.02;
@@ -375,6 +380,239 @@ pub(crate) fn process_memory() -> Option<(u64, u64, u64)> {
 
 const MIB: f64 = 1048576.0;
 
+/// Normal play's first block around Riverwood.
+pub(crate) const START: Tile = Tile { centre: (5, -11), radius: 3 };
+
+pub(crate) fn offscreen_gpu() -> Result<Gpu, String> {
+    let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    })).ok_or("no offscreen GPU adapter")?;
+    Ok(Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb))
+}
+
+/// The recorded road replayed through the game's streaming worker on an offscreen GPU, from
+/// normal play's Riverwood block. Before each tick the worker gets every tile it wants at
+/// that position, and the fade clock follows simulated time, so a run does not depend on how
+/// fast this machine is. Whether the worker keeps up in real time is the window bench's job.
+pub(crate) struct Replayer {
+    pub rec: Recording,
+    direct_seams: BTreeMap<usize, Vec<(SeamSide, SeamSide)>>,
+    pub gpu: Gpu,
+    pub ground: Collision,
+    pub stream: Stream,
+    pub body: Body,
+    clock: f32,
+    /// (tick, tile, worker preparation time) for every published tile.
+    pub loads: Vec<(usize, Tile, Duration)>,
+    pub worst: f32,
+    pub worst_seam: f32,
+}
+
+impl Replayer {
+    pub(crate) fn new(data: &Path) -> Result<Self, String> {
+        let files = world::WorldFiles::open(data).map_err(|e| e.to_string())?;
+        let (lo, hi) = route_cells();
+        let direct = files.load_collision_rect(lo, hi).map_err(|e| e.to_string())?;
+        for i in 0..ROUTE.len() {
+            check_waypoint(&direct, i).map_err(|e| format!("direct load: {e}"))?;
+        }
+        let rec = record(&direct)?;
+        let mut direct_seams = BTreeMap::new();
+        for t in rec.crossings() {
+            let seam = check_seam(&direct, rec.trace[t - 1].feet(), rec.trace[t].feet()).map_err(|e| format!("direct load, tick {t}: {e}"))?;
+            direct_seams.insert(t, seam);
+        }
+        println!("road trip: {} waypoints, {} ticks, {} cell crossings, legs end at {:?}; direct load {lo:?}..{hi:?}, {} triangles",
+            ROUTE.len(), rec.trace.len() - 1, direct_seams.len(), rec.leg_ends, direct.triangle_count());
+        drop(direct);
+        let mut gpu = offscreen_gpu()?;
+        let mut uploader = gpu.stream_uploader();
+        let scene = files.load_start(START.centre.0, START.centre.1, START.radius).map_err(|e| e.to_string())?;
+        gpu.set_chunk(START.centre, uploader.prepare(&scene));
+        let ground = Collision::build(&scene);
+        drop(scene);
+        let stream = Stream::new(files, uploader, START);
+        let body = body_at(&ground, rec.trace[0].p);
+        let mut r = Self { rec, direct_seams, gpu, ground, stream, body, clock: 0.0, loads: Vec::new(), worst: 0.0, worst_seam: 0.0 };
+        r.pump(crate::stream::spawn_velocity(r.rec.trace[1].yaw), 0)?;
+        Ok(r)
+    }
+
+    fn pump(&mut self, velocity: Vec2, tick: usize) -> Result<(), String> {
+        let pos = Vec2::new(self.body.cur.x, self.body.cur.z);
+        self.gpu.set_transition_time(self.clock);
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            if let Some(p) = self.stream.update(&mut self.gpu, &mut self.ground, pos, velocity)? {
+                self.loads.push((tick, p.tile, p.prepare));
+            }
+            if !self.stream.loading() { return Ok(()); }
+            if Instant::now() > deadline { return Err("the exterior worker took over 180 s".into()); }
+            self.gpu.device.poll(wgpu::Maintain::Poll);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Advance one recorded tick and compare it with the direct load.
+    pub(crate) fn step(&mut self, tick: usize) -> Result<(), String> {
+        let expected = self.rec.trace[tick];
+        let fail = |why: String| format!("tick {tick}, cell {:?}, X/Z ({:.3}, {:.3}): {why}", cell(&expected), expected.p.x, expected.p.z);
+        self.clock += DT;
+        self.pump(Vec2::new(self.body.cur.vx, self.body.cur.vz), tick).map_err(fail)?;
+        if !self.body.tick(&self.ground, 0.0, 1.0, expected.yaw, expected.flags) {
+            return Err(fail("held: no LAND under the next step after the worker finished".into()));
+        }
+        let got = observe(&self.ground, self.body.cur, expected.yaw, expected.flags)
+            .ok_or_else(|| fail("no streamed ground under the feet".into()))?;
+        let error = expected.difference(&got);
+        if error > LIMIT || !expected.state_matches(&self.body.cur) {
+            return Err(fail(format!("streamed vs direct {error:.4} m: expected {expected:?}, got {got:?}")));
+        }
+        self.worst = self.worst.max(error);
+        if let Some(direct) = self.direct_seams.get(&tick) {
+            let seam = check_seam(&self.ground, self.rec.trace[tick - 1].feet(), got.feet()).map_err(fail)?;
+            let d = seam_difference(&seam, direct);
+            if d > LIMIT { return Err(fail(format!("seam differs from the direct load by {d:.4} m: {seam:?} vs {direct:?}"))); }
+            self.worst_seam = self.worst_seam.max(d);
+        }
+        if let Some(i) = expected.waypoint {
+            check_waypoint(&self.ground, i as usize).map_err(fail)?;
+        }
+        Ok(())
+    }
+
+    /// Stand still until loads and fades finish, the worker has dropped retired tiles and the
+    /// device is idle.
+    pub(crate) fn settle(&mut self, tick: usize) -> Result<(), String> {
+        for _ in 0..600 {
+            self.clock += 0.1;
+            self.pump(Vec2::ZERO, tick)?;
+            if self.stream.settled() { break; }
+        }
+        if !self.stream.settled() { return Err(format!("tick {tick}: residency never settled at the stop")); }
+        self.stream.wait_for_retire()?;
+        self.gpu.device.poll(wgpu::Maintain::Wait);
+        Ok(())
+    }
+}
+
+/// Dragonsreach, WRCastleMainBuilding01LOD ref 05D2BE.
+const CASTLE: Vec2 = Vec2::new(404.52, -24.78);
+
+/// 8×8 pixel blocks whose mean RGB differs by over six display levels, as the Whiterun check
+/// counts them. Returns the percentage per horizontal band (upper half, lower half, whole frame)
+/// and the mask of changed blocks.
+fn changed_blocks(a: &[u8], b: &[u8], w: u32, h: u32) -> ([f32; 3], Vec<bool>) {
+    let (bw, bh) = (w / 8, h / 8);
+    let mut mask = vec![false; (bw * bh) as usize];
+    let mut count = [0u32; 3];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let mut delta = [0i32; 3];
+            for y in by * 8..by * 8 + 8 {
+                for x in bx * 8..bx * 8 + 8 {
+                    let i = ((y * w + x) * 4) as usize;
+                    for c in 0..3 { delta[c] += i32::from(a[i + c]) - i32::from(b[i + c]); }
+                }
+            }
+            let changed = delta.iter().map(|v| v.abs()).sum::<i32>() > 6 * 64 * 3;
+            mask[(by * bw + bx) as usize] = changed;
+            if changed {
+                count[if by < bh / 2 { 0 } else { 1 }] += 1;
+                count[2] += 1;
+            }
+        }
+    }
+    let half = (bw * (bh / 2)) as f32;
+    let all = (bw * bh) as f32;
+    ([100.0 * count[0] as f32 / half, 100.0 * count[1] as f32 / (all - half), 100.0 * count[2] as f32 / all], mask)
+}
+
+/// The direct frame dimmed, with every changed block tinted red.
+fn difference_image(direct: &[u8], mask: &[bool], w: u32, h: u32) -> Vec<u8> {
+    let mut out = direct.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let changed = mask.get(((y / 8) * (w / 8) + x / 8) as usize).copied().unwrap_or(false) && x < w / 8 * 8 && y < h / 8 * 8;
+            let grey = (u32::from(out[i]) + u32::from(out[i + 1]) + u32::from(out[i + 2])) / 6;
+            if changed {
+                out[i] = (128 + grey).min(255) as u8;
+                out[i + 1] = (grey / 2) as u8;
+                out[i + 2] = (grey / 2) as u8;
+            } else {
+                for c in 0..3 { out[i + c] = grey as u8; }
+            }
+        }
+    }
+    out
+}
+
+/// Walk the first round trip through the streaming worker, photograph the Whiterun skyline
+/// from the meadery path and the White River from the bridge on the way home, then
+/// photograph the same cameras after a fresh launch at each place. Writes one image: rows
+/// are the views; columns are walked, fresh launch and the blocks that differ.
+pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), Box<dyn std::error::Error>> {
+    let mut r = Replayer::new(data)?;
+    let first_out = r.rec.leg_ends[0];
+    let pass = |r: &Replayer, wp: u16, range: std::ops::RangeInclusive<usize>| {
+        range.clone().find(|&t| r.rec.trace[t].waypoint == Some(wp)).ok_or(format!("waypoint {wp} not passed in ticks {range:?}"))
+    };
+    let skyline = pass(&r, 52, 1..=first_out)?;
+    let river = pass(&r, 5, first_out + 1..=r.rec.leg_ends[1])?;
+    // Look along the White River, square to the bridge deck (deck axis X/Z 0.51, 0.86).
+    let downstream = Vec2::new(0.8616, -0.5075);
+    let cameras = [
+        ("Whiterun skyline from the meadery path", skyline, Box::new(|feet: Vec3| {
+            let d = Vec2::new(feet.x, feet.z) - CASTLE;
+            Camera { pos: feet + EYE * Vec3::Y, yaw: d.x.atan2(d.y), pitch: 0.03, fov_y: 70f32.to_radians() }
+        }) as Box<dyn Fn(Vec3) -> Camera>),
+        ("White River from the bridge, walking home", river, Box::new(move |feet: Vec3| {
+            Camera { pos: feet + EYE * Vec3::Y, yaw: (-downstream.x).atan2(-downstream.y), pitch: -0.04, fov_y: 70f32.to_radians() }
+        })),
+    ];
+    let mut walked = Vec::new();
+    let mut cams = Vec::new();
+    let t = Instant::now();
+    for tick in 1..=river {
+        r.step(tick)?;
+        for (name, at, camera) in &cameras {
+            if *at != tick { continue; }
+            r.settle(tick)?;
+            let cam = camera(r.rec.trace[tick].feet());
+            walked.push(r.gpu.capture(&cam, w, h));
+            println!("road views: {name}, walked to tick {tick} in {:.1} s, {} tiles resident, {:.0} MiB tracked GPU",
+                t.elapsed().as_secs_f64(), r.stream.resident().len(), r.gpu.resident_bytes() as f64 / MIB);
+            cams.push(cam);
+        }
+    }
+    drop(r);
+    let mut frames = Vec::new();
+    for (k, cam) in cams.iter().enumerate() {
+        let launch = world::terrain_cell(cam.pos.x, cam.pos.z);
+        let files = world::WorldFiles::open(data)?;
+        let mut gpu = offscreen_gpu()?;
+        let mut uploader = gpu.stream_uploader();
+        let scene = files.load_start(launch.0, launch.1, START.radius)?;
+        gpu.set_chunk(launch, uploader.prepare(&scene));
+        drop(scene);
+        gpu.set_transition_time(10.0);
+        let direct = gpu.capture(cam, w, h);
+        let (bands, mask) = changed_blocks(&walked[k], &direct, w, h);
+        println!("road views: {}: fresh launch at {launch:?} radius {}, {:.0} MiB tracked GPU; 8x8 blocks differing by over 6 levels: upper half {:.2}%, lower half {:.2}%, whole frame {:.2}%",
+            cameras[k].0, START.radius, gpu.resident_bytes() as f64 / MIB, bands[0], bands[1], bands[2]);
+        let diff = difference_image(&direct, &mask, w, h);
+        frames.extend([walked[k].clone(), direct, diff]);
+    }
+    let (pixels, width, height) = tile(&frames, w, h, 3);
+    if let Some(dir) = out.parent() { std::fs::create_dir_all(dir)?; }
+    write_png(out, width, height, &pixels)?;
+    println!("road views: wrote {} ({width}x{height}): columns walked, fresh launch, differing blocks", out.display());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,30 +646,6 @@ mod tests {
         println!("{} ticks, {:.0} m, leg ends {:?}, {} cell crossings", rec.trace.len() - 1, length, rec.leg_ends, rec.crossings().len());
     }
 
-    use crate::gpu::Gpu;
-    use crate::stream::{Stream, Tile};
-    use std::collections::BTreeMap;
-    use std::time::{Duration, Instant};
-
-    /// Normal play's first block around Riverwood.
-    const START: Tile = Tile { centre: (5, -11), radius: 3 };
-
-    /// Give the worker every tile it wants at this position before the next tick. The fade
-    /// clock follows simulated time, so the run does not depend on how fast this machine is.
-    fn pump(stream: &mut Stream, gpu: &mut Gpu, ground: &mut Collision, pos: Vec2, velocity: Vec2, clock: f32, loads: &mut Vec<(usize, Tile, Duration)>, tick: usize) -> Result<(), String> {
-        gpu.set_transition_time(clock);
-        let deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            if let Some(p) = stream.update(gpu, ground, pos, velocity)? {
-                loads.push((tick, p.tile, p.prepare));
-            }
-            if !stream.loading() { return Ok(()); }
-            if Instant::now() > deadline { return Err(format!("tick {tick}: the exterior worker took over 180 s")); }
-            gpu.device.poll(wgpu::Maintain::Poll);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
     #[derive(Debug, Clone, PartialEq)]
     struct Residency {
         tiles: Vec<Tile>,
@@ -444,26 +658,16 @@ mod tests {
         private: u64,
     }
 
-    /// Stand at the stop until loads and fades finish, the worker has dropped retired tiles
-    /// and the device is idle, then read what is resident.
-    fn settle(stream: &mut Stream, gpu: &mut Gpu, ground: &mut Collision, pos: Vec2, clock: &mut f32, loads: &mut Vec<(usize, Tile, Duration)>, tick: usize) -> Result<Residency, String> {
-        for _ in 0..600 {
-            *clock += 0.1;
-            pump(stream, gpu, ground, pos, Vec2::ZERO, *clock, loads, tick)?;
-            if stream.settled() { break; }
-        }
-        if !stream.settled() { return Err(format!("tick {tick}: residency never settled at the stop")); }
-        stream.wait_for_retire()?;
-        gpu.device.poll(wgpu::Maintain::Wait);
-        let tiles: Vec<Tile> = stream.resident().iter().copied().collect();
+    fn residency(r: &Replayer) -> Residency {
+        let tiles: Vec<Tile> = r.stream.resident().iter().copied().collect();
         let land_cells = tiles.iter().map(|t| {
-            let r = t.radius;
-            (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (t.centre.0 + dx, t.centre.1 + dy)))
-                .filter(|&c| ground.land_heights(c).is_some()).count()
+            let k = t.radius;
+            (-k..=k).flat_map(|dy| (-k..=k).map(move |dx| (t.centre.0 + dx, t.centre.1 + dy)))
+                .filter(|&c| r.ground.land_heights(c).is_some()).count()
         }).sum();
         let (working_set, private, _) = process_memory().unwrap_or_default();
-        Ok(Residency { tiles, land_cells, triangles: ground.triangle_count(), draws: gpu.tile_counts(),
-            gpu_bytes: gpu.resident_bytes(), working_set, private })
+        Residency { tiles, land_cells, triangles: r.ground.triangle_count(), draws: r.gpu.tile_counts(),
+            gpu_bytes: r.gpu.resident_bytes(), working_set, private }
     }
 
     /// The gate: three recorded round trips replayed through the game's streaming worker on a
@@ -473,86 +677,23 @@ mod tests {
     fn whole_road_three_round_trips() {
         let run = Instant::now();
         let data = world::find_data_dir(None).expect("Skyrim SE Data directory");
-        let files = world::WorldFiles::open(&data).unwrap();
-        let (lo, hi) = route_cells();
-        let direct = files.load_collision_rect(lo, hi).unwrap();
-        for i in 0..ROUTE.len() {
-            check_waypoint(&direct, i).unwrap();
-        }
-        let rec = record(&direct).unwrap();
-        let crossings = rec.crossings();
-        let mut direct_seams = BTreeMap::new();
-        for &t in &crossings {
-            let seam = check_seam(&direct, rec.trace[t - 1].feet(), rec.trace[t].feet())
-                .unwrap_or_else(|e| panic!("direct load, tick {t}: {e}"));
-            direct_seams.insert(t, seam);
-        }
-        println!("road trip: {} waypoints, {} ticks, {} cell crossings, legs end at {:?}; direct load {lo:?}..{hi:?}, {} triangles",
-            ROUTE.len(), rec.trace.len() - 1, crossings.len(), rec.leg_ends, direct.triangle_count());
-
-        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        })).expect("GPU for real exterior uploads");
-        let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
-        let mut uploader = gpu.stream_uploader();
-        let mut ground = {
-            let scene = files.load_start(START.centre.0, START.centre.1, START.radius).unwrap();
-            gpu.set_chunk(START.centre, uploader.prepare(&scene));
-            Collision::build(&scene)
-        };
-        let mut stream = Stream::new(files, uploader, START);
-        let mut clock = 0.0f32;
-        let mut loads = Vec::new();
-        let mut b = body_at(&ground, rec.trace[0].p);
-        let xz = |b: &Body| Vec2::new(b.cur.x, b.cur.z);
-        pump(&mut stream, &mut gpu, &mut ground, xz(&b), crate::stream::spawn_velocity(rec.trace[1].yaw), clock, &mut loads, 0).unwrap();
-
-        fn fail(tick: usize, s: &Sample, why: String) -> ! {
-            panic!("tick {tick}, cell {:?}, X/Z ({:.3}, {:.3}): {why}", cell(s), s.p.x, s.p.z)
-        }
-        let mut worst = 0.0f32;
-        let mut worst_seam = 0.0f32;
+        let mut r = Replayer::new(&data).unwrap_or_else(|e| panic!("{e}"));
         let mut stops = Vec::new();
-        for tick in 1..rec.trace.len() {
-            let expected = &rec.trace[tick];
-            clock += DT;
-            pump(&mut stream, &mut gpu, &mut ground, xz(&b), Vec2::new(b.cur.vx, b.cur.vz), clock, &mut loads, tick)
-                .unwrap_or_else(|e| fail(tick, expected, e));
-            if !b.tick(&ground, 0.0, 1.0, expected.yaw, expected.flags) {
-                fail(tick, expected, "held: no LAND under the next step after the worker finished".into());
-            }
-            let got = observe(&ground, b.cur, expected.yaw, expected.flags)
-                .unwrap_or_else(|| fail(tick, expected, "no streamed ground under the feet".into()));
-            let error = expected.difference(&got);
-            if error > LIMIT || !expected.state_matches(&b.cur) {
-                fail(tick, expected, format!("streamed vs direct {error:.4} m: expected {expected:?}, got {got:?}"));
-            }
-            worst = worst.max(error);
-            if let Some(direct_seam) = direct_seams.get(&tick) {
-                let seam = check_seam(&ground, rec.trace[tick - 1].feet(), got.feet()).unwrap_or_else(|e| fail(tick, expected, e));
-                let d = seam_difference(&seam, direct_seam);
-                if d > LIMIT { fail(tick, expected, format!("seam differs from the direct load by {d:.4} m: {seam:?} vs {direct_seam:?}")); }
-                worst_seam = worst_seam.max(d);
-            }
-            if let Some(i) = expected.waypoint {
-                check_waypoint(&ground, i as usize).unwrap_or_else(|e| fail(tick, expected, e));
-            }
-            if let Some(leg) = rec.leg_ends.iter().position(|&t| t == tick) {
-                if leg % 2 == 1 {
-                    let r = settle(&mut stream, &mut gpu, &mut ground, xz(&b), &mut clock, &mut loads, tick).unwrap();
-                    println!("road trip {}: back at Riverwood after tick {tick}: {} tiles, {} LAND cells, {} collision triangles, {} GPU tiles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB, {:.1} s",
-                        leg / 2 + 1, r.tiles.len(), r.land_cells, r.triangles, r.draws.len(), r.gpu_bytes as f64 / MIB,
-                        r.working_set as f64 / MIB, r.private as f64 / MIB, run.elapsed().as_secs_f64());
-                    stops.push(r);
-                }
-            }
+        for tick in 1..r.rec.trace.len() {
+            r.step(tick).unwrap_or_else(|e| panic!("{e}"));
+            let Some(leg) = r.rec.leg_ends.iter().position(|&t| t == tick) else { continue };
+            if leg % 2 == 0 { continue; }
+            r.settle(tick).unwrap_or_else(|e| panic!("{e}"));
+            let s = residency(&r);
+            println!("road trip {}: back at Riverwood after tick {tick}: {} tiles, {} LAND cells, {} collision triangles, {} GPU tiles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB, {:.1} s",
+                leg / 2 + 1, s.tiles.len(), s.land_cells, s.triangles, s.draws.len(), s.gpu_bytes as f64 / MIB,
+                s.working_set as f64 / MIB, s.private as f64 / MIB, run.elapsed().as_secs_f64());
+            stops.push(s);
         }
-        for (tick, tile, prepare) in &loads {
+        for (tick, tile, prepare) in &r.loads {
             println!("  tick {tick}: tile {:?} r{} prepared in {:.0} ms", tile.centre, tile.radius, prepare.as_secs_f64() * 1000.0);
         }
-        let reloads = loads.iter().filter(|(_, t, _)| *t == START).count();
+        let reloads = r.loads.iter().filter(|(_, t, _)| *t == START).count();
         assert!(reloads >= 3, "the Riverwood block should retire and come back on every trip, reloaded {reloads} times");
         // Limits at the stop, recorded in docs/EXTERIORS.md. Geometry must return exactly.
         // Texture mips for a reloaded tile are chosen against the memory live at its arrival,
@@ -560,23 +701,23 @@ mod tests {
         // returns with the same arrivals must match exactly. RAM may grow by the decoded
         // texture cache (384 MiB) after warm-up, and by at most 64 MiB between repeat returns.
         let warm = &stops[0];
-        for (k, r) in stops.iter().enumerate().skip(1) {
-            assert_eq!(r.tiles, warm.tiles, "trip {}: resident tiles differ at the stop", k + 1);
-            assert_eq!(r.land_cells, warm.land_cells, "trip {}: resident LAND cells differ", k + 1);
-            assert_eq!(r.triangles, warm.triangles, "trip {}: collision triangles differ", k + 1);
-            assert_eq!(r.draws, warm.draws, "trip {}: GPU draw parts or instances differ", k + 1);
-            assert!(r.gpu_bytes <= warm.gpu_bytes, "trip {}: tracked GPU bytes grew from {} to {}", k + 1, warm.gpu_bytes, r.gpu_bytes);
+        for (k, s) in stops.iter().enumerate().skip(1) {
+            assert_eq!(s.tiles, warm.tiles, "trip {}: resident tiles differ at the stop", k + 1);
+            assert_eq!(s.land_cells, warm.land_cells, "trip {}: resident LAND cells differ", k + 1);
+            assert_eq!(s.triangles, warm.triangles, "trip {}: collision triangles differ", k + 1);
+            assert_eq!(s.draws, warm.draws, "trip {}: GPU draw parts or instances differ", k + 1);
+            assert!(s.gpu_bytes <= warm.gpu_bytes, "trip {}: tracked GPU bytes grew from {} to {}", k + 1, warm.gpu_bytes, s.gpu_bytes);
             let cache = 384 << 20;
-            assert!(r.private <= warm.private + cache && r.working_set <= warm.working_set + cache,
-                "trip {}: process memory grew past the texture cache: {r:?} vs warm-up {warm:?}", k + 1);
+            assert!(s.private <= warm.private + cache && s.working_set <= warm.working_set + cache,
+                "trip {}: process memory grew past the texture cache: {s:?} vs warm-up {warm:?}", k + 1);
             let prior = &stops[k - 1];
-            assert!(k < 2 || (r.private <= prior.private + (64 << 20) && r.working_set <= prior.working_set + (64 << 20)),
-                "trip {}: process memory grew over 64 MiB since the last return: {r:?} vs {prior:?}", k + 1);
+            assert!(k < 2 || (s.private <= prior.private + (64 << 20) && s.working_set <= prior.working_set + (64 << 20)),
+                "trip {}: process memory grew over 64 MiB since the last return: {s:?} vs {prior:?}", k + 1);
         }
         for pair in stops[1..].windows(2) {
             assert_eq!(pair[0].gpu_bytes, pair[1].gpu_bytes, "repeat returns hold different tracked GPU bytes");
         }
-        println!("PASS whole road: {} round trips, {} ticks, {} cell crossings, {} tile loads ({reloads} of the Riverwood block), largest streamed/direct difference {worst:.4} m, seams {worst_seam:.4} m (limit {LIMIT} m), {:.1} s",
-            stops.len(), rec.trace.len() - 1, crossings.len(), loads.len(), run.elapsed().as_secs_f64());
+        println!("PASS whole road: {} round trips, {} ticks, {} cell crossings, {} tile loads ({reloads} of the Riverwood block), largest streamed/direct difference {:.4} m, seams {:.4} m (limit {LIMIT} m), {:.1} s",
+            stops.len(), r.rec.trace.len() - 1, r.rec.crossings().len(), r.loads.len(), r.worst, r.worst_seam, run.elapsed().as_secs_f64());
     }
 }

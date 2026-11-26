@@ -9,6 +9,8 @@
 //!   kiln-app --whiterun-view [--shot out.png] [--size W H]          photograph the overlook, river and city wall
 //!   kiln-app --whiterun-bench [--size W H]                          time the westward approach and return
 //!   kiln-app --road-bench [--size W H]                              time a rendered streaming round trip
+//!   kiln-app --road-trip-bench [--size W H]                         time three round trips, Riverwood to Honningbrew
+//!   kiln-app --road-trip-views [--shot out.png] [--size W H]        walked vs freshly launched views on that road
 //!   kiln-app --road-bench-static [--size W H]                       same trip with the destination preloaded
 //!   kiln-app --skyrim-audit | --region-check RX RY                  check Tamriel exterior collision by region
 //!   kiln-app --skyrim-routes | --region-route RX RY                 replay a crossing in each selected region
@@ -90,6 +92,8 @@ struct Args {
     whiterun_view: bool,
     whiterun_bench: bool,
     road_bench: bool,
+    road_trip: bool,
+    road_trip_views: bool,
     static_bench: bool,
     region: Option<RegionCommand>,
     size: Option<(u32, u32)>,
@@ -104,7 +108,7 @@ fn args() -> Args {
     let mut a = Args {
         cell: (5, -11), radius: 3, spawn: (328.0, 665.0),
         data: None, shot: None, top: false, cam: None, walk: false,
-        road_crossing: false, road_play: false, road_bench: false, static_bench: false,
+        road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
         body: false, player: false, sound: false, frames: None,
@@ -128,6 +132,8 @@ fn args() -> Args {
             "--whiterun-view" => a.whiterun_view = true,
             "--whiterun-bench" => { a.whiterun_bench = true; a.road_bench = true; }
             "--road-bench" => a.road_bench = true,
+            "--road-trip-bench" => { a.road_bench = true; a.road_trip = true; }
+            "--road-trip-views" => a.road_trip_views = true,
             "--road-bench-static" => { a.road_bench = true; a.static_bench = true; }
             "--skyrim-audit" => a.region = Some(RegionCommand::Audit(None)),
             "--skyrim-views" => a.region = Some(RegionCommand::Views(None)),
@@ -166,6 +172,7 @@ fn args() -> Args {
     }
     if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
     else if a.whiterun_bench { a.cell = (6, -3); a.radius = 1; }
+    else if a.road_trip { a.cell = (5, -11); a.radius = 3; }
     else if a.road_play || a.road_bench { a.cell = (6,-9); a.radius = 1; }
     else if v.iter().any(|s| s == "--cell") && !v.iter().any(|s| s == "--spawn") {
         let unit = 4096.0 * kiln_formats::UNIT_M;
@@ -388,6 +395,14 @@ fn main() {
         }
         return;
     }
+    if a.road_trip_views {
+        let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/road-trip-views.png"));
+        if let Err(e) = road_trip::views(&data, out, a.size.unwrap_or((1280, 720))) {
+            eprintln!("FAIL road trip views: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if a.whiterun_check {
         let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-approach.png"));
         if let Err(e) = whiterun::run(&data, out) {
@@ -472,6 +487,8 @@ fn main() {
             replay
         } else if a.whiterun_bench {
             road_crossing::RoadReplay::whiterun(index).expect("record Whiterun gate approach")
+        } else if a.road_trip {
+            road_crossing::RoadReplay::trip(index, stream::Tile { centre: a.cell, radius: a.radius }).expect("record the whole road")
         } else {
             road_crossing::RoadReplay::new(index).expect("record reference walk")
         })
@@ -1772,9 +1789,9 @@ impl App {
                 }
                 remaining -= until_tick;
                 self.body.acc = 0.0;
-                let replay_yaw = self.replay.as_ref().and_then(|r| r.next_input());
-                if self.replay.is_some() && replay_yaw.is_none() { break; }
-                let (mx, mz) = if let Some(yaw) = replay_yaw {
+                let replay_input = self.replay.as_ref().and_then(|r| r.next_input());
+                if self.replay.is_some() && replay_input.is_none() { break; }
+                let (mx, mz) = if let Some((yaw, _)) = replay_input {
                     self.cam.yaw = yaw;
                     (0.0, 1.0)
                 } else { (mx, mz) };
@@ -1784,7 +1801,8 @@ impl App {
                 let attacking = matches!(self.swing.phase, Phase::Prepare | Phase::Windup { .. } | Phase::Strike { .. } | Phase::Rebound);
                 if k(KeyCode::ShiftLeft) && !attacking { flags |= FLAG_SPRINT; }
                 if self.jump_queued || k(KeyCode::Space) { flags |= FLAG_JUMP; self.jump_queued = false; }
-                let advanced = self.body.tick(&self.ground, mx, mz, self.cam.yaw, if replay_yaw.is_some() { 0 } else { flags });
+                if let Some((_, recorded)) = replay_input { flags = recorded; }
+                let advanced = self.body.tick(&self.ground, mx, mz, self.cam.yaw, flags);
                 if !advanced {
                     if let Some(r) = &mut self.replay { r.blocked(); }
                     continue;
@@ -2048,7 +2066,7 @@ impl ApplicationHandler for App {
                         let pos = glam::Vec2::new(p.x,p.z);
                         match stream.update(&mut s.gpu, &mut self.ground, pos, glam::Vec2::new(p.vx,p.vz)) {
                             Ok(Some(event)) => if let Some(r) = &mut self.replay {
-                                r.integration(event.tile.centre, event.prepare, event.publish);
+                                r.integration(event.tile.centre, event.prepare, event.publish, event.upload);
                             },
                             Ok(None) => {}
                             Err(e) => { self.failure = Some(e); el.exit(); return; }
@@ -2124,6 +2142,7 @@ impl ApplicationHandler for App {
                     let times = road_crossing::PresentTimes {
                         redraw: now, acquire: acquire.unwrap(), acquired: acquired.unwrap(),
                         rendered: rendered.unwrap(), end: end.unwrap(),
+                        tiles: self.stream.as_ref().map_or(0, |st| st.resident().len()),
                     };
                     if r.presented(times, s.gpu.resident_bytes()) {
                         self.failure = r.report().err();
