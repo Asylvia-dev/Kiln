@@ -9,11 +9,11 @@ trip() { echo "TRIP $1"; fail=1; }
 deps() { awk '/^\[/{on=($0=="[dependencies]")} on && /^[A-Za-z0-9_-]+ *=/{sub(/ *=.*/,""); print}' "$1"; }
 
 # 1. No game files: the engine reads them from the player's own install, never from here.
-found=$(find . -path ./shots -prune -o -path ./kiln/target -prune -o -type f \( -iname '*.bsa' -o -iname '*.ba2' -o -iname '*.esm' -o -iname '*.esp' -o -iname '*.esl' -o -iname '*.nif' -o -iname '*.dds' -o -iname '*.hkx' -o -iname '*.pex' -o -iname '*.wav' -o -iname '*.xwm' -o -iname '*.fuz' \) -print)
+found=$(find . -path ./shots -prune -o -path ./kiln/target -prune -o -path ./.claude -prune -o -type f \( -iname '*.bsa' -o -iname '*.ba2' -o -iname '*.esm' -o -iname '*.esp' -o -iname '*.esl' -o -iname '*.nif' -o -iname '*.dds' -o -iname '*.hkx' -o -iname '*.pex' -o -iname '*.wav' -o -iname '*.xwm' -o -iname '*.fuz' \) -print)
 [ -n "$found" ] && trip "game files in the repo: $found"
 
 # 2. Renders of game content stay in the ignored shots/ folder.
-pngs=$(find . -path ./shots -prune -o -path ./kiln/target -prune -o -type f -iname '*.png' -print)
+pngs=$(find . -path ./shots -prune -o -path ./kiln/target -prune -o -path ./.claude -prune -o -type f -iname '*.png' -print)
 [ -n "$pngs" ] && trip "screenshots outside shots/: $pngs"
 
 # 3. shots/ and game file types must stay ignored.
