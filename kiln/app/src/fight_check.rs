@@ -432,7 +432,6 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
             let inp = Input { cut: (k == 0).then_some(Some(CutSide::Right)), mz: if k < 25 && a.dist(&p) > 1.1 { 0.6 } else { 0.0 }, ..Input::default() };
             let ev = a.step(&mut p, inp);
             if ev.iter().any(|e| matches!(e, Event::FoeDown)) { down = Some(k); }
-            if std::env::var("KILN_FIGHT_TRACE").is_ok() && down.is_some_and(|d| k < d + 20) || std::env::var("KILN_FIGHT_TRACE").is_ok() && k < 25 { let s = a.fight().foe.sword.body; let bd = a.b.rd.phys.bodies[s]; println!("     sword {k}: x {:?} v {:?} w {:.1} clash {:.2} hits {:?}", bd.x, bd.v, bd.w.len(), a.fight().clash_impulse(&a.b.rd), a.b.rd.phys.surface_hits.get(s)); }
             if ev.iter().any(|e| matches!(e, Event::Restart)) { restart = Some(k); break; }
             if down.is_some() {
                 let h = a.balance().0;
