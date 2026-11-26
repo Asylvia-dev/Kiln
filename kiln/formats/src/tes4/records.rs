@@ -51,19 +51,25 @@ impl<'a> Item<'a> {
 pub(super) fn fields(data: &[u8]) -> impl Iterator<Item = Result<([u8; 4], &[u8])>> {
     let mut c = Cur::new(data);
     std::iter::from_fn(move || {
-        if c.left() == 0 { return None; }
+        if c.left() == 0 {
+            return None;
+        }
         let item = (|| {
             let mut tag = c.tag()?;
             let mut size = usize::from(c.u16()?);
             if &tag == b"XXXX" {
-                if size != 4 { return Err("invalid XXXX length".into()); }
+                if size != 4 {
+                    return Err("invalid XXXX length".into());
+                }
                 size = c.u32()? as usize;
                 tag = c.tag()?;
                 c.skip(2)?;
             }
             Ok((tag, c.bytes(size)?))
         })();
-        if item.is_err() { c.p = c.b.len(); }
+        if item.is_err() {
+            c.p = c.b.len();
+        }
         Some(item)
     })
 }
@@ -71,7 +77,9 @@ pub(super) fn fields(data: &[u8]) -> impl Iterator<Item = Result<([u8; 4], &[u8]
 fn field<'a>(data: &'a [u8], wanted: &[u8; 4]) -> Result<Option<&'a [u8]>> {
     for item in fields(data) {
         let (tag, body) = item?;
-        if &tag == wanted { return Ok(Some(body)); }
+        if &tag == wanted {
+            return Ok(Some(body));
+        }
     }
     Ok(None)
 }
@@ -82,7 +90,7 @@ fn required<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8]> {
 
 pub(super) struct Reference {
     pub base: u32,
-    pub cell: (i32,i32),
+    pub cell: (i32, i32),
     pub reference: u32,
     pub position: [f32; 3],
     pub rotation: [f32; 3],
@@ -92,35 +100,38 @@ pub(super) struct Reference {
 pub(super) struct RegionRecords {
     pub lands: Vec<PaintedLand>,
     pub placements: Vec<Placement>,
-    pub trees: HashMap<String, (String,[f32;2])>,
+    pub trees: HashMap<String, (String, [f32; 2])>,
     pub count: usize,
     pub world: String,
     pub landmark_name: Option<String>,
 }
 
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy)]
 enum EnableState {
     Initial(bool),
-    Parent(u32,bool),
+    Parent(u32, bool),
 }
 
-fn enabled(states:&HashMap<u32,EnableState>, mut id:u32)->Result<bool> {
-    let mut opposite=false;
+fn enabled(states: &HashMap<u32, EnableState>, mut id: u32) -> Result<bool> {
+    let mut opposite = false;
     for _ in 0..64 {
         match states.get(&id) {
-            Some(EnableState::Initial(on))=>return Ok(*on != opposite),
-            Some(EnableState::Parent(parent,invert))=>{id=*parent;opposite ^= *invert;},
-            None=>return Err(format!("unresolved TES4 enable parent {id:08X}").into()),
+            Some(EnableState::Initial(on)) => return Ok(*on != opposite),
+            Some(EnableState::Parent(parent, invert)) => {
+                id = *parent;
+                opposite ^= *invert;
+            }
+            None => return Err(format!("unresolved TES4 enable parent {id:08X}").into()),
         }
     }
     Err("cyclic or excessively deep TES4 enable parent chain".into())
 }
 
 struct Survey {
-    centre: (i32,i32),
+    centre: (i32, i32),
     radius: u32,
     lands: Vec<PaintedLand>,
-    water: HashMap<(i32,i32), f32>,
+    water: HashMap<(i32, i32), f32>,
     textures: HashMap<u32, String>,
     references: Vec<Reference>,
     states: HashMap<u32, EnableState>,
@@ -151,7 +162,7 @@ fn read_land(data: &[u8], cell: (i32, i32)) -> Result<Land> {
 }
 
 impl Survey {
-    fn nearby(&self,(x,y):(i32,i32)) -> bool {
+    fn nearby(&self, (x, y): (i32, i32)) -> bool {
         x.abs_diff(self.centre.0) <= self.radius && y.abs_diff(self.centre.1) <= self.radius
     }
 
@@ -166,21 +177,30 @@ impl Survey {
             while records.left() != 0 {
                 let r = next(&mut records)?;
                 if r.flags & 0x20 != 0 {
-                    self.states.insert(r.id,EnableState::Initial(false));
+                    self.states.insert(r.id, EnableState::Initial(false));
                     continue;
                 } // deleted
                 if &r.tag == b"LAND" {
                     let cell = cell.ok_or("LAND in persistent cell")?;
                     let data = r.data()?;
-                    self.lands.push(super::paint::land(read_land(&data,cell)?, &data, &self.textures, self.water.get(&cell).copied())?);
-                } else if matches!(&r.tag,b"REFR"|b"ACHR"|b"ACRE") {
+                    self.lands.push(super::paint::land(
+                        read_land(&data, cell)?,
+                        &data,
+                        &self.textures,
+                        self.water.get(&cell).copied(),
+                    )?);
+                } else if matches!(&r.tag, b"REFR" | b"ACHR" | b"ACRE") {
                     let data = r.data()?;
-                    let state=if let Some(bytes)=field(&data,b"XESP")? {
-                        let mut parent=Cur::new(bytes);
-                        EnableState::Parent(parent.u32()?,parent.u8()?&1!=0)
-                    }else{EnableState::Initial(r.flags&0x800==0)};
-                    self.states.insert(r.id,state);
-                    if &r.tag != b"REFR" {continue;}
+                    let state = if let Some(bytes) = field(&data, b"XESP")? {
+                        let mut parent = Cur::new(bytes);
+                        EnableState::Parent(parent.u32()?, parent.u8()? & 1 != 0)
+                    } else {
+                        EnableState::Initial(r.flags & 0x800 == 0)
+                    };
+                    self.states.insert(r.id, state);
+                    if &r.tag != b"REFR" {
+                        continue;
+                    }
                     let mut transform = Cur::new(required(&data, b"DATA")?);
                     let position = transform.vec3()?;
                     // Persistent refs live under one world cell. Locate them by their DATA position.
@@ -191,16 +211,16 @@ impl Survey {
                     }
                     self.count += 1;
                     self.references.push(Reference {
-                            cell,
-                            base: Cur::new(required(&data, b"NAME")?).u32()?,
-                            reference: r.id,
-                            position,
-                            rotation: transform.vec3()?,
-                            scale: field(&data, b"XSCL")?
-                                .map(|v| Cur::new(v).f32())
-                                .transpose()?
-                                .unwrap_or(1.),
-                        });
+                        cell,
+                        base: Cur::new(required(&data, b"NAME")?).u32()?,
+                        reference: r.id,
+                        position,
+                        rotation: transform.vec3()?,
+                        scale: field(&data, b"XSCL")?
+                            .map(|v| Cur::new(v).f32())
+                            .transpose()?
+                            .unwrap_or(1.),
+                    });
                 }
             }
         }
@@ -221,9 +241,15 @@ impl Survey {
                     let mut xy = Cur::new(required(&data, b"XCLC")?);
                     let cell = (xy.i32()?, xy.i32()?);
                     if self.nearby(cell) {
-                        if required(&data,b"DATA")?.first().is_some_and(|flags| flags & 2 != 0) {
-                            let level = field(&data,b"XCLW")?.map(|b| Cur::new(b).f32()).transpose()?;
-                            self.water.insert(cell,level.filter(|z| z.is_finite() && z.abs() < 1e9).unwrap_or(0.));
+                        if required(&data, b"DATA")?
+                            .first()
+                            .is_some_and(|flags| flags & 2 != 0)
+                        {
+                            let level = field(&data, b"XCLW")?.map(|b| Cur::new(b).f32()).transpose()?;
+                            self.water.insert(
+                                cell,
+                                level.filter(|z| z.is_finite() && z.abs() < 1e9).unwrap_or(0.),
+                            );
                         }
                         selected.insert(r.id, Some(cell));
                     }
@@ -243,49 +269,102 @@ impl Survey {
     }
 }
 
-
-pub(super) fn survey(path: &Path, centre:(i32,i32), radius:i32) -> Result<RegionRecords> {
+pub(super) fn survey(path: &Path, centre: (i32, i32), radius: i32) -> Result<RegionRecords> {
     let esm = std::fs::read(path)?;
     let mut root = Cur::new(&esm);
-    if &next(&mut root)?.tag != b"TES4" { return Err("expected TES4 master header".into()); }
-    let mut region = Survey {centre,radius:radius.try_into()?,lands:Vec::new(),water:HashMap::new(), count:0,references:Vec::new(),textures:HashMap::new(),states:HashMap::new()};
+    if &next(&mut root)?.tag != b"TES4" {
+        return Err("expected TES4 master header".into());
+    }
+    let mut region = Survey {
+        centre,
+        radius: radius.try_into()?,
+        lands: Vec::new(),
+        water: HashMap::new(),
+        count: 0,
+        references: Vec::new(),
+        textures: HashMap::new(),
+        states: HashMap::new(),
+    };
     let mut bases = HashMap::new();
     let mut trees = HashMap::new();
     let mut worlds = None;
     while root.left() != 0 {
         let group = next(&mut root)?;
-        if &group.tag != b"GRUP" || group.id != 0 {continue;}
+        if &group.tag != b"GRUP" || group.id != 0 {
+            continue;
+        }
         let class = group.flags.to_le_bytes();
-        if &class == b"WRLD" { worlds = Some(group.body); continue; }
-        if !matches!(&class,b"STAT"|b"DOOR"|b"CONT"|b"FURN"|b"ACTI"|b"FLOR"|b"TREE"|b"LTEX"|b"ALCH"|b"AMMO"|b"APPA"|b"BOOK"|b"INGR"|b"KEYM"|b"LIGH"|b"MISC"|b"SGST"|b"SLGM"|b"WEAP"|b"ARMO"|b"CLOT") {continue;}
+        if &class == b"WRLD" {
+            worlds = Some(group.body);
+            continue;
+        }
+        if !matches!(
+            &class,
+            b"STAT"
+                | b"DOOR"
+                | b"CONT"
+                | b"FURN"
+                | b"ACTI"
+                | b"FLOR"
+                | b"TREE"
+                | b"LTEX"
+                | b"ALCH"
+                | b"AMMO"
+                | b"APPA"
+                | b"BOOK"
+                | b"INGR"
+                | b"KEYM"
+                | b"LIGH"
+                | b"MISC"
+                | b"SGST"
+                | b"SLGM"
+                | b"WEAP"
+                | b"ARMO"
+                | b"CLOT"
+        ) {
+            continue;
+        }
         let mut items = Cur::new(group.body);
         while items.left() != 0 {
             let r = next(&mut items)?;
-            if r.tag != class || r.flags & 0x20 != 0 {continue;}
+            if r.tag != class || r.flags & 0x20 != 0 {
+                continue;
+            }
             let data = r.data()?;
             if &class == b"LTEX" {
-                if let Some(icon) = field(&data,b"ICON")? {
-                    region.textures.insert(r.id,crate::norm_path(&format!("textures\\landscape\\{}",latin1(icon))));
+                if let Some(icon) = field(&data, b"ICON")? {
+                    region.textures.insert(
+                        r.id,
+                        crate::norm_path(&format!("textures\\landscape\\{}", latin1(icon))),
+                    );
                 }
             } else {
-                let model = if matches!(&class,b"ARMO"|b"CLOT") {field(&data,b"MOD2")?} else {field(&data,b"MODL")?};
-                let Some(model) = model else {continue;};
-                let name = latin1(required(&data,b"EDID")?);
+                let model = if matches!(&class, b"ARMO" | b"CLOT") {
+                    field(&data, b"MOD2")?
+                } else {
+                    field(&data, b"MODL")?
+                };
+                let Some(model) = model else {
+                    continue;
+                };
+                let name = latin1(required(&data, b"EDID")?);
                 // MapMarker, XMarker and XMarkerHeading appear in the Construction Set only.
-                if matches!(name.as_str(),"MapMarker"|"XMarker"|"XMarkerHeading") {continue;}
-                let name_in_archive=crate::norm_path(&latin1(model));
+                if matches!(name.as_str(), "MapMarker" | "XMarker" | "XMarkerHeading") {
+                    continue;
+                }
+                let name_in_archive = crate::norm_path(&latin1(model));
                 let mut model = format!("meshes\\{name_in_archive}");
                 if &class == b"TREE" {
-                    let mut b = Cur::new(required(&data,b"BNAM")?);
-                    let path=format!("trees\\{name_in_archive}");
-                    let dimensions=[b.f32()?,b.f32()?];
-                    model=path.clone();
-                    if trees.get(&model).is_some_and(|(_,size)|*size!=dimensions) {
-                        model=format!("{model}#{:08X}",r.id);
+                    let mut b = Cur::new(required(&data, b"BNAM")?);
+                    let path = format!("trees\\{name_in_archive}");
+                    let dimensions = [b.f32()?, b.f32()?];
+                    model = path.clone();
+                    if trees.get(&model).is_some_and(|(_, size)| *size != dimensions) {
+                        model = format!("{model}#{:08X}", r.id);
                     }
-                    trees.insert(model.clone(),(path,dimensions));
+                    trees.insert(model.clone(), (path, dimensions));
                 }
-                bases.insert(r.id,(name,model));
+                bases.insert(r.id, (name, model));
             }
         }
     }
@@ -294,28 +373,51 @@ pub(super) fn survey(path: &Path, centre:(i32,i32), radius:i32) -> Result<Region
     while items.left() != 0 {
         let r = next(&mut items)?;
         if &r.tag == b"WRLD" {
-            let edid = latin1(required(&r.data()?,b"EDID")?);
-            if edid == "Tamriel" {world = Some((r.id,edid));}
-        } else if &r.tag == b"GRUP" && r.id == 1 && world.as_ref().is_some_and(|w|w.0 == r.flags) {
-            region.cells(r.body,1)?;
+            let edid = latin1(required(&r.data()?, b"EDID")?);
+            if edid == "Tamriel" {
+                world = Some((r.id, edid));
+            }
+        } else if &r.tag == b"GRUP" && r.id == 1 && world.as_ref().is_some_and(|w| w.0 == r.flags) {
+            region.cells(r.body, 1)?;
         }
     }
-    let (_,world) = world.ok_or("Tamriel missing")?;
+    let (_, world) = world.ok_or("Tamriel missing")?;
     let mut landmark_name = None;
     let mut placements = Vec::new();
     for r in region.references {
-        if let Some((name,model)) = bases.get(&r.base) {
-            if !enabled(&region.states,r.reference)? {continue;}
-            if r.reference == LANDMARK { landmark_name = Some(format!("{:08X} {name}",r.base)); }
-            placements.push(Placement{reference:r.reference,model:model.clone(),cell:r.cell,position:r.position,rotation:r.rotation,scale:r.scale});
+        if let Some((name, model)) = bases.get(&r.base) {
+            if !enabled(&region.states, r.reference)? {
+                continue;
+            }
+            if r.reference == LANDMARK {
+                landmark_name = Some(format!("{:08X} {name}", r.base));
+            }
+            placements.push(Placement {
+                reference: r.reference,
+                model: model.clone(),
+                cell: r.cell,
+                position: r.position,
+                rotation: r.rotation,
+                scale: r.scale,
+            });
         }
     }
-    Ok(RegionRecords {lands:region.lands, placements, count:region.count, world, landmark_name, trees})
+    Ok(RegionRecords {
+        lands: region.lands,
+        placements,
+        count: region.count,
+        world,
+        landmark_name,
+        trees,
+    })
 }
 
 pub(super) fn landmark(path: &Path) -> Result<(RegionRecords, usize)> {
     let survey = survey(path, CENTRE, 1)?;
-    let index = survey.placements.iter().position(|p| p.reference == LANDMARK)
+    let index = survey
+        .placements
+        .iter()
+        .position(|p| p.reference == LANDMARK)
         .ok_or("active Imperial Prison sewer exit absent")?;
-    Ok((survey,index))
+    Ok((survey, index))
 }
