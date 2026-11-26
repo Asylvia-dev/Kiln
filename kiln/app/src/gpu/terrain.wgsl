@@ -244,7 +244,7 @@ fn fs(i: VOut) -> GOut {
     if ((g.debug.x & 2u) != 0u) { nw = n; }
     var surface_rough = rough * inv;
     // Past the blades, the grass canopy over this ground (the bake's density, as grass.wgsl reads it).
-    let canopy = grass_canopy(albedo, grass * inv * smoothstep(0.75, 0.9, n.y), i.world, n);
+    let canopy = grass_canopy(albedo, grass * inv * smoothstep(0.75, 0.9, n.y), i.world, false);
     if (canopy.cover > 0.0) {
         albedo = mix(albedo, canopy.colour, canopy.cover);
         nw = normalize(mix(nw, n, canopy.cover * 0.7));

@@ -431,7 +431,7 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> GOut {
         let dims = vec2<f32>(textureDimensions(t_orm));
         let grid = clamp((vec2<f32>(i.world.x, -i.world.z) - mat.detail.yz) * mat.detail.x, vec2<f32>(0.0), vec2<f32>(dims.y - 1.0));
         let grass = textureSampleLevel(t_orm, samp, (grid + 0.5) / dims, 0.0).a;
-        let canopy = grass_canopy(colour, grass * smoothstep(0.75, 0.9, ng.y), i.world, ng);
+        let canopy = grass_canopy(colour, grass * smoothstep(0.75, 0.9, ng.y), i.world, true);
         colour = mix(colour, canopy.colour, canopy.cover);
         n = normalize(mix(n, ng, canopy.cover * 0.7));
         let velocity = (i.cur.xy / i.cur.w - i.prev.xy / i.prev.w) * vec2<f32>(0.5,-0.5);

@@ -147,31 +147,32 @@ fn vnoise(p: vec2<f32>, k: u32) -> f32 {
 
 // The dense grass canopy as seen past its last blade ring. Blades take their colour from the
 // ground under them (grass.wgsl); the ground shaders apply the same colour as the blades thin
-// out, so the field keeps its colour to the horizon instead of turning to bare paint at 70 m.
-const GRASS_REACH: f32 = 70.0;
+// out, so the field keeps its colour to the horizon instead of turning to bare paint. The outer
+// blade ring ends at the detailed tiles' edge (GRASS_REACH in gpu.rs).
+const GRASS_REACH: f32 = 110.0;
 // The blades' rendered colour relative to the ground colour they derive from: their light tips
 // brighten them and almost no blue survives. Matched within a few display levels against the
 // blades on the slope below the Honningbrew overlook (KILN_DEBUG=nograss,canopyall).
 const CANOPY_GAIN: vec3<f32> = vec3<f32>(1.3, 1.32, 0.45);
 struct Canopy { colour: vec3<f32>, cover: f32 };
-fn grass_canopy(ground: vec3<f32>, density: f32, world: vec3<f32>, n: vec3<f32>) -> Canopy {
+// `far`: the province backdrop, which never carries blades of its own.
+fn grass_canopy(ground: vec3<f32>, density: f32, world: vec3<f32>, far: bool) -> Canopy {
     var c: Canopy;
     c.cover = 0.0;
     c.colour = ground;
     if ((g.debug.x & 32768u) != 0u || g.debug.y == 1u || density < 0.004) { return c; }
     let p = world.xz;
-    let beyond = select(smoothstep(GRASS_REACH * 0.75, GRASS_REACH, distance(p, g.cam_pos.xz)), 1.0, (g.debug.x & 65536u) != 0u);
+    // The ground between the sparser outer blades takes the canopy's colour too, so a field seen
+    // from above keeps one colour across the last blades instead of browning.
+    let beyond = select(smoothstep(GRASS_REACH * 0.4, GRASS_REACH, distance(p, g.cam_pos.xz)), 1.0, far || (g.debug.x & 65536u) != 0u);
     if (beyond <= 0.0) { return c; }
     let l = luma(ground);
     let lush = max(mix(vec3<f32>(l), ground, 1.5), vec3<f32>(0.0)) * vec3<f32>(0.88, 1.08, 0.7);
     let tint = mix(vec3<f32>(0.9, 1.0, 0.85), vec3<f32>(1.15, 1.08, 0.8), vnoise(p * 0.35, 14u));
     c.colour = lush * tint * CANOPY_GAIN;
-    // Seen at a glancing angle the blades hide the ground. From above most of it shows between
-    // them: from Whiterun's wall, blades 35 m and 50 m away cover about 30% and 55% (blue channel).
-    let v = normalize(g.cam_pos.xyz - world);
-    // Blades stand upright whatever the slope, so the view's elevation decides what they hide.
-    let facing = abs(v.y);
-    c.cover = beyond * min(pow(density, 0.6) * 1.3, 1.0) * clamp(1.0 - 1.3 * facing, 0.15, 1.0);
+    // Full cover whatever the view: the canopy colour stands for the blades from the side and,
+    // seen from above, for the tinted ground between them.
+    c.cover = beyond * min(pow(density, 0.6) * 1.3, 1.0);
     // Snow painted over grassy LAND (in the installed horizon art and snowy layers) stays snow.
     c.cover *= 1.0 - smoothstep(0.12, 0.25, l);
     return c;

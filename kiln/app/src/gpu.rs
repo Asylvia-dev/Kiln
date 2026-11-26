@@ -110,6 +110,8 @@ fn pass_times(ms: &[f64; PROF_MARKS - 1]) -> String {
 }
 /// Most dense-grass blades kept per frame.
 const GRASS_MAX: u64 = 1 << 20;
+/// How far dense grass blades reach from the camera, metres. Matches GRASS_REACH in common.wgsl.
+const GRASS_REACH: f32 = 110.0;
 
 /// Dense grass: the cull pass's bind groups, the blades' bind group for drawing, and the
 /// indirect draw arguments the cull pass fills.
@@ -1722,9 +1724,11 @@ impl StreamUploader {
             dump(&dens_t, "bake-density.png");
         }
         // Rings: spacing (m), half-size (m), blade width scale.
-        let rings = [[0.045f32, 16.0, 1.0, 0.0], [0.09, 36.0, 1.7, 0.0], [0.18, 70.0, 3.0, 0.0]];
+        // Spacing, reach and blade width per ring. The outer ring reaches the edge of the detailed
+        // tiles, where the canopy shading (GRASS_REACH in common.wgsl) carries the field on.
+        let rings = [[0.045f32, 16.0, 1.0, 0.0], [0.09, 36.0, 1.7, 0.0], [0.18, 70.0, 3.0, 0.0], [0.36, GRASS_REACH, 5.2, 0.0]];
         let counts: Vec<u32> = rings.iter().map(|r| ((2.0 * r[1] / r[0]) as u32) & !1).collect();
-        let mut field = [0u32; 24];
+        let mut field = [0u32; 32];
         let fl = [x0, z0, wm, dm, top, range, x1, z1];
         for (i, v) in fl.iter().enumerate() {
             field[i] = v.to_bits();
@@ -1734,8 +1738,8 @@ impl StreamUploader {
                 field[8 + 4 * k + c] = r[c].to_bits();
             }
         }
-        field[20..23].copy_from_slice(&counts);
-        field[23] = STONE_SIDE;
+        field[24..28].copy_from_slice(&counts);
+        field[28] = STONE_SIDE;
         let fbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("grass field"), contents: bytemuck::cast_slice(&field), usage: wgpu::BufferUsages::UNIFORM });
         let blades = &self.blades;
         let args = self.blade_args.clone();
@@ -2148,7 +2152,7 @@ impl Gpu {
             let b = ch.bounds;
             let dx = (b[0] - cam.pos.x).max(cam.pos.x - b[2]).max(0.0);
             let dz = (b[1] - cam.pos.z).max(cam.pos.z - b[3]).max(0.0);
-            dx * dx + dz * dz <= 71.0 * 71.0
+            dx * dx + dz * dz <= (GRASS_REACH + 1.0).powi(2)
         }).filter_map(|ch| ch.grass.as_ref()).collect();
         let draw_grass = debug_bits() & (2048 | 4096) == 0;
         if !grass.is_empty() && debug_bits() & 2048 == 0 {
