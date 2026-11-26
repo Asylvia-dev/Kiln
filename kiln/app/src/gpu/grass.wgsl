@@ -76,6 +76,8 @@ fn blade(inst: u32, cull: bool) -> Blade {
         local -= f.count[k] * f.count[k];
         k++;
     }
+    // KILN_DEBUG=nofarblades drops the outer ring, for A/B and its cost.
+    if (k == 3u && (g.debug.x & 131072u) != 0u) { return b; }
     let n = f.count[k];
     let s = f.ring[k].x;
     let cell = vec2<i32>(floor(g.cam_pos.xz / s)) + vec2<i32>(i32(local % n), i32(local / n)) - vec2<i32>(i32(n / 2u));

@@ -2618,10 +2618,10 @@ impl Atmos {
 }
 
 /// KILN_DEBUG: comma-separated flipg, nonormal, noshadow, ao, normals, nobloom, nowater, flow, noorm, nodetail,
-/// grass, nograss, grasscull, nosnow, noclouds, nocanopy, canopyall.
+/// grass, nograss, grasscull, nosnow, noclouds, nocanopy, canopyall, nofarblades.
 fn debug_bits() -> u32 {
     let v = std::env::var("KILN_DEBUG").unwrap_or_default();
-    ["flipg", "nonormal", "noshadow", "ao", "normals", "nobloom", "nowater", "flow", "noorm", "nodetail", "grass", "nograss", "grasscull", "nosnow", "noclouds", "nocanopy", "canopyall"].iter().enumerate().filter(|(_, k)| v.split(',').any(|s| s.trim() == **k)).map(|(i, _)| 1u32 << i).sum()
+    ["flipg", "nonormal", "noshadow", "ao", "normals", "nobloom", "nowater", "flow", "noorm", "nodetail", "grass", "nograss", "grasscull", "nosnow", "noclouds", "nocanopy", "canopyall", "nofarblades"].iter().enumerate().filter(|(_, k)| v.split(',').any(|s| s.trim() == **k)).map(|(i, _)| 1u32 << i).sum()
 }
 
 /// KILN_SHOT_SIZE=WxH overrides the screenshot size (for 4K checks).
