@@ -22,6 +22,18 @@ pub fn start_cell(source: Source) -> (i32, i32) {
     match source { Source::Morrowind => (-2, -10), Source::Oblivion => (11, 20) }
 }
 
+/// Bring the equipped Kiln player from the user's Skyrim install. This needs only
+/// the avatar archives; indexing Skyrim's world would load an unrelated province.
+pub fn avatar(gpu: &mut crate::Gpu, ground: &Collision, body: &Body, cam: &crate::Camera,
+              tune: &crate::tuning::Tuning) -> Option<crate::interiors::IndoorAvatar> {
+    let path = crate::world::find_data_dir(None)?;
+    let archives = kiln_formats::bsa::Archives::open_data_dir(&path).ok()?;
+    let mut avatar = crate::interiors::IndoorAvatar::load(&archives, ground, body, cam, tune)
+        .map_err(|e| eprintln!("kiln: could not load equipped player: {e}")).ok()?;
+    avatar.upload(gpu);
+    Some(avatar)
+}
+
 pub struct Start {
     pub x: f32,
     pub z: f32,

@@ -2,6 +2,7 @@ use super::*;
 use crate::{collision::Collision, province};
 use kiln_core::player::Ground;
 use kiln_formats::exterior::Source;
+use std::collections::hash_map::Entry;
 use std::collections::BTreeSet;
 
 #[test]
@@ -21,18 +22,42 @@ fn installed_painted_regions() {
             12.
         };
         let span = region.cell_units as f32 * region.metres_per_unit;
+        let unit = region.metres_per_unit;
         let triangles: usize = region
             .lands
             .iter()
             .map(|l| 2 * (l.grid.side - 1).pow(2))
             .sum();
         let world = build(region).unwrap();
+        if source == Source::Morrowind {
+            // Chargen-era shack door with rotation on multiple axes. Its first root-local
+            // vertex and placed XYZ were independently surveyed in the base master/NIF.
+            let door = world.placed.iter().find(|p| p.form == 0x1bd76).unwrap();
+            let point = door
+                .m
+                .transform_point3(Vec3::new(-35.38178, -2.80606, -75.73219));
+            let surveyed = Vec3::new(-12213.228, 290.96866, 74468.42) * unit;
+            assert!(point.distance(surveyed) < 0.001);
+        }
         let ground = Collision::build(&world);
         let mut edges = HashMap::new();
         let mut discontinuities = 0;
         let mut shared = 0;
         let mut actual = 0;
-        let mut classes = BTreeSet::new();
+        let mut classes = [BTreeSet::new(), BTreeSet::new()];
+        for material in &world.land_textures {
+            for (role, id) in [Some(material.diffuse), material.normal]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(id) = id {
+                    let tex = &world.textures[id];
+                    assert!(tex.width.is_power_of_two() && tex.width == tex.height);
+                    classes[role].insert((tex.format as u8, tex.width));
+                }
+            }
+        }
+        assert!(classes.iter().all(|keys| keys.len() <= 6)); // GPU terrain arrays per role
         let mut slots = 0;
         for p in &world.parts {
             if let Some(land) = &p.land {
@@ -50,24 +75,27 @@ fn installed_painted_regions() {
                         if weight != 0 {
                             *blend.entry(mat).or_insert(0u16) += weight as u16;
                         }
-                        let tex = &world.textures[world.land_textures[mat].diffuse];
-                        assert!(tex.width.is_power_of_two() && tex.width == tex.height);
-                        classes.insert((tex.format as u8, tex.width));
                     }
-                    let entry = edges.entry((x.to_bits(), z.to_bits())).or_insert((
-                        y,
-                        v.normal,
-                        blend.clone(),
-                        false,
-                    ));
-                    if entry.3 {
-                        assert_eq!((entry.0, entry.1), (y, v.normal));
-                        shared += 1;
-                        if entry.2 != blend {
-                            discontinuities += 1;
+                    match edges.entry((x.to_bits(), z.to_bits())) {
+                        Entry::Vacant(slot) => {
+                            slot.insert((y, v.normal, blend));
+                        }
+                        Entry::Occupied(slot) => {
+                            let (height, normal, previous) = slot.get();
+                            assert_eq!((*height, *normal), (y, v.normal));
+                            shared += 1;
+                            if previous != &blend {
+                                discontinuities += 1;
+                            }
                         }
                     }
-                    entry.3 = true;
+                }
+            } else if p.surface.flags & surf::BILLBOARD != 0 {
+                assert_eq!(p.vertices.len() / 4 * 6, p.indices.len());
+                for card in p.vertices.chunks_exact(4) {
+                    assert!(card.iter().all(|v| v.pos == card[0].pos));
+                    assert!(card[0].normal[0] < 0. && card[1].normal[0] > 0.);
+                    assert!(card[0].normal[1] == 0. && card[2].normal[1] > 0.);
                 }
             } else if p.normal.is_some() {
                 assert_eq!(p.vertices.len(), p.tangents.len());
@@ -90,7 +118,7 @@ fn installed_painted_regions() {
             .chunks_exact(4)
             .any(|p| p[0].abs_diff(128) > 8));
         assert_eq!(norms.levels.last().unwrap().len(), 4);
-        println!("{source:?}: {actual} LAND triangles, {shared} shared vertices, {discontinuities} paint mismatches, palette max {slots}, {} albedo formats/sizes, {} water cells", classes.len(), world.water.len());
+        println!("{source:?}: {actual} LAND triangles, {shared} shared vertices, {discontinuities} paint mismatches, palette max {slots}, {}/{} colour/normal array classes, {} water cells", classes[0].len(), classes[1].len(), world.water.len());
         assert_eq!(discontinuities, 0, "edge paint differs");
     }
 }

@@ -171,11 +171,14 @@ fn tree_cards(p: &mut Part, placements: &[Mat4]) {
         let scale = transform.x_axis.truncate().length();
         for corner in &corners {
             let mut uv = corner.uv;
-            if transform.x_axis.x < 0. { uv[0] = 1. - uv[0]; }
+            if transform.x_axis.x < 0. {
+                uv[0] = 1. - uv[0];
+            }
             p.vertices.push(Vertex {
                 pos: transform.w_axis.truncate().to_array(),
                 normal: [corner.pos[0] * scale, corner.pos[2] * scale, 0.],
-                uv, color: corner.color,
+                uv,
+                color: corner.color,
             });
         }
         p.indices.extend(face.iter().map(|&i| first + i));
@@ -191,6 +194,8 @@ pub(crate) fn build(region: Region) -> Result<WorldData> {
         unit, 0., 0., 0., 0., 0., -unit, 0., 0., unit, 0., 0., 0., 0., 0., 1.,
     ]);
     let mut world = WorldData {
+        interior_light: None,
+        interior_instances: Vec::new(),
         centre: region.centre,
         water: Vec::new(),
         placed: Vec::new(),
@@ -238,22 +243,26 @@ pub(crate) fn build(region: Region) -> Result<WorldData> {
         &textures,
     )?;
 
-    let mut instances = BTreeMap::<String, Vec<Mat4>>::new();
+    let mut instances = BTreeMap::<String, (Vec<u32>, Vec<Mat4>)>::new();
     for p in region.placements {
         let translation = Mat4::from_translation(Vec3::from(p.position));
         let rotation = Mat4::from_mat3(ref_rotation(p.rotation));
-        instances.entry(p.model).or_default().push(
+        let (references, placements) = instances.entry(p.model).or_default();
+        references.push(p.reference);
+        placements.push(
             native_to_metres * translation * rotation * Mat4::from_scale(Vec3::splat(p.scale)),
         );
     }
     for (path, model) in region.models {
-        let Some(placements) = instances.remove(&path) else {
+        let Some((references, placements)) = instances.remove(&path) else {
             continue;
         };
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
-        let vegetation = path.contains(r"\flora_") || path.contains(r"\plants\")
-            || path.contains(r"\trees\") || path.ends_with(".spt");
+        let vegetation = path.contains(r"\flora_")
+            || path.contains(r"\plants\")
+            || path.contains(r"\trees\")
+            || path.ends_with(".spt");
         for (index, shape) in model.shapes.into_iter().enumerate() {
             if shape.indices.is_empty() {
                 continue;
@@ -272,12 +281,18 @@ pub(crate) fn build(region: Region) -> Result<WorldData> {
             world.parts.push(p);
         }
         if lo.is_finite() {
-            world.placed.extend(placements.iter().map(|&m| Placed {
-                model: path.clone(),
-                m,
-                lo,
-                hi,
-            }));
+            world.placed.extend(
+                references
+                    .into_iter()
+                    .zip(&placements)
+                    .map(|(form, &m)| Placed {
+                        form,
+                        model: path.clone(),
+                        m,
+                        lo,
+                        hi,
+                    }),
+            );
         }
         if !model.collision.is_empty() {
             world
