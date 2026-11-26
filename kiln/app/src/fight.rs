@@ -42,6 +42,11 @@ pub struct FightTune {
     pub restart: f32,
     /// Height above your feet (m) he watches while guarding: where his raised blade goes.
     pub guard_height: f32,
+    /// How quickly both bodies' hips settle to what their boots need (rad/s), and the deepest
+    /// crouch they start toward for a boot that has yet to land (m).
+    pub hip_spring: f32,
+    pub landing_crouch: f32,
+    pub landing_margin: f32,
 }
 
 impl Default for FightTune {
@@ -49,7 +54,7 @@ impl Default for FightTune {
         FightTune {
             ai: AiTune::default(), damage: DamageTune::default(), track: Track::default(), walk: 3.0,
             turn_rate: 5.0, stagger_blow: 16.0, stagger_time: 0.55, reel_soft: 0.25, knockback: 0.05,
-            restart: 4.0, guard_height: 1.8,
+            restart: 4.0, guard_height: 1.8, hip_spring: 16.0, landing_crouch: 0.2, landing_margin: 0.05,
         }
     }
 }
@@ -644,12 +649,14 @@ pub struct YouDrawn {
     pub sword: (V3, Q),
 }
 
-pub fn you_drawn(b: &Bandit, body: &Body, cut_aim: &CutAim, cam_yaw: f32, cam_pitch: f32, alpha: f32) -> Option<YouDrawn> {
+/// `carry_aim` is off in flight, where ticks stop and the parked sword must not swing with the view.
+pub fn you_drawn(b: &Bandit, body: &Body, cut_aim: &CutAim, cam_yaw: f32, cam_pitch: f32, alpha: f32, carry_aim: bool) -> Option<YouDrawn> {
     let player = b.player.as_ref()?;
     let feet = body.feet(alpha);
     let aim = cut_aim.render(sword::view_basis(cam_yaw, cam_pitch), alpha);
     let yaw = player_body::heading(aim);
-    let sword = b.carry.drawn(b.sword.pose(&b.rd, alpha), to_local(b.rd.origin, body.eye(alpha)), aim, alpha);
+    let physical = b.sword.pose(&b.rd, alpha);
+    let sword = if carry_aim { b.carry.drawn(physical, to_local(b.rd.origin, body.eye(alpha)), aim, alpha) } else { physical };
     let (pose, _) = player.pose(feet, yaw, b.rd.origin, sword.0, sword.1, alpha);
     Some(YouDrawn { pose, feet, yaw, sword })
 }
@@ -675,6 +682,10 @@ pub fn restart(b: &mut Bandit, ground: &Collision, t: &Tuning) {
 pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f32) -> Vec<Event> {
     let mut events = Vec::new();
     let (stune, ctune) = (t.sword, t.combat);
+    // How both bodies' hips follow their legs, live from tune.txt.
+    for p in b.player.iter_mut().chain(b.fight.as_mut().map(|f| &mut f.foe.anim)) {
+        (p.hips.spring, p.hips.landing_crouch, p.hips.landing_margin) = (t.fight.hip_spring, t.fight.landing_crouch, t.fight.landing_margin);
+    }
     let st = t.stance;
     let down = b.fight.as_ref().is_some_and(|f| f.you_down());
     if down {

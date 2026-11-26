@@ -15,10 +15,18 @@ Keep record layout, archive lookup and mesh decoding in each title's reader. The
 ## 2026-11-26 — Walking bodies move smoothly between ticks
 
 - **Cause, measured.** A smoothness check walked and sprinted a straight, open course on Riverwood's ground, drawn at an uneven 144 Hz. On master the chest, hands and held sword jumped 2–3 m/s from one frame to the next at every stride, the same amount in view and in the world. The hips took each tick's "lowest the legs need" as it came, so a trailing boot planting farther or lower than the last one dropped the whole rig in one tick. A spring on the torso alone smoothed the view, but the hips still snapped.
-- **Fix.** The hips settle toward what every boot needs through a critically damped spring (16 rad/s). A swinging boot counts at the spot where it will plant, which is predicted from the body's speed and capped at a 0.2 m crouch, so the hips are already low when it lands. A planted boot still reaches its ground: if the spring is behind, the hips go straight to it, and the planted-boot check keeps its 0 mm.
+- **Fix.** The hips settle toward what every boot needs through a critically damped spring (`body.hip_spring`, 16 rad/s).
+  - A swinging boot counts at the spot where it will plant: the usual stride ahead of where the body will then be, at that spot's ground height.
+  - The hips aim 5 cm lower than that landing needs (`body.landing_margin`), never more than a 0.2 m crouch, so they are already low when the boot plants.
+  - A planted boot still reaches its ground: if the spring is behind, the hips go straight to it. The planted-boot check stays at 0.0 mm.
+  - A first version counted the landing at the spot itself, not relative to where the body would be. It left both bodies walking 19 cm low; the stride ahead is what fixed that. Hips now ride 0.82 m above the feet against master's 0.88, and the bandit's 0.88 against 0.90.
 - **Turning the camera.** The physical sword is placed on the 60 Hz tick while the camera turns every frame, so the blade lagged and caught up on each tick when you looked around. The drawn sword (and the hand on it) is now carried through the aim's change since the tick, about the eye. Physics is unchanged.
 - **The bandit's facing** was drawn at the tick value while his feet were interpolated. It is now interpolated too, which removed a 1.3 m/s jolt in his walk.
-- **Result:** frame-to-frame jolts of at most 0.25 m/s while walking, sprinting, looking around and in his approach, against 1.3–2.6 m/s on master. The check fails above 0.4 m/s. It stops measuring if the ground blocks you, because a wall stopping the body is a real jolt.
+- **Result.** Measured in view and as the third-person camera sees you:
+  - Walking, sprinting and looking around on even ground: at most 0.33 m/s of frame-to-frame jolt, against 2.1–2.6 m/s on master.
+  - His approach: 0.10 m/s, against 1.34.
+  - The check fails above 0.4 m/s. It stops measuring if the ground blocks you, because a wall stopping the body is a real jolt.
+- **Not solved: a big step down.** On a 0.45 m step the jolt is 1.94 m/s, against 4.09 on master. The capsule drops in one tick and the eye eases after it. The boot that plants below then needs the hips at once, and they carry the hands with them. The check reports this course as NOTE, not PASS or FAIL. Easing the camera by what the legs can reach, or delaying the plant until the leg reaches, are the candidate fixes.
 
 ## 2026-11-26 — The bandit fights with the player's own sword system
 

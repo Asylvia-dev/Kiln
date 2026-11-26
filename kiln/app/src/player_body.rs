@@ -55,6 +55,26 @@ pub struct PlayerBody {
     ids: Vec<usize>,
     first_visible: Vec<bool>,
     gait: Gait,
+    pub hips: Hips,
+}
+
+/// How the hips follow the legs while walking (live tuning: `body.hip_spring`, `body.landing_crouch`).
+#[derive(Clone, Copy, Debug)]
+pub struct Hips {
+    /// How quickly the hips settle to the height the boots need (rad/s, critically damped).
+    pub spring: f32,
+    /// The deepest crouch (m) the hips start toward for a boot that has yet to land.
+    pub landing_crouch: f32,
+    /// How much lower than a landing needs (m) the hips go, so a deeper plant finds them ready.
+    pub landing_margin: f32,
+    /// Ticks on which a planted boot had to pull the hips down past the spring (for checks).
+    pub clamps: u32,
+}
+
+impl Default for Hips {
+    fn default() -> Self {
+        Hips { spring: 16.0, landing_crouch: 0.2, landing_margin: 0.05, clamps: 0 }
+    }
 }
 
 // Feet are stored in render metres. A support foot stays at its world position until lift-off.
@@ -152,9 +172,10 @@ impl Gait {
                 let travel = self.takeoff[i].lerp(lead, t * t * (3.0 - 2.0 * t));
                 let lift = (0.035 + 0.014 * speed).min(0.16);
                 self.feet[i] = on_floor(ground, at, nominal[i] + travel) + Vec3::Y * (arc * arc * lift);
-                // Where this boot will plant: the body keeps moving for the rest of the swing.
+                // Where this boot will plant, as the hips will see it then: the ground's height at
+                // the spot it lands on, the usual stride ahead of where the body will be by then.
                 let remaining = (1.0 - t) * (1.0 - duty) * period;
-                self.land[i] = on_floor(ground, at, nominal[i] + lead + velocity * remaining);
+                self.land[i] = on_floor(ground, at, nominal[i] + lead + velocity * remaining) - velocity * remaining;
                 continue;
             }
             self.land[i] = self.feet[i];
@@ -232,7 +253,7 @@ impl PlayerBody {
         }
         let first_visible = ch.parts.iter().map(|p| !p.name.starts_with(kit[3]) && !p.name.starts_with(kit[4])).collect();
         let authored = authored_body::AuthoredBody::load(archives, &ch, local[weapon]).map_err(|e| eprintln!("kiln: native combat motion unavailable: {e}")).ok();
-        Ok(Self { kit, ch, authored, bind, local, spine, clavicle, palm_axis, weapon, neck, arms, fore_twist, elbow: None, legs, ids: Vec::new(), first_visible, gait: Gait::new() })
+        Ok(Self { kit, ch, authored, bind, local, spine, clavicle, palm_axis, weapon, neck, arms, fore_twist, elbow: None, legs, ids: Vec::new(), first_visible, gait: Gait::new(), hips: Hips::default() })
     }
 
     /// Forget the feet and elbow carried from earlier ticks, as if just loaded. The clips reset

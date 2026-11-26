@@ -49,11 +49,6 @@ impl AuthoredBody {
     }
 }
 
-/// How quickly the hips settle to the height the legs need (rad/s of a critically damped spring).
-const HIP_SPRING: f32 = 16.0;
-/// The deepest crouch (m) the hips start toward for a boot that has yet to land.
-const LANDING_CROUCH: f32 = 0.2;
-
 fn interpolate(a: Mat4, b: Mat4, t: f32) -> Mat4 {
     if t <= 0.0 {
         return a;
@@ -191,22 +186,27 @@ impl PlayerBody {
                 want = want.min(now);
             } else {
                 // A landing spot out of the leg's reach (a turn, a long stride) asks for no deeper
-                // crouch than LANDING_CROUCH: the hips only prepare, the plant itself decides.
-                want = want.min(now.min(need(landing[i]).max(-LANDING_CROUCH / UNIT_M)));
+                // crouch than `hips.landing_crouch`: the hips only prepare, the plant decides.
+                // A little lower than the landing needs, so a boot that plants a touch deeper
+                // than predicted still finds the hips already there.
+                let margin = self.hips.landing_margin;
+                want = want.min(now.min((need(landing[i]) - margin / UNIT_M).max(-self.hips.landing_crouch / UNIT_M)));
             }
         }
         let state = self.authored.as_mut().unwrap();
         if dt > 0.0 {
-            let omega = HIP_SPRING;
+            let omega = self.hips.spring;
             let e = (-omega * dt).exp();
             let d = state.pelvis_drop - want;
             let t = (state.pelvis_rate + omega * d) * dt;
             state.pelvis_rate = (state.pelvis_rate - omega * t) * e;
             state.pelvis_drop = want + (d + t) * e;
             if state.pelvis_drop > hard {
-                // The spring is behind a planted boot: it reaches the ground regardless.
-                state.pelvis_rate = state.pelvis_rate.min((hard - state.pelvis_drop) / dt);
+                // The spring is behind a planted boot: it reaches the ground regardless. The
+                // spring keeps its own speed (no faster), so it doesn't overshoot afterwards.
+                state.pelvis_rate = state.pelvis_rate.min(0.0);
                 state.pelvis_drop = hard;
+                self.hips.clamps += 1;
             }
         } else {
             (state.pelvis_drop, state.pelvis_rate) = (hard, 0.0);
