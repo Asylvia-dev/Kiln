@@ -985,6 +985,12 @@ impl Gpu {
         self.interior_light = w.interior_light;
     }
 
+    pub(crate) fn interior_only(&self) -> bool {
+        self.interior_light.is_some() && !self.stream_mask && self.chunks.len() == 1 &&
+            self.chunks.contains_key(&(0, 0)) && self.far.is_empty() && self.far_water.is_none() &&
+            self.far_maps.is_none() && self.clouds.iter().all(Option::is_none)
+    }
+
     pub(crate) fn refresh_interior_instances(&mut self, world: &WorldData, changed: &[usize]) {
         let chunk = self.chunks.get_mut(&(0, 0)).expect("resident interior");
         for part in &mut chunk.parts {

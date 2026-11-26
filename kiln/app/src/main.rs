@@ -136,10 +136,11 @@ fn args() -> Args {
     let mut i = 0;
     while i < v.len() {
         match v[i].as_str() {
-            "--load" => { a.load = Some(v.get(i + 1).filter(|s| !s.starts_with("--")).expect("--load requires a save file").into()); i += 1; }
+            "--load" => { a.load = Some(v.get(i + 1).filter(|s| !s.starts_with("--")).unwrap_or_else(|| { eprintln!("--load requires a save file"); std::process::exit(2) }).into()); i += 1; }
             "--interior-trip" => a.trip = Some(interior_trip::Phase::Parent),
             "--interior-trip-write" => a.trip = Some(interior_trip::Phase::Write),
             "--interior-trip-read" => a.trip = Some(interior_trip::Phase::Read),
+            "--interior-trip-resume" => a.trip = Some(interior_trip::Phase::Resume),
             "--data" => { a.data = v.get(i + 1).cloned(); i += 1; }
             "--cell" => { a.cell = (num(i + 1) as i32, num(i + 2) as i32); i += 2; }
             "--radius" => { a.radius = num(i + 1) as i32; i += 1; }
@@ -514,7 +515,11 @@ fn main() {
     let visits = if (live && !a.road_bench) || loaded.is_some() {
         let f = files.as_ref().unwrap();
         let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
-        Some(interiors::Visits::open(f, &data, save).expect("read Riverwood stops"))
+        match interiors::Visits::open(f, &data, save) {
+            Ok(v) => Some(v),
+            Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required Riverwood stop", e),
+            Err(e) => { eprintln!("kiln: Riverwood interactions unavailable: {e}"); None }
+        }
     } else { None };
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
         let (centre, feet, yaw) = region_routes::player_start(files.as_ref().unwrap(), region).unwrap_or_else(|e| {
@@ -545,7 +550,7 @@ fn main() {
         })
     } else { None };
     let w = if let Some(saved) = &loaded {
-        let w = interiors::scene(files.as_ref().unwrap(), saved, a.radius).expect("load saved place");
+        let w = interiors::scene(files.as_ref().unwrap(), saved, a.radius, live).unwrap_or_else(|e| interiors::start_error("load saved place", e));
         a.cell = w.centre;
         Ok(w)
     } else if live {
@@ -563,7 +568,7 @@ fn main() {
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
     } else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
     let body = if let Some(saved) = &loaded {
-        interiors::restored_body(&ground, saved).expect("restore saved pose")
+        interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
         let at = replay.as_ref().map(|r| r.spawn()).unwrap_or_else(road_crossing::road_spawn);
         Body::at(&ground, at.x, at.y, at.z)

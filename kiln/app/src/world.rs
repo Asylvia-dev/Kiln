@@ -1453,7 +1453,13 @@ fn load_near<'a>(files: &'a WorldFiles, area: CellRect, render: bool) -> Result<
 }
 
 pub fn load(data: &Path, cx: i32, cy: i32, radius: i32) -> Result<WorldData, Box<dyn std::error::Error>> {
-    load_scene(&WorldFiles::open(data)?, cx, cy, radius, Backdrop::Cutout)
+    WorldFiles::open(data)?.load_static(cx, cy, radius)
+}
+
+impl WorldFiles {
+    pub(crate) fn load_static(&self, cx: i32, cy: i32, radius: i32) -> Result<WorldData, Box<dyn std::error::Error>> {
+        load_scene(self, cx, cy, radius, Backdrop::Cutout)
+    }
 }
 
 enum Backdrop { None, Cutout, Full }

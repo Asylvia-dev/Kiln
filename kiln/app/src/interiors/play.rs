@@ -4,11 +4,17 @@ use crate::{fight, player_body, sword, stream, App, Bandit, Body, Camera, Collis
 use kiln_core::player::Ground;
 use kiln_core::swing::{guard, Swing};
 
-pub(crate) fn restored_body(ground: &Collision, save: &Save) -> Result<Body> {
+fn validate_feet(ground: &Collision, save: &Save) -> Result<()> {
     let [x, y, z] = save.position;
     if !ground.floor(x, y, z).is_finite() || (!save.place.is_interior() && ground.terrain(x,z).is_none()) {
         return Err(format!("no supporting geometry at saved feet {x:.3}, {y:.3}, {z:.3}").into());
     }
+    Ok(())
+}
+
+pub(crate) fn restored_body(ground: &Collision, save: &Save) -> Result<Body> {
+    validate_feet(ground, save)?;
+    let [x, y, z] = save.position;
     let mut body = Body::at(ground, x, y, z);
     body.interior = save.place.is_interior();
     body.streaming = !body.interior;
@@ -28,24 +34,36 @@ impl App {
         if let Some(hud) = &mut self.hud { hud.notice(line); }
     }
 
+    pub(crate) fn visit_slot(&mut self, key: KeyCode, slot: &std::path::Path) -> Result<()> {
+        match key {
+            KeyCode::F5 => {
+                let save = self.snapshot();
+                validate_feet(&self.ground, &save)?;
+                save.write(slot)?;
+                self.notice("Game saved");
+            }
+            KeyCode::F9 => {
+                self.restore(Save::read(slot)?)?;
+                self.notice("Game loaded");
+            }
+            _ => return Err("expected a save or load action".into()),
+        }
+        Ok(())
+    }
+
     pub(crate) fn visit_key(&mut self, key: KeyCode) {
-        if self.visits.is_none() { return; }
         let result: Result<()> = (|| {
             match key {
                 KeyCode::KeyI => {
-                    let line = self.visits.as_mut().unwrap().inventory_line();
+                    let line = self.visits.as_mut().ok_or("inventory unavailable")?.inventory_line();
                     self.notice(&line);
                 }
-                KeyCode::F5 => {
-                    self.snapshot().write(&quicksave_path()?)?;
-                    self.notice("Game saved");
-                }
-                KeyCode::F9 => {
-                    self.restore(Save::read(&quicksave_path()?)?)?;
-                    self.notice("Game loaded");
+                KeyCode::F5 | KeyCode::F9 => {
+                    if self.visits.is_none() { return Err("no playable save state".into()); }
+                    self.visit_slot(key, &quicksave_path()?)?;
                 }
                 KeyCode::KeyE => {
-                    if !self.activate()? {
+                    if self.visits.is_none() || !self.activate()? {
                         let hard = self.keys.contains(&KeyCode::ShiftLeft);
                         self.hit_queued = Some(if hard { self.tune.value.hard_hit } else { self.tune.value.shove });
                     }
@@ -92,7 +110,7 @@ impl App {
     pub(crate) fn restore(&mut self, next: Save) -> Result<()> {
         let visits = self.visits.as_ref().ok_or("no active place")?;
         visits.validate(&next)?;
-        let w = scene(&self.files, &next, self.initial.radius)?;
+        let w = scene(&self.files, &next, self.initial.radius, true)?;
         let ground = Collision::build(&w);
         let mut body = restored_body(&ground, &next)?;
         body.third = self.body.third;
@@ -102,6 +120,9 @@ impl App {
         let gpu = &mut state.gpu;
         let mut cam = Camera { yaw: next.yaw, pitch: 0.0, pos: body.eye(1.0), fov_y: self.cam.fov_y };
         cam.pos = player_body::first_eye(cam.pos, cam.yaw, cam.pitch);
+        let new_avatar = if body.interior && self.avatar.is_none() {
+            Some(IndoorAvatar::load(&self.files, &ground, &body, &cam, &self.tune.value)?)
+        } else { None };
         drop(self.stream.take());
         self.world = None;
         if body.interior {
@@ -112,10 +133,12 @@ impl App {
             }
             gpu.upload(&w);
             self.world = Some(w);
-            if let Some(a) = &mut self.avatar { a.hide(gpu); a.enter(&ground, &body, &cam); }
-            else {
-                self.avatar = IndoorAvatar::new(&self.files, gpu, &ground, &body, &cam, &self.tune.value)
-                    .map_err(|e| eprintln!("kiln: no interior avatar: {e}")).ok();
+            if let Some(mut avatar) = new_avatar {
+                avatar.upload(gpu);
+                self.avatar = Some(avatar);
+            } else if let Some(avatar) = &mut self.avatar {
+                avatar.hide(gpu);
+                avatar.enter(&ground, &body, &cam);
             }
             if let Some(hud) = &mut self.hud { hud.bars = Default::default(); }
         } else {
@@ -133,6 +156,7 @@ impl App {
                 if let Some(b) = &mut self.bandit { b.upload(gpu); }
             }
             if let Some(b) = &mut self.bandit {
+                if fight::you_fell(b).is_some() { fight::restart(b, &ground, &self.tune.value); }
                 b.carry = Default::default();
                 if let Some(p) = &mut b.player { p.reset(); }
                 let eye = crate::to_local(b.rd.origin, body.eye(1.0));

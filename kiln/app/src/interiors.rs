@@ -16,6 +16,11 @@ use std::path::Path;
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(super) const REACH: f32 = 2.0;
 
+pub(super) fn start_error(action: &str, error: impl std::fmt::Display) -> ! {
+    eprintln!("kiln: could not {action}: {error}");
+    std::process::exit(1)
+}
+
 struct Target {
     reference: Reference,
     destination: Option<Place>,
@@ -122,7 +127,7 @@ impl Visits {
     }
 }
 
-pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32) -> Result<WorldData> {
+pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32, streaming: bool) -> Result<WorldData> {
     if save.place.is_interior() {
         let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).map(|id| id.local()).collect();
         let world = files.load_interior(save.place.local(), &taken)?;
@@ -134,7 +139,8 @@ pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32) -> Result<Worl
         let cell = world::terrain_cell(x, z);
         // Check membership before doing arithmetic on arbitrary coordinates supplied by a save.
         if !files.index().cells.contains_key(&(files.world_id(), cell.0, cell.1)) { return Err("saved position outside Tamriel".into()); }
-        files.load_start(cell.0, cell.1, radius)
+        if streaming { files.load_start(cell.0, cell.1, radius) }
+        else { files.load_static(cell.0, cell.1, radius) }
     }
 }
 
