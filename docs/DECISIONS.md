@@ -6,6 +6,12 @@ Newest first. One entry per real choice, with the reason.
 
 The spellmaker selects individual instant damage effects from installed spells. Each retains its authored magnitude and area. The crafter chooses one missile to carry them, and pays the sum of their effect costs with one school-skill adjustment. This lets one impact deliver frost to the struck limb and fire to everyone within the fire radius. A fully absorbed missile transfers its momentum at contact. The event records that impulse so combat can soften the body and apply damage exactly once.
 
+## 2026-11-26 — Test each new title against its own authored wall
+
+A player can stop on a steep bank before ever reaching a building. Load the nine LAND grids and the one named placement. First walk on the terrain alone and locate the body crossing a surveyed face of the landmark. Replay the same inputs with its NIF collision present and keep pushing for at least 20 ticks. The player must stand on a triangle throughout and finish one body radius from the face. At the Imperial Prison sewer the apron caught the player before the front jamb, so the repeatable route approaches the northwest side wall.
+
+Keep record layout, archive lookup and mesh decoding in each title's reader. The two readers share native height grids, object-local visual and collision triangles, and separate fields for the source game, world, plugin and local identity. The app places that data and converts it to metres before it enters Kiln's existing triangle collision. The full gate requires all three installs so a missing province cannot be reported as a passing walk. The quick gate remains install-free.
+
 ## 2026-11-25 — Preserve the farm and castle between the near cells and the horizon
 
 From Honningbrew the farmhouse roof was visible while its fence, crops and the painted ground beneath it disappeared. Retain reduced material detail for those source placements and share their geometry across regions. Store the original LAND paint and colour in compact controls so the eye can move across the province without loading a full-detail neighborhood for each visible field. Use the authored horizon atlas beyond the distance where the ground tiles read.

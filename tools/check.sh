@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # The gate: every check in order, stopping at the first failure. Pass it before you say anything works.
-#   tools/check.sh          tripwires, Rust tests, format probe, movement, exterior and combat checks
-#   tools/check.sh --quick  tripwires and core tests only (needs no Skyrim install)
-# The install comes from SKYRIM_DATA, else the default Steam library on E:. Sessions sharing this folder
+#   tools/check.sh          tripwires, Rust tests, three installed-game probes, walks, exterior, magic and combat checks
+#   tools/check.sh --quick  tripwires and Rust tests only (install-free)
+# SKYRIM_DATA, MORROWIND_DATA and OBLIVION_DATA override the Steam defaults on E:. Sessions sharing this folder
 # each set their own CARGO_TARGET_DIR, so their builds never overwrite each other's.
 set -e
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TEMP:-/tmp}/kiln-target}"
 DATA="${SKYRIM_DATA:-E:/SteamLibrary/steamapps/common/Skyrim Special Edition/Data}"
+MW="${MORROWIND_DATA:-E:/SteamLibrary/steamapps/common/Morrowind/Data Files}"
+OB="${OBLIVION_DATA:-E:/SteamLibrary/steamapps/common/Oblivion Remastered/OblivionRemastered/Content/Dev/ObvData/Data}"
 
 echo "== tripwires"; bash tools/tripwires.sh
 echo "== core tests"; bash kiln/build.sh test
@@ -15,6 +17,12 @@ echo "== core tests"; bash kiln/build.sh test
 echo "== format probe"; bash kiln/build.sh run --release -p kiln-formats --example probe -- "$DATA" 5 -11
 echo "== walk test"; bash kiln/build.sh build --release -p kiln-app
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --walk
+echo "== Morrowind GOTY (Steam), Seyda Neen lighthouse"
+bash kiln/build.sh run --release -p kiln-formats --example tes3_probe -- "$MW"
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$MW" --seyda-neen-walk
+echo "== Oblivion Remastered (Steam classic data), Imperial Prison sewer exit"
+bash kiln/build.sh run --release -p kiln-formats --example tes4_probe -- "$OB"
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$OB" --imperial-sewer-walk
 echo "== road crossing"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --road-crossing
 echo "== all Tamriel exterior regions"
@@ -23,6 +31,8 @@ echo "== all Tamriel exterior regions"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app stream_edges:: -- --ignored
 echo "== installed exterior art and placement checks"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app world:: -- --ignored --test-threads=1
+echo "== magic: spell records, two-hand casting and physical missiles"
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --magic
 echo "== body and combat checks"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --body
 echo "check: all pass"

@@ -5,6 +5,7 @@ What changed for someone playing, newest first. One line per change, in a player
 ## 2026-11-26
 
 - Run `--magic` to see what a fire-and-frost spell costs, how hard it hits the Riverwood bandit and which effect reaches a second target.
+- Kiln can replay a walk up to Seyda Neen’s lighthouse and the Imperial Prison sewer exit using the terrain and walls from your installed games.
 
 ## 2026-11-25
 
