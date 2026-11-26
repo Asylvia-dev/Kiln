@@ -24,33 +24,24 @@ fn survey_id(tick: u64) -> u32 {
     }
 }
 
-fn replay(life: &Life, seed: u32) -> Result<u64> {
-    let mut rng = Rng::new(seed);
+fn replay(life: &Life) -> Result<u64> {
     let mut hash = 0xcbf29ce484222325_u64;
     let mut last = life.schedule.sample(DAILY_TICKS - 1);
-    let mut t = 0;
     let mut crossings = 0;
-    // Partition a day into reproducible variable-size off-screen intervals. Every
-    // observable tick inside each interval must still lie on the installed mesh.
-    while t < DAILY_TICKS {
-        let end = (t + 1 + (rng.next() * 1800.0) as u64).min(DAILY_TICKS);
-        while t < end {
-            let s = life.schedule.sample(t);
-            let p = s.waypoint;
-            check(s.package == survey_id(t), format!("wrong installed package at tick {t}"))?;
-            check(life.meshes[&p.place].locate(p.pos, 0.04).is_some(), format!("off mesh at tick {t}: {p:?}"))?;
-            if p.place == last.waypoint.place {
-                check((p.pos-last.waypoint.pos).len() <= life.walk_speed/60.0 + 0.0002, format!("discontinuous step at {t}"))?;
-            } else { crossings += 1; }
-            for bits in [s.package, p.place, p.pos.x.to_bits(), p.pos.y.to_bits(), p.pos.z.to_bits(),
-                         s.direction.x.to_bits(), s.direction.y.to_bits(), s.direction.z.to_bits(),
-                         s.travelling as u32, s.leg, s.elapsed] {
-                hash = (hash ^ u64::from(bits)).wrapping_mul(0x100000001b3);
-            }
-            last = s;
-            t += 1;
+    for t in 0..DAILY_TICKS {
+        let s = life.schedule.sample(t);
+        let p = s.waypoint;
+        check(s.package == survey_id(t), format!("wrong installed package at tick {t}"))?;
+        check(life.meshes[&p.place].locate(p.pos, 0.04).is_some(), format!("off mesh at tick {t}: {p:?}"))?;
+        if p.place == last.waypoint.place {
+            check((p.pos-last.waypoint.pos).len() <= life.walk_speed/60.0 + 0.0002, format!("discontinuous step at {t}"))?;
+        } else { crossings += 1; }
+        for bits in [s.package, p.place, p.pos.x.to_bits(), p.pos.y.to_bits(), p.pos.z.to_bits(),
+                     s.direction.x.to_bits(), s.direction.y.to_bits(), s.direction.z.to_bits(),
+                     s.travelling as u32, s.leg, s.elapsed] {
+            hash = (hash ^ u64::from(bits)).wrapping_mul(0x100000001b3);
         }
-        check(life.schedule.sample(t-1) == last, "bulk sample disagreed with the stepped route")?;
+        last = s;
     }
     check(crossings == 2 && life.schedule.sample(0) == life.schedule.sample(DAILY_TICKS), "door count or midnight mismatch")?;
     Ok(hash)
@@ -65,13 +56,35 @@ impl App {
     }
 
     pub(crate) fn npc_day(&mut self) -> Result<()> {
-        let r = self.resident.as_ref().ok_or("missing scheduled resident")?;
+        let r = self.resident.as_mut().ok_or("missing scheduled resident")?;
         let rebuilt = Life::read(self.files.as_ref().unwrap(), self.visits.as_ref().unwrap())?;
         let seed = 0x3550c;
-        let hash = replay(&r.life, seed)?;
-        check(hash == replay(&rebuilt, seed)?, "rebuilt daily trace differs bitwise")?;
+        let hash = replay(&r.life)?;
+        check(hash == replay(&rebuilt)?, "rebuilt daily trace differs bitwise")?;
+        // Run the live off-screen clock in seeded, unequal batches. Compare with a
+        // freshly built day at every observation, including across midnight.
+        for _ in 0..2 {
+            let mut rng = Rng::new(seed);
+            let mut now = tick_at(23, 57).unwrap();
+            let end = now + DAILY_TICKS;
+            r.restore(now, Place::interior(TRADER), Vec3::ZERO);
+            while now < end {
+                let batch = (1 + (rng.next() * 1800.0) as u64).min(end-now);
+                r.advance(batch, Place::interior(TRADER), Vec3::ZERO, None);
+                now += batch;
+                check(r.tick == now && !r.active && r.life.schedule.sample(r.tick) == rebuilt.schedule.sample(now),
+                    "bulk off-screen travel diverged from the full day")?;
+            }
+        }
         println!("PASS two independent installed days, 259200 surface samples each, seed {seed:08x}, hash {hash:016x}");
-        for hour in [0,7,8,17] {
+        // Independent Skyrim.esm/NIF survey, in native Z-up units. The two seat
+        // approaches include 0.4 m of clearance on the allowed entry side.
+        for (hour, reference, place, observed) in [
+            (0, 0x3550c, INN, [-211.026,203.098,0.0]),
+            (7, 0x9dce5, INN, [-228.234,226.863,0.014]),
+            (8, 0x8b82f, WORLD, [22642.639,-44960.547,-147.222]),
+            (17, 0x9dcf9, INN, [-82.520,113.742,0.402]),
+        ] {
             let start = tick_at(hour,0).unwrap();
             let id = survey_id(start);
             // PACK hours begin the walk. All four stops must be occupied within
@@ -80,8 +93,9 @@ impl App {
                 .ok_or_else(|| format!("late for package {id:06x}"))?;
             let m = rebuilt.markers[&id];
             let p = rebuilt.schedule.sample(arrived).waypoint;
-            let error = (p.pos-native(m.pos)).len();
-            check(p.place == m.world.unwrap_or(m.cell) && error <= 1.5, format!("missed marker {:06x} by {error:.3} m", m.form))?;
+            let error = (p.pos-native(observed)).len();
+            check(m.form == reference && p.place == place && error <= 0.12,
+                format!("missed surveyed marker {reference:06x} by {error:.3} m"))?;
             let (h,min) = schedule::clock_time(arrived);
             println!("PASS {h:02}:{min:02} {} at {:06x}, marker error {error:.3} m", rebuilt.package(id).editor_id, m.form);
         }

@@ -48,9 +48,26 @@ pub struct Package {
 }
 
 impl Package {
-    /// The enabled SIT slot nearest the package anchor. Height is the actual seat surface;
-    /// the caller projects it onto its walkable mesh to obtain the standing approach.
+    /// The enabled SIT slot nearest the package anchor, at the seat's model height.
     pub fn seat(&self, archives: &Archives, index: &Index) -> Result<Option<Marker>, EsmError> {
+        self.seat_position(archives, index, None)
+    }
+
+    /// A standing capsule tangent to the furniture's outermost vertex on the allowed entry
+    /// side, facing the chosen slot. All distances are native Skyrim units.
+    pub fn seat_approach(&self, archives: &Archives, index: &Index, radius: f32) -> Result<Option<Marker>, EsmError> {
+        if !radius.is_finite() || radius < 0. {
+            return err("resident: invalid approach radius".into());
+        }
+        self.seat_position(archives, index, Some(radius))
+    }
+
+    fn seat_position(
+        &self,
+        archives: &Archives,
+        index: &Index,
+        radius: Option<f32>,
+    ) -> Result<Option<Marker>, EsmError> {
         let Some(marker) = self.interaction.filter(|_| self.seat_mask != 0) else {
             return Ok(None);
         };
@@ -72,11 +89,45 @@ impl Package {
             let [x, y, z] = slot.offset.map(|x| x * marker.scale);
             let pos = [marker.pos[0] + cos * x - sin * y, marker.pos[1] + sin * x + cos * y, marker.pos[2] + z];
             let d2 = distance_squared(pos, self.anchor.pos);
-            if nearest.is_none_or(|(d, _)| d2 < d) {
-                nearest = Some((d2, Marker { pos, rot: [0., 0., marker.rot[2] - slot.heading], ..marker }));
+            if nearest.is_none_or(|(d, _, _)| d2 < d) {
+                nearest = Some((d2, slot, Marker { pos, rot: [0., 0., marker.rot[2] - slot.heading], ..marker }));
             }
         }
-        nearest.map(|(_, m)| Some(m)).ok_or_else(|| EsmError(format!("resident: no enabled seat slot in {model}")))
+        let (_, slot, seat) = nearest.ok_or_else(|| EsmError(format!("resident: no enabled seat slot in {model}")))?;
+        let Some(radius) = radius else {
+            return Ok(Some(seat));
+        };
+        let mesh = nif::parse(&bytes).map_err(|e| EsmError(format!("{model}: {e}")))?;
+        // Front, behind, right and left, relative to a seat facing +Y at zero heading.
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let mut best = None;
+        for (bit, turn) in [(1, 0.), (2, PI), (4, FRAC_PI_2), (8, -FRAC_PI_2)] {
+            if slot.entries & bit == 0 {
+                continue;
+            }
+            let (dx, dy) = (turn - slot.heading).sin_cos();
+            let mut edge = f32::NEG_INFINITY;
+            let mut floor = f32::INFINITY;
+            for vertex in mesh.shapes.iter().flat_map(|s| &s.positions) {
+                edge = edge.max((vertex[0] - slot.offset[0]) * dx + (vertex[1] - slot.offset[1]) * dy);
+                floor = floor.min(vertex[2]);
+            }
+            if !edge.is_finite() {
+                return err(format!("resident: no seat geometry in {model}"));
+            }
+            let clearance = edge.max(0.) * marker.scale + radius;
+            let (world_x, world_y) = (cos * dx - sin * dy, sin * dx + cos * dy);
+            let pos = [
+                seat.pos[0] + world_x * clearance,
+                seat.pos[1] + world_y * clearance,
+                marker.pos[2] + floor * marker.scale,
+            ];
+            let d2 = distance_squared(pos, self.anchor.pos);
+            if best.is_none_or(|(d, _)| d2 < d) {
+                best = Some((d2, Marker { pos, rot: [0., 0., (-world_x).atan2(-world_y)], ..marker }));
+            }
+        }
+        best.map(|(_, m)| Some(m)).ok_or_else(|| EsmError(format!("resident: no standing entry on {model}")))
     }
 }
 
@@ -115,6 +166,20 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("E:/SteamLibrary/steamapps/common/Skyrim Special Edition/Data"));
         let p = Plugin::open(&data.join("Skyrim.esm")).unwrap();
+        let mut timescale = None;
+        p.walk(0, p.data.len(), &mut |item| match *item {
+            Item::Group { label, .. } => &label == b"GLOB",
+            Item::Record(h) => {
+                if h.form == 0x3a && &h.tag == b"GLOB" {
+                    let data = p.record_data(&h).unwrap();
+                    let fields = subrecords(&data);
+                    assert_eq!(name(&fields).unwrap(), "TimeScale");
+                    timescale = Some(f32_of(required(&fields, b"FLTV").unwrap(), 0));
+                }
+                false
+            }
+        }).unwrap();
+        assert_eq!(timescale, Some(20.0));
         let index = Index::build(&p).unwrap();
         let resident = embry(&p, &index).unwrap();
         assert_eq!(
@@ -142,6 +207,15 @@ mod tests {
         let seat = |package: usize| resident.packages[package].seat(&archives, &index).unwrap().unwrap().pos;
         assert!(distance_squared(seat(1), [-228.2342, 271.0580, 33.84065]) < 0.0001);
         assert!(distance_squared(seat(2), [-64.7998, 163.5818, 34.24232]) < 0.0001);
+        // Independent mesh survey: rear bench edge local Y=102.19476, front chair edge
+        // local Y=29.31000. The chair back rises on the opposite side, Y=-28.0..-18.1.
+        for (i, expected) in [(1, [-228.2342, 226.8632, 0.01425]), (2, [-82.5200, 113.7418, 0.40168])] {
+            let entry = resident.packages[i].seat_approach(&archives, &index, 28.).unwrap().unwrap();
+            assert!(distance_squared(entry.pos, expected) < 0.0001);
+            let seat = seat(i);
+            let direction = (seat[0] - entry.pos[0]).atan2(seat[1] - entry.pos[1]);
+            assert!((entry.rot[2] - direction).cos() > 0.99999);
+        }
     }
 }
 

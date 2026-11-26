@@ -56,6 +56,8 @@ pub struct SkinPart {
     pub slot_offset: Vec<Mat4>,
     pub texture: TexData,
     pub normal_map: Option<TexData>,
+    pub face_maps: Option<[TexData; 2]>,
+    pub blend_coverage: bool,
     pub surface: Surface,
     /// Authored +U tangent in mesh bind space, w is the handedness of the UV island.
     pub bind_tangents: Vec<Vec4>,
@@ -170,6 +172,19 @@ impl Character {
                 let has_frame = !s.mat.model_space_normals() && sk.tangents.len() == base.len() && sk.bitangents.len() == base.len();
                 let normal_map = s.normal_map.as_deref().filter(|_| shaded && has_frame).and_then(|p| texture_data(arch, p));
                 let mut surface = Surface::from_nif(&s, false, normal_map.is_some());
+                let face_maps = s.face_maps.as_ref().filter(|_| shaded).and_then(|[detail, tint]| {
+                    Some([texture_data(arch, detail)?, texture_data(arch, tint)?])
+                });
+                // Hair's green vertex channel is the weight of its own shader tint.
+                if let Some(tint) = s.hair_tint.filter(|_| shaded) {
+                    surface.flags |= surf::VERTEX_COLORS;
+                    for vertex in &mut base {
+                        let weight = f32::from(vertex.color[1]) / 255.0;
+                        let rgb = tint.map(|c| ((1.0 + weight * (c - 1.0)).clamp(0., 1.).powf(2.2) * 255.0).round() as u8);
+                        vertex.color[..3].copy_from_slice(&rgb);
+                    }
+                }
+                let blend_coverage = shaded && s.alpha_blend && path.contains(r"\facegeom\");
                 // Skin's soft-lighting flag uses a different lighting model than leaf transmission.
                 surface.flags &= !surf::FOLIAGE;
                 if normal_map.as_ref().is_some_and(|t| t.format == dds::Format::Bc5) { surface.flags |= surf::NORMAL_XY; }
@@ -189,8 +204,8 @@ impl Character {
                     slot_offset: sk.bone_xf.iter().map(xf_to_mat).collect(),
                     slot_bone,
                     texture: load_texture(arch, s.diffuse.as_deref()),
-                    normal_map, bind_tangents, surface,
-                    alpha_test: s.alpha_test.map(|t| (t as f32 / 255.0).max(0.05)),
+                    normal_map, bind_tangents, surface, face_maps, blend_coverage,
+                    alpha_test: s.alpha_test.map(|t| (t as f32 / 255.0).max(0.05)).or(blend_coverage.then_some(0.5)),
                     two_sided: s.two_sided,
                 });
             }
@@ -367,7 +382,26 @@ impl Prop {
     /// Loads the shapes of `path` whose names don't contain any of `skip` (a sheath, say).
     pub fn load(arch: &Archives, path: &str, skip: &[&str]) -> Result<Prop, String> {
         let bytes = arch.read(path).map_err(|e| e.to_string())?.ok_or(format!("{path} not in archives"))?;
-        let mesh = nif::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        Self::from_bytes(arch, path, &bytes, skip)
+    }
+
+    pub(crate) fn attached(arch: &Archives, path: &str, skel: &Skeleton) -> Result<(Self, usize), String> {
+        let bytes = arch.read(path).map_err(|e| e.to_string())?.ok_or(format!("{path} missing"))?;
+        let (name, root) = nif::attachment(&bytes).map_err(|e| e.to_string())?.ok_or(format!("{path}: missing Prn"))?;
+        let parent = skel.find(&name).ok_or(format!("{path}: skeleton has no {name}"))?;
+        let local = xf_to_mat(&root).inverse();
+        let mut object = Self::from_bytes(arch, path, &bytes, &[])?;
+        for (vertices, ..) in &mut object.parts {
+            for v in vertices {
+                v.pos = local.transform_point3(v.pos.into()).into();
+                v.normal = local.transform_vector3(v.normal.into()).normalize_or(Vec3::Z).into();
+            }
+        }
+        Ok((object, parent))
+    }
+
+    fn from_bytes(arch: &Archives, path: &str, bytes: &[u8], skip: &[&str]) -> Result<Self, String> {
+        let mesh = nif::parse(bytes).map_err(|e| format!("{path}: {e}"))?;
         let mut parts = Vec::new();
         for s in mesh.shapes {
             if skip.iter().any(|k| s.name.contains(k)) || s.skin.is_some() {

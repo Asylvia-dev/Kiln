@@ -1,7 +1,7 @@
 //! A nearby resident wears his installed outfit, plays civilian animations, and has
 //! the same pose-driven physical capsules as the bandit. The schedule owns his feet.
 use crate::{
-    body::Character, collision::Collision, combat_motion::{Clip, ClipRig, Joint},
+    body::{Character, Prop}, collision::Collision, combat_motion::{Clip, ClipRig, Joint},
     fight::body_frames, gpu::Gpu, ragdoll::Ragdoll, tuning::Tuning, Bandit,
 };
 use glam::{Mat4, Vec3};
@@ -63,6 +63,9 @@ pub(crate) struct ResidentActor {
     yaw: f32,
     targets: Vec<(V3, Q)>,
     parts: Vec<usize>,
+    bread: Prop,
+    eating_hand: usize,
+    bread_parts: Vec<usize>,
 }
 
 impl ResidentActor {
@@ -97,10 +100,14 @@ impl ResidentActor {
         let rag = nif::ragdoll(&skel_bytes).map_err(|e| e.to_string())?;
         if rag.bodies.is_empty() { return Err("resident skeleton has no physical body".into()); }
         let rig = Bandit::stand_up(&body, &rag, feet, yaw, &tune.stance);
+        // MT_Eating's behavior event payload names ANIO 00064101 AnimObjectBread.
+        // Its NIF's Prn names this parent. The mesh carries its own grip offset.
+        let (bread, eating_hand) = Prop::attached(arch, r"meshes\animobjects\animobjectbread.nif", &body.skel)?;
         let mut actor = Self {
             body, rig, clips, activity, stride, phase: 0.0, transition: 1.0,
             previous: current.clone(), source: current.clone(), current,
             previous_feet: feet, feet, previous_yaw: yaw, yaw, targets: Vec::new(), parts: Vec::new(),
+            bread, eating_hand, bread_parts: Vec::new(),
         };
         actor.place(feet, yaw, activity);
         Ok(actor)
@@ -171,6 +178,7 @@ impl ResidentActor {
     pub(crate) fn upload(&mut self, gpu: &mut Gpu) {
         let pose = self.body.skel.world(&locals(&self.current));
         self.parts = (0..self.body.parts.len()).map(|i| self.body.upload_skin(gpu, i, &pose)).collect();
+        self.bread_parts = self.bread.parts.iter().map(|(v, i, t, a, two)| gpu.add_dynamic(v, i, t, *a, *two)).collect();
         self.hide(gpu);
     }
 
@@ -185,10 +193,15 @@ impl ResidentActor {
             gpu.set_dynamic_visible(id, true);
             self.body.update_skin(gpu, id, i, &world, model);
         }
+        for (&id, part) in self.bread_parts.iter().zip(&self.bread.parts) {
+            let eating = self.activity == Activity::Eat;
+            gpu.set_dynamic_visible(id, eating);
+            if eating { gpu.update_dynamic(id, &part.0, model * world[self.eating_hand]); }
+        }
     }
 
     pub(crate) fn hide(&self, gpu: &Gpu) {
-        for &id in &self.parts { gpu.set_dynamic_visible(id, false); }
+        for &id in self.parts.iter().chain(&self.bread_parts) { gpu.set_dynamic_visible(id, false); }
     }
 }
 
@@ -212,6 +225,8 @@ mod tests {
         let mut actor = ResidentActor::load(files.archives(), &npc, start, 0.0, Activity::Stand, &tune).unwrap();
         assert_eq!(actor.rig.body_bone.iter().flatten().count(), 18);
         assert_eq!(actor.body.parts.len(), 14, "six outfit shapes and eight FaceGen shapes");
+        assert_eq!(actor.body.parts.iter().filter(|p| p.face_maps.is_some()).count(), 1);
+        assert_eq!(actor.body.parts.iter().filter(|p| p.blend_coverage).count(), 4);
         let bind = actor.body.bind_world();
         for (i, part) in actor.body.parts.iter().enumerate().filter(|(_, p)| p.name.contains(r"\facegeom\")) {
             let vertices = actor.body.skin(i, &bind);
@@ -233,6 +248,17 @@ mod tests {
         actor.place(other, 1.0, Activity::Sway);
         assert!(actor.ray_distance(ray(other), Vec3::Z, 1.5).is_some());
         assert!(actor.ray_distance(ray(feet), Vec3::Z, 1.5).is_none());
+        // The installed clip's bite sound is at 1.933 s. At that instant a corner
+        // of the bread on the NIF's named hand must reach his FaceGen mouth.
+        let clip = &actor.clips[Activity::Eat as usize];
+        clip.sample(1.93333 / clip.duration, &mut actor.current);
+        let pose = actor.body.skel.world(&locals(&actor.current));
+        let mouth = actor.body.parts.iter().position(|p| p.name.ends_with(":MaleMouthHumanoidDefault")).unwrap();
+        let teeth = actor.body.skin(mouth, &pose);
+        let bite = actor.bread.parts[0].0.iter().map(|v| pose[actor.eating_hand].transform_point3(v.pos.into()))
+            .flat_map(|p| teeth.iter().map(move |v| p.distance(v.pos.into()) * UNIT_M))
+            .fold(f32::INFINITY, f32::min);
+        assert!(bite < 0.05, "bread is {bite:.3} m from the mouth at its sound event");
         println!("PASS installed resident: 14 skinned outfit and face shapes, 18 capsules followed 120 walking ticks at {:.3} m/s and moved to the restored marker", stride / duration);
     }
 }

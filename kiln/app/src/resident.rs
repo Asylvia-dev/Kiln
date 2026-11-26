@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 
 pub(super) use play::ResidentPlay;
 
+const BODY_RADIUS: f32 = 0.4;
+
 fn native(p: [f32; 3]) -> V3 {
     v3(p[0], p[1], p[2]) * UNIT_M
 }
@@ -70,7 +72,7 @@ impl Life {
         let arrival = BTreeMap::from([(world, project(world, outer)?), (inn, project(inn, inner)?)]);
         let walk = |a: GroundPoint, b: GroundPoint| -> Result<Vec<Waypoint>> {
             let mesh = &meshes[&a.place];
-            let pts = mesh.grounded_path(a.pos, a.tri, b.pos, b.tri, 0.23, mesh.tris.len()*2)
+            let pts = mesh.grounded_path(a.pos, a.tri, b.pos, b.tri, BODY_RADIUS, mesh.tris.len()*2)
                 .ok_or_else(|| format!("no walk from {:?} to {:?} in {:06X}", a.pos, b.pos, a.place))?;
             Ok(pts.into_iter().map(|pos| Waypoint { place: a.place, pos }).collect())
         };
@@ -85,9 +87,9 @@ impl Life {
         let mut markers = BTreeMap::new();
         for &(minute, id) in &switches {
             let p = person.packages.iter().find(|p| p.form == id).unwrap();
-            // Seat slots are inside the furniture. Project the actual slot to the
-            // walkable surface to get the approach on the polygon rim.
-            let m = p.seat(files.archives(), files.index())?.or(p.interaction).unwrap_or(p.anchor);
+            // Stand clear of the furniture on an allowed entry side of its selected slot.
+            let m = p.seat_approach(files.archives(), files.index(), BODY_RADIUS / UNIT_M)?
+                .or(p.interaction).unwrap_or(p.anchor);
             markers.insert(id, m);
             let goal = project(m.world.unwrap_or(m.cell), m.pos)?;
             destinations.push((minute, id, goal));
