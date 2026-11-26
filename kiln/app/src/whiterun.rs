@@ -223,6 +223,8 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
         // RoadChunkS02 at the river, looking along the road toward RoadChunkS03 outside the gate.
         ("-road", Vec2::new(450.53, 235.46), Vec2::new(305.76, 214.85), -0.03, None),
         ("-wall", Vec2::new(442., 48.), Vec2::ZERO, 0.0, Some(Vec3::new(-25.0, -152f32.to_radians(), -4f32.to_radians()))),
+        // Open tundra east of the river road, looking north up the field toward the city.
+        ("-tundra", Vec2::new(500., 170.), Vec2::new(500., 70.), -0.05, None),
     ] {
         let yaw = fixed.map_or((pos.x - target.x).atan2(pos.y - target.y), |f| f.y);
         stream.prefetch(pos, crate::stream::spawn_velocity(yaw))?;
