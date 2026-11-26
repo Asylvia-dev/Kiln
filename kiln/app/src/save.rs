@@ -27,15 +27,22 @@ impl Form {
         Self { plugin: MASTER, local }
     }
 
+    fn validate(self) -> io::Result<()> {
+        if (1..=0xff_ffff).contains(&self.local) {
+            Ok(())
+        } else {
+            Err(invalid("expected a nonzero plugin-local form ID"))
+        }
+    }
+
     fn parse(plugin: &str, local: &str) -> io::Result<Self> {
         if !plugin.eq_ignore_ascii_case(MASTER) {
             return Err(invalid("save uses an unsupported plugin"));
         }
         let id = u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))?;
-        if !(1..=0xff_ffff).contains(&id) {
-            return Err(invalid("expected a nonzero plugin-local form ID"));
-        }
-        Ok(Self::skyrim(id))
+        let form = Self::skyrim(id);
+        form.validate()?;
+        Ok(form)
     }
 }
 
@@ -147,6 +154,7 @@ impl Save {
     }
 
     fn encode(&self) -> io::Result<String> {
+        self.place.form.validate()?;
         if !self.position.iter().chain([&self.yaw]).all(|v| v.is_finite()) {
             return Err(invalid("player pose is not finite"));
         }
@@ -154,6 +162,12 @@ impl Save {
         let [x, y, z] = self.position;
         writeln!(text, "player\t{}\t{x}\t{y}\t{z}\t{}", self.place, self.yaw).unwrap();
         for (id, item) in &self.inventory {
+            id.place.form.validate()?;
+            id.form.validate()?;
+            item.base.validate()?;
+            if item.count == 0 {
+                return Err(invalid("invalid item count"));
+            }
             writeln!(text, "taken\t{}\t{}\t{}\t{}", id.place, id.form, item.base, item.count).unwrap();
         }
         let sum = checksum(&text);
@@ -175,14 +189,14 @@ impl Save {
             return Err(invalid("save checksum mismatch"));
         }
         let mut lines = body.lines().skip(1);
-        let player: Vec<_> = lines.next().unwrap_or_default().split('\t').collect();
+        let player: Vec<_> = lines.next().unwrap_or_default().splitn(10, '\t').collect();
         let ["player", source, kind, plugin, local, x, y, z, yaw] = player.as_slice() else {
             return Err(invalid("missing or malformed player record"));
         };
         let float = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| invalid("invalid player pose"));
         let mut save = Self::new(Place::parse(source, kind, plugin, local)?, [float(x)?, float(y)?, float(z)?], float(yaw)?);
         for line in lines {
-            let fields: Vec<_> = line.split('\t').collect();
+            let fields: Vec<_> = line.splitn(11, '\t').collect();
             let ["taken", source, kind, plugin, local, ref_plugin, reference, base_plugin, base, count] = fields.as_slice() else {
                 return Err(invalid("malformed taken item record"));
             };
@@ -306,5 +320,22 @@ mod tests {
             let body = format!("{HEADER}{records}\n");
             assert!(Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body))).is_err());
         }
+    }
+
+    #[test]
+    fn replace_a_unique_slot_without_touching_the_quicksave() -> io::Result<()> {
+        let mut save = Save::new(Place::interior(42), [0.0; 3], 0.0);
+        let path = save.write_trip()?;
+        let result = (|| -> io::Result<()> {
+            save.yaw = 2.0;
+            save.write(&path)?;
+            assert_eq!(Save::read(&path)?, save);
+            save.yaw = f32::NAN;
+            assert!(save.write(&path).is_err());
+            assert_eq!(Save::read(&path)?.yaw, 2.0);
+            Ok(())
+        })();
+        fs::remove_file(path)?;
+        result
     }
 }

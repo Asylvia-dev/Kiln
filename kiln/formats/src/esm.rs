@@ -352,7 +352,7 @@ impl Index {
                         b"CELL" => {
                             let xy = sub(&subs, b"XCLC").filter(|b| b.len() >= 8).map(|b| (i32::from_le_bytes(b[..4].try_into().unwrap()), i32::from_le_bytes(b[4..8].try_into().unwrap())));
                             let location = sub(&subs, b"XLCN").and_then(u32_of).unwrap_or(0);
-                            let cell_flags = sub(&subs, b"DATA").map(|d| if d.len() >= 2 { u16::from_le_bytes([d[0], d[1]]) } else { d[0] as u16 }).unwrap_or(0);
+                            let cell_flags = sub(&subs, b"DATA").and_then(|d| Some(u16::from_le_bytes([*d.first()?, d.get(1).copied().unwrap_or(0)]))).unwrap_or(0);
                             let water = sub(&subs, b"XCLW").map(|b| f32_of(b, 0)).filter(|h| h.abs() < 1.0e6);
                             last_cell = Some(CellLoc { form: h.form, flags: h.flags, rec: h.offset, children: None, location, water, has_water: cell_flags & 0x2 != 0 });
                             if &cur_top == b"CELL" && cell_flags & 1 != 0 && h.flags & (REC_DELETED | REC_IGNORED) == 0 {
@@ -417,7 +417,7 @@ impl Index {
                                 Ok(t) => t,
                                 Err(e) => { fail = Some(EsmError(format!("REFR {:08x}: {e}", h.form))); return false; }
                             };
-                            let count = sub(&subs, b"XCNT").and_then(u32_of).unwrap_or(1);
+                            let count = sub(&subs, b"XCNT").and_then(u32_of).map(|n| (n as i32).max(1) as u32).unwrap_or(1);
                             out.push(Reference {
                                 form: h.form, base, flags: h.flags,
                                 pos: [f32_of(dt, 0), f32_of(dt, 1), f32_of(dt, 2)],

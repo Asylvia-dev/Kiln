@@ -111,7 +111,11 @@ impl Index {
             let name = if localized {
                 let key = u32_of(full).ok_or_else(|| format!("short FULL on {id:08x}"))?;
                 if key == 0 { continue; }
-                strings.get(&key).ok_or_else(|| format!("missing STRINGS ID {key} on {id:08x}"))?.clone()
+                let Some(name) = strings.get(&key) else {
+                    eprintln!("kiln: missing STRINGS ID {key} for item {id:08x}");
+                    continue;
+                };
+                name.clone()
             } else {
                 display_text(full.split(|&v| v == 0).next().unwrap_or_default())
             };
