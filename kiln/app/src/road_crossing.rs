@@ -488,12 +488,30 @@ impl RoadReplay {
             let fast = travel.iter().filter(|f| f.duration <= Duration::from_micros(16700)).count();
             println!("road travel frames within 16.7 ms: {fast} of {} ({:.2}%)", travel.len(), 100.0 * fast as f64 / travel.len().max(1) as f64);
             let mut first = 0;
-            for (k, legs) in r.leg_ends.chunks(2).enumerate() {
-                let end = legs[legs.len() - 1];
-                let kind = if k == 0 { "first visit" } else { "repeat" };
-                times(&format!("round trip {} ({kind}, ticks {first}..={end})", k + 1),
+            // Per leg, so first and repeat visits can be compared at the same gait (legs 1 and 5 walk out).
+            for (k, &end) in r.leg_ends.iter().enumerate() {
+                let leg = crate::road_trip::TRIPS[k / 2][k % 2];
+                let gait = match (leg.gait, leg.reversal) {
+                    (crate::road_trip::Gait::Sprint, _) => "sprint",
+                    (_, true) => "walk with a reversal",
+                    _ => "walk",
+                };
+                let visit = if k / 2 == 0 { "first visit" } else { "repeat" };
+                times(&format!("leg {} (trip {} {}, {gait}, {visit}, ticks {first}..={end})", k + 1, k / 2 + 1, if leg.outbound { "out" } else { "home" }),
                     self.frames.iter().filter(|f| f.tick_after >= first && f.tick_before <= end).collect());
                 first = end + 1;
+            }
+            if let Ok(path) = std::env::var("KILN_FRAME_LOG") {
+                let mut csv = String::from("frame,tick_before,tick_after,ms,before_redraw_ms,update_ms,acquire_ms,draw_submit_ms,present_ms,tiles,scene_mib,x,z\n");
+                for f in &self.frames {
+                    let feet = self.trace.pose(f.tick_after.min(last)).0;
+                    csv += &format!("{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{:.1},{:.2},{:.2}\n", f.number, f.tick_before, f.tick_after, ms(f.duration),
+                        ms(f.before_redraw), ms(f.update), ms(f.acquire), ms(f.draw_submit), ms(f.present), f.tiles, f.scene_bytes as f64 / 1048576.0, feet.x, feet.z);
+                }
+                match std::fs::write(&path, csv) {
+                    Ok(()) => println!("road frames written to {path}"),
+                    Err(e) => println!("road frames: could not write {path}: {e}"),
+                }
             }
             let crossings = r.crossings();
             let mut windows = std::collections::BTreeSet::new();

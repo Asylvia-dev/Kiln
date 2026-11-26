@@ -192,6 +192,11 @@ impl Recording {
     }
 }
 
+/// On the ground and within 2 cm of the supporting surface under the feet.
+pub(crate) fn grounded(s: &Sample) -> bool {
+    s.p.on_ground > 0.5 && s.support.is_some_and(|h| (s.p.y - h).abs() <= LIMIT)
+}
+
 pub(crate) fn cell(s: &Sample) -> (i32, i32) {
     world::terrain_cell(s.p.x, s.p.z)
 }
@@ -424,8 +429,22 @@ impl Replayer {
             let seam = check_seam(&direct, rec.trace[t - 1].feet(), rec.trace[t].feet()).map_err(|e| format!("direct load, tick {t}: {e}"))?;
             direct_seams.insert(t, seam);
         }
-        println!("road trip: {} waypoints, {} ticks, {} cell crossings, legs end at {:?}; direct load {lo:?}..{hi:?}, {} triangles",
-            ROUTE.len(), rec.trace.len() - 1, direct_seams.len(), rec.leg_ends, direct.triangle_count());
+        // At every crossing and waypoint pass, grounded feet stand within 2 cm of their support.
+        // A downhill step can lift them for a tick; then they must be above the floor by less
+        // than the 0.45 m step, never under it.
+        let (mut airborne, mut checked) = (0, 0);
+        for (t, s) in rec.trace.iter().enumerate() {
+            if s.waypoint.is_none() && !direct_seams.contains_key(&t) { continue; }
+            checked += 1;
+            if grounded(s) { continue; }
+            let lift = s.p.y - s.floor;
+            if s.p.on_ground > 0.5 || !(-LIMIT..=kiln_core::player::STEP).contains(&lift) {
+                return Err(format!("tick {t}: feet {:.3}, support {:?}, floor {:.3}, grounded {}", s.p.y, s.support, s.floor, s.p.on_ground));
+            }
+            airborne += 1;
+        }
+        println!("road trip: {} waypoints, {} ticks, {} cell crossings; feet on their support at {} of {checked} crossings and waypoint passes, the rest lifted by a downhill step; legs end at {:?}; direct load {lo:?}..{hi:?}, {} triangles",
+            ROUTE.len(), rec.trace.len() - 1, direct_seams.len(), checked - airborne, rec.leg_ends, direct.triangle_count());
         drop(direct);
         let mut gpu = offscreen_gpu()?;
         let mut uploader = gpu.stream_uploader();
@@ -550,8 +569,9 @@ fn difference_image(direct: &[u8], mask: &[bool], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// Walk the first round trip through the streaming worker, photograph the Whiterun skyline
-/// from the meadery path and the White River from the bridge on the way home, then
+/// Walk the first two round trips through the streaming worker, photograph the Whiterun
+/// skyline from the meadery path, and the White River from the bridge on each way home (the
+/// first return and a repeat return reload Riverwood at different texture budgets), then
 /// photograph the same cameras after a fresh launch at each place. Writes one image: rows
 /// are the views; columns are walked, fresh launch and the blocks that differ.
 pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), Box<dyn std::error::Error>> {
@@ -562,21 +582,22 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
     };
     let skyline = pass(&r, 52, 1..=first_out)?;
     let river = pass(&r, 5, first_out + 1..=r.rec.leg_ends[1])?;
+    let river_again = pass(&r, 5, r.rec.leg_ends[2] + 1..=r.rec.leg_ends[3])?;
     // Look along the White River, square to the bridge deck (deck axis X/Z 0.51, 0.86).
     let downstream = Vec2::new(0.8616, -0.5075);
+    let river_camera = move |feet: Vec3| Camera { pos: feet + EYE * Vec3::Y, yaw: (-downstream.x).atan2(-downstream.y), pitch: -0.04, fov_y: 70f32.to_radians() };
     let cameras = [
         ("Whiterun skyline from the meadery path", skyline, Box::new(|feet: Vec3| {
             let d = Vec2::new(feet.x, feet.z) - CASTLE;
             Camera { pos: feet + EYE * Vec3::Y, yaw: d.x.atan2(d.y), pitch: 0.03, fov_y: 70f32.to_radians() }
         }) as Box<dyn Fn(Vec3) -> Camera>),
-        ("White River from the bridge, walking home", river, Box::new(move |feet: Vec3| {
-            Camera { pos: feet + EYE * Vec3::Y, yaw: (-downstream.x).atan2(-downstream.y), pitch: -0.04, fov_y: 70f32.to_radians() }
-        })),
+        ("White River from the bridge, walking home", river, Box::new(river_camera)),
+        ("White River from the bridge, after the sprint trip", river_again, Box::new(river_camera)),
     ];
     let mut walked = Vec::new();
     let mut cams = Vec::new();
     let t = Instant::now();
-    for tick in 1..=river {
+    for tick in 1..=river_again {
         r.step(tick)?;
         for (name, at, camera) in &cameras {
             if *at != tick { continue; }
@@ -678,6 +699,24 @@ mod tests {
         let run = Instant::now();
         let data = world::find_data_dir(None).expect("Skyrim SE Data directory");
         let mut r = Replayer::new(&data).unwrap_or_else(|e| panic!("{e}"));
+
+        // Negative control: withhold the meadery's rows from a direct load. The same inputs
+        // must be held on exactly the first step onto the missing LAND.
+        {
+            let files = world::WorldFiles::open(&data).unwrap();
+            let (lo, hi) = route_cells();
+            let short = files.load_collision_rect(lo, (hi.0, -6)).unwrap();
+            let first = (1..r.rec.trace.len()).find(|&t| cell(&r.rec.trace[t]).1 >= -5).expect("the road reaches row -5");
+            let mut b = body_at(&short, r.rec.trace[0].p);
+            let held = (1..r.rec.trace.len()).find(|&t| !b.tick(&short, 0.0, 1.0, r.rec.trace[t].yaw, r.rec.trace[t].flags));
+            assert_eq!(held, Some(first), "withheld meadery rows should hold the first step into them");
+            println!("PASS withheld meadery rows hold tick {first}, cell {:?}", cell(&r.rec.trace[first]));
+        }
+
+        r.settle(0).unwrap_or_else(|e| panic!("{e}"));
+        let launch = residency(&r);
+        println!("road trip: Riverwood at launch: {} tiles, {} LAND cells, {} collision triangles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB",
+            launch.tiles.len(), launch.land_cells, launch.triangles, launch.gpu_bytes as f64 / MIB, launch.working_set as f64 / MIB, launch.private as f64 / MIB);
         let mut stops = Vec::new();
         for tick in 1..r.rec.trace.len() {
             r.step(tick).unwrap_or_else(|e| panic!("{e}"));
@@ -716,6 +755,13 @@ mod tests {
         }
         for pair in stops[1..].windows(2) {
             assert_eq!(pair[0].gpu_bytes, pair[1].gpu_bytes, "repeat returns hold different tracked GPU bytes");
+        }
+        // Floor: Riverwood comes home at reduced texture mips (measured: 59% of launch bytes on a
+        // repeat return), but not with most of them gone. Repeat returns keep three quarters of
+        // the first return and half of launch.
+        for (k, s) in stops.iter().enumerate() {
+            assert!(s.gpu_bytes * 2 >= launch.gpu_bytes, "trip {}: tracked GPU bytes fell from {} at launch to {}", k + 1, launch.gpu_bytes, s.gpu_bytes);
+            assert!(s.gpu_bytes * 4 >= warm.gpu_bytes * 3, "trip {}: tracked GPU bytes fell from {} on the first return to {}", k + 1, warm.gpu_bytes, s.gpu_bytes);
         }
         println!("PASS whole road: {} round trips, {} ticks, {} cell crossings, {} tile loads ({reloads} of the Riverwood block), largest streamed/direct difference {:.4} m, seams {:.4} m (limit {LIMIT} m), {:.1} s",
             stops.len(), r.rec.trace.len() - 1, r.rec.crossings().len(), r.loads.len(), r.worst, r.worst_seam, run.elapsed().as_secs_f64());
