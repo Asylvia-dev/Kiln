@@ -24,6 +24,8 @@ pub struct Collision {
 
 struct Grid {
     tris: Vec<Tri>,
+    /// Only used by regions that supply native painted faces in place of a Skyrim height grid.
+    native_land: Vec<bool>,
     cells: Vec<Vec<u32>>,
     origin: (f32, f32),
     dims: (usize, usize),
@@ -38,17 +40,23 @@ impl Collision {
     }
 
     pub(crate) fn from_parts(centre: (i32, i32), parts: &[Part], water: Vec<(f32, f32, f32, f32, f32)>, terrain: HashMap<(i32, i32), Vec<f32>>) -> Collision {
-        let mut tris = Vec::new();
+        let faces = parts.iter().filter(|p| p.solid).map(|p| (p.indices.len() / 3) * p.instances.len()).sum();
+        let mut tris = Vec::with_capacity(faces);
+        let native = terrain.is_empty() && parts.iter().any(|p| p.solid && p.land.is_some());
+        let mut native_land = Vec::with_capacity(if native { faces } else { 0 });
+        let mut vertices = Vec::new();
         for p in parts.iter().filter(|p| p.solid) {
             for m in &p.instances {
-                let v: Vec<Vec3> = p.vertices.iter().map(|v| m.transform_point3(Vec3::from(v.pos))).collect();
+                vertices.clear();
+                vertices.extend(p.vertices.iter().map(|v| m.transform_point3(Vec3::from(v.pos))));
                 for t in p.indices.chunks_exact(3) {
-                    let (a, b, c) = (v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]);
+                    let (a, b, c) = (vertices[t[0] as usize], vertices[t[1] as usize], vertices[t[2] as usize]);
                     let n = (b - a).cross(c - a);
                     if n.length_squared() < 1e-10 {
                         continue;
                     }
                     tris.push(Tri { a, b, c, n: n.normalize() });
+                    if native { native_land.push(p.land.is_some()); }
                 }
             }
         }
@@ -75,7 +83,7 @@ impl Collision {
             }
         }
         let extent = (x0, x1, z0, z1);
-        let grid = Grid { tris, cells, origin: (x0, z0), dims, extent, water, terrain };
+        let grid = Grid { tris, native_land, cells, origin: (x0, z0), dims, extent, water, terrain };
         Collision { chunks: BTreeMap::from([(centre, grid)]), half_extent: extent }
     }
 
@@ -102,7 +110,13 @@ impl Collision {
     }
 
     pub fn terrain(&self, x: f32, z: f32) -> Option<f32> {
-        self.chunks.values().find_map(|g| terrain_height(&g.terrain, x, z))
+        self.chunks.values().find_map(|g| {
+            if g.native_land.is_empty() { return terrain_height(&g.terrain, x, z); }
+            g.cell(x, z)?.iter().find_map(|&i| {
+                let id = i as usize;
+                if g.native_land[id] { projected_height(&g.tris[id], x, z) } else { None }
+            })
+        })
     }
 
     pub fn tris_in_box(&self, lo: Vec3, hi: Vec3, mut f: impl FnMut([Vec3; 3])) {
@@ -173,6 +187,10 @@ fn height_on(t: &Tri, x: f32, z: f32) -> Option<f32> {
     if t.n.y < 0.45 {
         return None; // too steep to stand on
     }
+    projected_height(t, x, z)
+}
+
+fn projected_height(t: &Tri, x: f32, z: f32) -> Option<f32> {
     let (v0x, v0z) = (t.b.x - t.a.x, t.b.z - t.a.z);
     let (v1x, v1z) = (t.c.x - t.a.x, t.c.z - t.a.z);
     let (v2x, v2z) = (x - t.a.x, z - t.a.z);
@@ -293,6 +311,24 @@ mod tests {
     use super::*;
     use crate::world::{Pbr, Surface, Vertex};
     use glam::Mat4;
+
+    #[test]
+    fn native_land_is_a_floor_even_on_a_steep_slope() {
+        let vertices = [[0., 0., 0.], [0., 0., 1.], [1., 4., 0.]].map(|pos|
+            Vertex { pos, normal: [0., 1., 0.], uv: [0.; 2], color: [255; 4] }
+        ).to_vec();
+        let part = Part {
+            lod_cells: Vec::new(), mesh_key: None, vertices, indices: vec![0, 1, 2], texture: 0,
+            normal: None, tangents: Vec::new(), surface: Surface::PLAIN, pbr: Pbr::NONE,
+            alpha_test: None, two_sided: false, instances: vec![Mat4::IDENTITY], solid: true,
+            water: false, land: Some(crate::world::LandPart { weights: vec![], palette: vec![] }),
+        };
+        let ground = Collision::from_parts((0, 0), &[part], vec![], HashMap::new());
+        assert!(ground.floor_normal(0.25, 0., 0.25).is_none());
+        assert_eq!(ground.terrain(0.25, 0.25), Some(1.));
+        assert_eq!(ground.floor(0.25, -10., 0.25), 1.);
+        assert_eq!(ground.terrain(0.9, 0.9), None);
+    }
 
     // A bridge placed in the next chunk spans the existing chunk's floor. Its deck, side
     // and water must all join the active queries on publish, and leave together on retirement.

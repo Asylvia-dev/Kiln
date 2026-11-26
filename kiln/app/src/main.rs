@@ -1,6 +1,7 @@
 //! Kiln: runs the user's own Skyrim install on a new engine.
 //!   kiln-app [--data <Skyrim\Data>] [--cell X Y] [--radius N] [--spawn x z]
 //!   kiln-app --shot out.png [--top] [--cam x y z yawDeg pitchDeg]   offscreen frame, for checks
+//!   kiln-app --world morrowind|oblivion [--cell X Y] [--shot out.png | --check-textures]
 //!   kiln-app --interior-trip [--shot shots/trader.png]               Riverwood door, pickup and fresh-process reload
 //!   kiln-app --load <file>                                          resume a Kiln save
 //!   kiln-app --walk [--shot out.png]                                scripted movement test
@@ -42,6 +43,8 @@ mod live_magic;
 mod cast_check;
 mod cast_shots;
 mod exterior_walk;
+mod province;
+mod province_scene;
 mod road_crossing;
 mod road_trip;
 mod whiterun;
@@ -102,12 +105,14 @@ struct Args {
     trip: Option<interior_trip::Phase>,
     cell: (i32, i32),
     radius: i32,
-    spawn: (f32, f32),
+    spawn: Option<(f32, f32)>,
     shot: Option<String>,
     top: bool,
     cam: Option<[f32; 5]>,
     walk: bool,
     exterior: Option<kiln_formats::exterior::Source>,
+    world: Option<kiln_formats::exterior::Source>,
+    check_textures: bool,
     road_crossing: bool,
     road_play: bool,
     whiterun_play: bool,
@@ -134,8 +139,9 @@ struct Args {
 fn args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args {
-        cell: (5, -11), radius: 3, spawn: (328.0, 665.0),
+        cell: (5, -11), radius: 3, spawn: None,
         load: None, trip: None, data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
+        world: None, check_textures: false,
         road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
@@ -153,10 +159,21 @@ fn args() -> Args {
             "--data" => { a.data = v.get(i + 1).cloned(); i += 1; }
             "--cell" => { a.cell = (num(i + 1) as i32, num(i + 2) as i32); i += 2; }
             "--radius" => { a.radius = num(i + 1) as i32; i += 1; }
-            "--spawn" => { a.spawn = (num(i + 1), num(i + 2)); i += 2; }
+            "--spawn" => { a.spawn = Some((num(i + 1), num(i + 2))); i += 2; }
             "--shot" => { a.shot = v.get(i + 1).cloned(); i += 1; }
             "--top" => a.top = true,
             "--cam" => { a.cam = Some([num(i + 1), num(i + 2), num(i + 3), num(i + 4), num(i + 5)]); i += 5; }
+            "--world" => {
+                use kiln_formats::exterior::Source;
+                a.world = match v.get(i + 1).map(String::as_str) {
+                    Some("morrowind") => Some(Source::Morrowind),
+                    Some("oblivion") => Some(Source::Oblivion),
+                    Some("skyrim") => None,
+                    _ => { eprintln!("--world requires skyrim, morrowind or oblivion"); std::process::exit(2); }
+                };
+                i += 1;
+            }
+            "--check-textures" => a.check_textures = true,
             "--walk" => a.walk = true,
             "--seyda-neen-walk" => a.exterior = Some(kiln_formats::exterior::Source::Morrowind),
             "--imperial-sewer-walk" => a.exterior = Some(kiln_formats::exterior::Source::Oblivion),
@@ -210,14 +227,26 @@ fn args() -> Args {
         }
         i += 1;
     }
-    if a.trip.is_some() { a.cell = (5, -11); a.radius = 1; }
+    if let Some(source) = a.world {
+        if a.load.is_some() || a.trip.is_some() || a.region.is_some() || a.road_bench || a.road_play ||
+            a.road_crossing || a.whiterun_play || a.whiterun_view || a.whiterun_check || a.road_trip_views ||
+            a.walk || a.body || a.player || a.magic || a.cast || a.sound || a.exterior.is_some() {
+            eprintln!("Choose either a playable province or a separate scripted trip or Skyrim save.");
+            std::process::exit(2);
+        }
+        if !v.iter().any(|s| s == "--cell") { a.cell = province::start_cell(source); }
+        if a.shot.is_some() { a.frames.get_or_insert(2); a.live_shot = true; }
+    } else if a.check_textures {
+        eprintln!("--check-textures requires --world morrowind or oblivion");
+        std::process::exit(2);
+    } else if a.trip.is_some() { a.cell = (5, -11); a.radius = 1; }
     else if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
     else if a.whiterun_bench { a.cell = (6, -3); a.radius = 1; }
     else if a.road_trip { a.cell = (5, -11); a.radius = 3; }
     else if a.road_play || a.road_bench { a.cell = (6,-9); a.radius = 1; }
     else if v.iter().any(|s| s == "--cell") && !v.iter().any(|s| s == "--spawn") {
         let unit = 4096.0 * kiln_formats::UNIT_M;
-        a.spawn = ((a.cell.0 as f32 + 0.5) * unit, -(a.cell.1 as f32 + 0.5) * unit);
+        a.spawn = Some(((a.cell.0 as f32 + 0.5) * unit, -(a.cell.1 as f32 + 0.5) * unit));
     }
     a
 }
@@ -436,7 +465,10 @@ fn main() {
         }
         return;
     }
-    let data = world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA.");
+    let data = match a.world {
+        Some(source) => province::data_dir(source, a.data.clone()),
+        None => world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA."),
+    };
     println!("kiln: reading {}", data.display());
     if a.whiterun_view {
         let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-view.png"));
@@ -522,8 +554,8 @@ fn main() {
     });
     let play_shot = a.trip.is_some() || a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.magic || a.cast || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
-    let files = (live || region_play || loaded.is_some()).then(|| Arc::new(world::WorldFiles::open(&data).expect("index Skyrim")));
-    let visits = if (live && !a.road_bench) || loaded.is_some() {
+    let files = (a.world.is_none() && (live || region_play || loaded.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).expect("index Skyrim")));
+    let visits = if a.world.is_none() && ((live && !a.road_bench) || loaded.is_some()) {
         let f = files.as_ref().unwrap();
         let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
         match interiors::Visits::open(f, &data, save) {
@@ -560,15 +592,22 @@ fn main() {
             road_crossing::RoadReplay::new(index).expect("record reference walk")
         })
     } else { None };
-    let w = if let Some(saved) = &loaded {
+    let mut province_start = None;
+    let w = if let Some(source) = a.world {
+        let (w, start) = province::load(source, &data, a.cell, a.check_textures).unwrap_or_else(|e| {
+            eprintln!("FAIL {} at {:?}: {e}", source.edition(), a.cell); std::process::exit(1);
+        });
+        province_start = Some(start);
+        w
+    } else if let Some(saved) = &loaded {
         let w = interiors::scene(files.as_ref().unwrap(), saved, a.radius, live).unwrap_or_else(|e| interiors::start_error("load saved place", e));
         a.cell = w.centre;
-        Ok(w)
+        w
     } else if live {
-        files.as_ref().unwrap().load_start(a.cell.0, a.cell.1, a.radius)
+        files.as_ref().unwrap().load_start(a.cell.0, a.cell.1, a.radius).expect("load world")
     } else {
-        world::load(&data, a.cell.0, a.cell.1, a.radius)
-    }.expect("load world");
+        world::load(&data, a.cell.0, a.cell.1, a.radius).expect("load world")
+    };
     println!("kiln: {}", w.stats);
     let t = std::time::Instant::now();
     let ground = Collision::build(&w);
@@ -578,14 +617,17 @@ fn main() {
         let wp = &road_trip::ROUTE[0];
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
     } else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
-    let body = if let Some(saved) = &loaded {
+    let mut body = if let Some(saved) = &loaded {
         interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
         let at = replay.as_ref().map(|r| r.spawn()).unwrap_or_else(road_crossing::road_spawn);
         Body::at(&ground, at.x, at.y, at.z)
     } else if let Some((feet, _)) = route_start {
         Body::at(&ground, feet.x, feet.y, feet.z)
-    } else { Body::spawn(&ground, a.spawn.0, a.spawn.1) };
+    } else {
+        let (x, z) = a.spawn.or_else(|| province_start.as_ref().map(|s| (s.x, s.z))).unwrap_or((328., 665.));
+        Body::spawn(&ground, x, z)
+    };
     if live && !body.interior && (ground.terrain(body.cur.x, body.cur.z).is_none() || !body.cur.y.is_finite()) {
         eprintln!("Kiln could not find playable Tamriel LAND near X/Z {:.2}/{:.2} in starting block {:?}. Use --region-play RX RY for a verified starting point.", body.cur.x, body.cur.z, a.cell);
         std::process::exit(1);
@@ -594,6 +636,12 @@ fn main() {
     if a.cast {
         let shots = a.shot.as_deref().map(|p| (std::path::Path::new(p), a.size.unwrap_or((1600, 900))));
         cast_check::run(&data, &w, &ground, body.feet(1.0), shots).expect("playable casting check");
+        return;
+    }
+    if a.check_textures {
+        if let Err(e) = province::walk(a.world.unwrap(), a.cell, &ground, &mut body, province_start.as_ref().unwrap().yaw) {
+            eprintln!("FAIL {e}"); std::process::exit(1);
+        }
         return;
     }
     if a.magic {
@@ -1348,12 +1396,13 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
-    let start_yaw = if let Some(saved) = &loaded { saved.yaw }
+    let start_yaw = if let Some(start) = &province_start { start.yaw }
+        else if let Some(saved) = &loaded { saved.yaw }
         else if let Some(r) = &replay { r.heading() }
         else if let Some((_, yaw)) = route_start { yaw }
         else if a.road_play { road_crossing::road_yaw() }
         else { start_yaw(&w, body.feet(1.0)) };
-    let mut cam = Camera { pos: body.feet(1.0) + Vec3::Y * EYE, yaw: start_yaw, pitch: -0.05, fov_y: 70f32.to_radians() };
+    let mut cam = Camera { pos: body.feet(1.0) + Vec3::Y * EYE, yaw: start_yaw, pitch: province_start.as_ref().map_or(-0.05, |s| s.pitch), fov_y: 70f32.to_radians() };
     if let Some(c) = a.cam {
         cam.pos = Vec3::new(c[0], c[1], c[2]);
         cam.yaw = c[3].to_radians();
@@ -1373,8 +1422,8 @@ fn main() {
     tune.value.apply_to(&mut body.tune);
     if a.road_bench { body.tune = DEFAULTS; }
     let stationary = a.road_play || a.road_bench || route_start.is_some();
-    let bandit = (!body.interior).then(|| Bandit::load(files.as_ref().unwrap().archives(), &ground, &body, &cam, &tune.value, stationary)).flatten();
-    if !body.interior && bandit.is_none() {
+    let bandit = files.as_ref().filter(|_| !body.interior).and_then(|f| Bandit::load(f.archives(), &ground, &body, &cam, &tune.value, stationary));
+    if a.world.is_none() && !body.interior && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
     }
     let initial_pose = bandit.as_ref().map_or_else(guard_pose, |b| {
@@ -1383,7 +1432,7 @@ fn main() {
     });
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
-        files: files.unwrap(), visits, trip: a.trip, parked: None, avatar: None, stream: None, initial: stream::Tile { centre: a.cell, radius: a.radius },
+        files, visits, trip: a.trip, parked: None, avatar: None, stream: None, initial: stream::Tile { centre: a.cell, radius: a.radius },
         replay, static_bench: a.static_bench, failure: None, started,
         window_size: a.size, shot_path: a.shot, world: Some(w), ground, body, cam,
         state: None, keys: HashSet::new(), grabbed: false, last: std::time::Instant::now(),
@@ -1391,7 +1440,7 @@ fn main() {
         frames: 0, fps_frames: 0, fps_t: 0.0, max_frames: a.frames, jump_queued: false,
         bandit, tune, tune_poll: 0.0, hit_queued: None, reset_queued: false,
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
-        sounds: kiln_formats::bsa::Archives::open_data_dir(&data).ok().map(|arch| audio::Sounds::load(&arch)),
+        sounds: a.world.is_none().then(|| kiln_formats::bsa::Archives::open_data_dir(&data).ok()).flatten().map(|arch| audio::Sounds::load(&arch)),
         noise: 0, swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(),
         last_pose: initial_pose, hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, hud: None, magic: None,
     };
@@ -1791,7 +1840,7 @@ fn to_local(origin: Vec3, p: Vec3) -> kiln_core::m::V3 {
 }
 
 struct App {
-    files: Arc<world::WorldFiles>,
+    files: Option<Arc<world::WorldFiles>>,
     visits: Option<interiors::Visits>,
     trip: Option<interior_trip::Phase>,
     parked: Option<(Bandit, Vec<bool>)>,
@@ -1987,7 +2036,7 @@ impl App {
                     m.tick(self.bandit.as_mut(), self.avatar.as_mut(), &mut you, &self.ground, &self.tune.value, &self.cam)
                 } else if let Some(b) = &mut self.bandit {
                     fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
-                } else if let Some(avatar) = self.avatar.as_mut().filter(|_| you.body.interior) {
+                } else if let Some(avatar) = self.avatar.as_mut().filter(|_| you.body.interior || self.files.is_none()) {
                     avatar.tick(&mut you, &self.ground, &self.tune.value, DT)
                 } else { Vec::new() };
                 for e in events { self.feedback(e); }
@@ -2040,7 +2089,7 @@ impl ApplicationHandler for App {
         self.hud = Some(hud::Hud::new(&gpu.device, config.format));
         surface.configure(&gpu.device, &config);
         let files = self.files.clone();
-        if self.replay.is_none() {
+        if let Some(files) = files.as_ref().filter(|_| self.replay.is_none()) {
             match live_magic::LiveMagic::load(&mut gpu, files.plugin(), files.archives(), self.body.feet(1.0)) {
                 Ok(magic) => self.magic = Some(magic),
                 Err(e) => { self.failure = Some(format!("load spell ingredients: {e}")); el.exit(); return; }
@@ -2050,11 +2099,15 @@ impl ApplicationHandler for App {
         if self.body.interior {
             gpu.upload(self.world.as_ref().expect("initial interior"));
             self.avatar = self.indoor_avatar(&mut gpu);
+        } else if files.is_none() {
+            gpu.upload(&self.world.take().expect("initial province"));
+            self.avatar = province::avatar(&mut gpu, &self.ground, &self.body, &self.cam, &self.tune.value);
         } else {
             let w = self.world.take().expect("initial exterior");
             gpu.set_chunk(self.initial.centre, uploader.prepare(&w));
         }
         if self.static_bench {
+            let files = files.expect("Skyrim replay needs exterior files");
             let replay = self.replay.as_ref().expect("preloaded replay");
             let mut loaded = vec![self.initial.centre];
             for tile in self.initial.along(replay.path(), stream::spawn_velocity(self.cam.yaw)) {
@@ -2067,7 +2120,7 @@ impl ApplicationHandler for App {
             }
             assert!(loaded.contains(&replay.incoming_tile()), "preloaded route is missing its destination tile");
             println!("kiln: preloaded route tiles {loaded:?}");
-        } else if !self.body.interior {
+        } else if let Some(files) = files.filter(|_| !self.body.interior) {
             let mut stream = stream::Stream::new(files, uploader, self.initial);
             // Let the first neighbouring tile prepare while characters and the first frame upload.
             let p = self.body.cur;
@@ -2133,7 +2186,7 @@ impl ApplicationHandler for App {
                                         self.swing.tune = self.tune.value.swing;
                                         self.cut_aim = Default::default();
                                         self.last_pose = kiln_core::swing::guard();
-                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.body.interior) {
+                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.body.interior || self.files.is_none()) {
                                             a.enter(&self.ground, &self.body, &self.cam);
                                         }
                                         if let Some(b) = &mut self.bandit {
@@ -2210,7 +2263,7 @@ impl ApplicationHandler for App {
                         player.draw(&s.gpu, &pose, feet, yaw, !self.body.third, self.body.fly);
                     }
                 }
-                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.body.interior) {
+                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.body.interior || self.files.is_none()) {
                     let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
                     avatar.draw_with_cast(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha, self.magic.as_ref().map(|m| &m.cast));
                 }
@@ -2279,7 +2332,9 @@ impl ApplicationHandler for App {
                 if self.fps_t > 0.5 {
                     let p = self.body.cur;
                     let mode = if self.body.fly { "fly" } else if self.body.third { "walk, 3rd person" } else { "walk" };
-                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  RMB: guard / left spell  1: sword  2: left spell  3: dual spells  M: spellmaker  WASD  Shift: sprint  Space: jump  V: camera  F: fly  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
+                    let hands = if self.magic.is_some() { "RMB: guard / left spell  1: sword  2: left spell  3: dual spells  M: spellmaker" } else { "RMB: hold to block" };
+                    let interactions = if self.files.is_some() { "  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit" } else { "" };
+                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  {hands}  WASD  Shift: sprint  Space: jump  V: camera  F: fly{interactions}  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
                     self.fps_frames = 0;
                     self.fps_t = 0.0;
                 }
@@ -2320,6 +2375,7 @@ impl ApplicationHandler for App {
                     let ms = self.input_epoch.elapsed().as_millis() as u64;
                     if let Some(side) = self.slash_gesture.motion(ms, delta.0 as f32, delta.1 as f32) {
                         if let Some(m) = &mut self.magic { m.cast.queue(casting::Edge::Flick(side)); }
+                        else { self.swing.primary_flick(side, self.last_pose); }
                     }
                 }
                 self.cam.yaw -= delta.0 as f32 * 0.0022;

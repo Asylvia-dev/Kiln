@@ -12,6 +12,14 @@ For the first playable trial Kiln uses 2.24 kg as the effective carrier mass. At
 
 Keep the source game, owning plugin and local object number as the durable identity. Assign a global FormID only within the active order. Each override retains its contributing plugin so NAME links, group labels and later localized strings can be interpreted in that file. Dawnguard's Dimhollow lamp and an unrelated Dragonborn CELL both store 02014E70 on disk. Only their MAST tables distinguish them. The reader proof uses the installed profile and reports broken dependencies. Switching world loading waits for tests of merged cell children, asset precedence and streaming residency.
 
+## 2026-11-26 — Keep native cell size and authored paint in the first playable provinces
+
+Load a fixed five-by-five block around the lighthouse or sewer. Build the walking floor from the same painted triangles the player sees. Keeping each title's grid spacing, tile repetition, water levels and mesh transforms in its reader lets both places use Kiln's existing camera, equipped player, collision and lighting. Walking stops at the last loaded ground. Further travel needs a province-aware streaming worker.
+
+Kiln lights both places with its shared daylight. Its water shader gets a ripple normal from Morrowind's first installed water frame. Oblivion's DefaultWater record supplies no exterior surface map, so the lake uses a periodic ripple normal at its authored water height.
+
+Oblivion's TREE records supply the dimensions of its installed tree billboards. Draw these with Kiln's camera-facing foliage path. The cards have no solid canopy or trunk. Full SpeedTree geometry, animated particles and native weather are later work.
+
 ## 2026-11-26 — Keep the placed reference when taking an item
 
 The first stop uses the Trader's ground-floor door and Iron Mace. Its other door and the Sleeping Giant Inn share the same reciprocal XTEL path. On a place change, retire the exterior blocks and keep the install index. A room has its own collision and authored lighting. Doors and loose items get first claim on E within two metres on a clear sightline. Otherwise E keeps its shove. I cycles through carried stacks.

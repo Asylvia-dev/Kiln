@@ -101,7 +101,7 @@ impl App {
     }
 
     pub(crate) fn indoor_avatar(&self, gpu: &mut Gpu) -> Option<IndoorAvatar> {
-        IndoorAvatar::new(&self.files, gpu, &self.ground, &self.body, &self.cam, &self.tune.value)
+        IndoorAvatar::new(self.files.as_ref()?, gpu, &self.ground, &self.body, &self.cam, &self.tune.value)
             .map_err(|e| eprintln!("kiln: no interior avatar: {e}")).ok()
     }
 
@@ -109,19 +109,20 @@ impl App {
     /// Dropping the worker joins it, so a queued exterior result cannot reach an interior.
     pub(crate) fn restore(&mut self, next: Save) -> Result<()> {
         let visits = self.visits.as_ref().ok_or("no active place")?;
+        let files = self.files.as_ref().ok_or("no Skyrim world loaded")?;
         visits.validate(&next)?;
-        let w = scene(&self.files, &next, self.initial.radius, true)?;
+        let w = scene(files, &next, self.initial.radius, true)?;
         let ground = Collision::build(&w);
         let mut body = restored_body(&ground, &next)?;
         body.third = self.body.third;
         self.tune.value.apply_to(&mut body.tune);
-        let meshes = visits.targets(&self.files, &next)?;
+        let meshes = visits.targets(files, &next)?;
         let state = self.state.as_mut().ok_or("place change before window initialization")?;
         let gpu = &mut state.gpu;
         let mut cam = Camera { yaw: next.yaw, pitch: 0.0, pos: body.eye(1.0), fov_y: self.cam.fov_y };
         cam.pos = player_body::first_eye(cam.pos, cam.yaw, cam.pitch);
         let new_avatar = if body.interior && self.avatar.is_none() {
-            Some(IndoorAvatar::load(&self.files, &ground, &body, &cam, &self.tune.value)?)
+            Some(IndoorAvatar::load(files.archives(), &ground, &body, &cam, &self.tune.value)?)
         } else { None };
         drop(self.stream.take());
         self.world = None;
@@ -147,12 +148,12 @@ impl App {
             self.initial.centre = w.centre;
             let mut uploader = gpu.stream_uploader();
             gpu.set_chunk(w.centre, uploader.prepare(&w));
-            self.stream = Some(stream::Stream::new(self.files.clone(), uploader, self.initial));
+            self.stream = Some(stream::Stream::new(files.clone(), uploader, self.initial));
             if let Some((b, visibility)) = self.parked.take() {
                 for (id, visible) in visibility.into_iter().enumerate() { gpu.set_dynamic_visible(id, visible); }
                 self.bandit = Some(b);
             } else if self.bandit.is_none() {
-                self.bandit = Bandit::load(self.files.archives(), &ground, &body, &cam, &self.tune.value, false);
+                self.bandit = Bandit::load(files.archives(), &ground, &body, &cam, &self.tune.value, false);
                 if let Some(b) = &mut self.bandit { b.upload(gpu); }
             }
             if let Some(b) = &mut self.bandit {

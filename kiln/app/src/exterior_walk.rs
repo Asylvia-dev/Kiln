@@ -8,7 +8,6 @@ use kiln_core::player::{step_player, PState, RADIUS, STEP};
 use kiln_core::tune::DEFAULTS;
 use kiln_formats::exterior::{Exterior, Land, Source};
 use std::error::Error;
-use std::path::PathBuf;
 mod shot;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -291,20 +290,17 @@ fn walk(scene: &Exterior, survey: Survey, shot_path: Option<String>) -> Result<(
 
 pub fn run(source: Source, data: Option<String>, shot: Option<String>) -> Result<()> {
     // Native east/north survey points, independent of the reader's placement transform.
-    let (variable, default, survey) = match source {
-        Source::Morrowind => ("MORROWIND_DATA", "E:/SteamLibrary/steamapps/common/Morrowind/Data Files", Survey {
+    let survey = match source {
+        Source::Morrowind => Survey {
             start: Vec2::new(-12850.719, -74637.684), wall: Vec2::new(-12550.057, -74422.041),
             start_height: 297.107,
-        }),
-        Source::Oblivion => ("OBLIVION_DATA", "E:/SteamLibrary/steamapps/common/Oblivion Remastered/OblivionRemastered/Content/Dev/ObvData/Data", Survey {
+        },
+        Source::Oblivion => Survey {
             start: Vec2::new(46604.573, 83313.985), wall: Vec2::new(46901.558, 83017.000),
             start_height: 338.203,
-        }),
+        },
     };
-    let data = data
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os(variable).map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(default));
+    let data = crate::province::data_dir(source, data);
     println!("Reading {}", data.display());
     let scene = match source {
         Source::Morrowind => kiln_formats::tes3::exterior(&data)?,

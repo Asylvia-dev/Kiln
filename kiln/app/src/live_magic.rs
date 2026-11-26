@@ -138,21 +138,33 @@ impl App {
     }
 
     pub fn hand_button(&mut self, button: MouseButton, state: ElementState) {
-        let Some(m) = &mut self.magic else { return };
-        if m.book.open { return; }
+        if self.magic.as_ref().is_some_and(|m| m.book.open) { return; }
         let down = state == ElementState::Pressed;
         let key = |k| i32::from(self.keys.contains(&k));
         let feet = Footwork::at_press(key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS),
             self.body.cur.on_ground > 0.5);
         let hand = match button {
             MouseButton::Left => 1, MouseButton::Right => 0,
-            MouseButton::Middle if down => { m.cast.queue(Edge::Jab); return; }
+            MouseButton::Middle if down => {
+                if let Some(m) = &mut self.magic { m.cast.queue(Edge::Jab); }
+                else { self.slash_gesture = Default::default(); self.swing.thrust_press(self.last_pose); }
+                return;
+            }
             _ => return,
         };
         let flick = if hand == 0 { None } else if down {
             self.slash_gesture.press(self.input_epoch.elapsed().as_millis() as u64, self.tune.value.swing_dead_zone)
         } else { self.slash_gesture.release() };
-        m.cast.queue(Edge::Button { hand, down, flick, feet });
+        if let Some(m) = &mut self.magic {
+            m.cast.queue(Edge::Button { hand, down, flick, feet });
+        } else if hand == 0 {
+            self.slash_gesture = Default::default();
+            self.swing.set_block(down, self.last_pose);
+        } else if down {
+            self.swing.primary_with_flick(self.last_pose, feet, flick);
+        } else {
+            self.swing.release_with_flick(flick);
+        }
     }
 }
 
