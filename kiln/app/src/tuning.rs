@@ -30,19 +30,27 @@ pub struct Tuning {
     pub kick: f32,
     /// The bandit as a fighter, health and damage for both of you.
     pub fight: crate::fight::FightTune,
+    pub projectile_mass_kg: f32,
+    pub splash_impulse_ratio: f32,
+    pub regen_fraction_s: f32,
+    pub regen_delay_s: f32,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         let t = kiln_core::tune::DEFAULTS;
         use kiln_core::tune::*;
-        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0, fight: Default::default() }
+        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0, fight: Default::default(), projectile_mass_kg: 2.24, splash_impulse_ratio: 0.5, regen_fraction_s: 0.03, regen_delay_s: 1.0 }
     }
 }
 
 macro_rules! fields {
     ($m:ident) => {
         $m!(
+            ("magic.projectile_mass_kg", projectile_mass_kg, "Effective mass carried by a newly released missile (kg)"),
+            ("magic.splash_impulse_ratio", splash_impulse_ratio, "Carrier momentum fraction at the centre of a splash"),
+            ("magic.regen_fraction_s", regen_fraction_s, "Fraction of the magicka pool restored per second"),
+            ("magic.regen_delay_s", regen_delay_s, "Seconds before magicka recovery after a cast"),
             ("stance.spine_hz", stance.spine_hz, "Spine, neck and head muscle stiffness (Hz)"),
             ("stance.leg_hz", stance.leg_hz, "Leg muscle stiffness (Hz)"),
             ("stance.arm_hz", stance.arm_hz, "Arm muscle stiffness (Hz)"),
@@ -138,6 +146,11 @@ macro_rules! fields {
 }
 
 impl Tuning {
+    pub fn magic(&self) -> kiln_core::magic::MagicTune {
+        kiln_core::magic::MagicTune { mass_kg: self.projectile_mass_kg, splash_impulse_ratio: self.splash_impulse_ratio,
+            regen_fraction_s: self.regen_fraction_s, regen_delay_ticks: (self.regen_delay_s * 60.0).ceil() as u32 }
+    }
+
     pub fn file_text(&self) -> String {
         let mut s = String::from("# Kiln live tuning. Edit and save while the game runs; changes apply at once.\n\n");
         macro_rules! write {
@@ -159,6 +172,10 @@ impl Tuning {
     }
 
     fn set(&mut self, key: &str, v: f32) -> bool {
+        if key.starts_with("magic.") && (!v.is_finite() || v < 0.0 || (key == "magic.projectile_mass_kg" && v == 0.0)) {
+            eprintln!("kiln: invalid magic setting {key} = {v}");
+            return true;
+        }
         if key == "input.jump_attack_lead" && v < 0.0 {
             eprintln!("kiln: {key} must be zero or a positive duration");
             return true;
