@@ -395,33 +395,8 @@ impl Ragdoll {
             // The root keeps holding him up while he reels: only its sideways give softens.
             self.phys.joints[ji].pos_z_scale = 1.0 / loose;
         }
-        // Gravity compensation: each joint cancels the weight of everything below it, scaled by
-        // muscle tone, so limbs hold their pose without being stiff, and slump when hit.
-        let n = self.phys.bodies.len();
         let tone = 1.0 / loose;
-        let mut torque = vec![V3::ZERO; n];
-        if st.gravity_comp > 0.0 {
-            let mut kids: Vec<Vec<usize>> = vec![Vec::new(); n];
-            for ji in 0..self.rag_joints {
-                let j = self.phys.joints[ji];
-                kids[j.a].push(j.b);
-            }
-            for ji in 0..self.rag_joints {
-                let j = self.phys.joints[ji];
-                let pivot = self.phys.bodies[j.a].world_point(j.pa);
-                let mut stack = vec![j.b];
-                let mut tau = V3::ZERO;
-                while let Some(b) = stack.pop() {
-                    let body = &self.phys.bodies[b];
-                    tau += (body.x - pivot).cross(self.phys.gravity * (1.0 / body.inv_mass));
-                    stack.extend_from_slice(&kids[b]);
-                }
-                let c = tau * (-st.gravity_comp * tone);
-                torque[j.b] += c;
-                torque[j.a] -= c;
-            }
-        }
-        self.phys.torque = torque;
+        self.gravity_comp(st.gravity_comp * tone);
         let com = self.phys.bodies[self.com_body].x;
         // Without stepping, the centre has to come back over the feet: the root follows where a
         // hit threw it, but only within reach of the feet's midpoint.
@@ -442,6 +417,80 @@ impl Ragdoll {
         let w = core::f32::consts::TAU * st.root_hz;
         a.x.z = self.stand_height + 9.81 / (w * w);
         a.x_prev = a.x;
+    }
+
+    /// Per tick for a fighting body, instead of [`Ragdoll::assist`]: every joint is driven toward
+    /// an animated pose and the root anchor is carried with it, so the body moves as the clip
+    /// does while still taking hits physically. `targets` holds the wanted position and frame of
+    /// each body (local frame); entries for bodies without a bone are ignored. A hit's lost tone
+    /// softens the tracking exactly as it softens the stance. `limp` lets every muscle go.
+    pub fn track(&mut self, targets: &[(V3, Q)], tr: &Track, st: &Stance, limp: bool, dt: f32) {
+        let Some((anchor, aj)) = self.anchor else { return };
+        self.soft *= (-dt / st.recover.max(0.01)).exp();
+        let loose = 1.0 + st.hit_softness * self.soft;
+        let slow = loose.sqrt();
+        for ji in 0..self.rag_joints {
+            let (inertia, cat) = self.drive_info[ji];
+            let j = self.phys.joints[ji];
+            let target = targets[j.a].1.conj() * targets[j.b].1;
+            let freq = [tr.spine_hz, tr.leg_hz, tr.arm_hz][cat as usize];
+            let joint = &mut self.phys.joints[ji];
+            joint.set_drive(target, freq, tr.zeta, inertia);
+            joint.drive_compliance *= loose;
+            joint.drive_damping *= slow;
+            joint.drive_max = if limp { 0.0 } else { f32::MAX };
+        }
+        let (total, whole) = self.body_mass;
+        let (want_x, want_q) = targets[self.com_body];
+        let w = core::f32::consts::TAU * tr.root_hz;
+        {
+            let j = &mut self.phys.joints[aj];
+            j.pos_compliance = loose / (total * w * w);
+            j.pos_damping = 2.0 * tr.zeta * slow / w;
+            j.pos_z_scale = 1.0 / loose;
+            j.set_drive(want_q, tr.root_upright_hz, tr.zeta, whole);
+            j.drive_compliance *= loose;
+            j.drive_damping *= slow;
+            j.pos_max = if limp { 0.0 } else { f32::MAX };
+            j.drive_max = if limp { 0.0 } else { f32::MAX };
+        }
+        self.gravity_comp(if limp { 0.0 } else { st.gravity_comp * (1.0 / loose) });
+        // The anchor is kinematic: move it by its velocity so the spring sees its true speed,
+        // held g/omega^2 high so the body stands at the clip's height under its own weight.
+        let goal = want_x + V3::Z * (9.81 / (w * w));
+        let a = &mut self.phys.bodies[anchor];
+        a.v = (goal - a.x) / dt;
+        a.w = V3::ZERO;
+    }
+
+    /// Each joint cancels the weight of everything below it, scaled by `share` (muscle tone
+    /// times the stance's compensation), so limbs hold their pose without being stiff, and
+    /// slump when hit.
+    fn gravity_comp(&mut self, share: f32) {
+        let n = self.phys.bodies.len();
+        let mut torque = vec![V3::ZERO; n];
+        if share > 0.0 {
+            let mut kids: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for ji in 0..self.rag_joints {
+                let j = self.phys.joints[ji];
+                kids[j.a].push(j.b);
+            }
+            for ji in 0..self.rag_joints {
+                let j = self.phys.joints[ji];
+                let pivot = self.phys.bodies[j.a].world_point(j.pa);
+                let mut stack = vec![j.b];
+                let mut tau = V3::ZERO;
+                while let Some(b) = stack.pop() {
+                    let body = &self.phys.bodies[b];
+                    tau += (body.x - pivot).cross(self.phys.gravity * (1.0 / body.inv_mass));
+                    stack.extend_from_slice(&kids[b]);
+                }
+                let c = tau * (-share);
+                torque[j.b] += c;
+                torque[j.a] -= c;
+            }
+        }
+        self.phys.torque = torque;
     }
 
     /// Recovered from a hit: still, and every joint but the ankles back in its pose. (The ankles
@@ -681,6 +730,24 @@ impl Default for Stance {
         // Firmed up after the first playtest ("a little too much like jello"): stiffer, damped past
         // critical so nothing wobbles, half the loss of tone on a hit, tone back sooner.
         Stance { spine_hz: 6.5, leg_hz: 5.0, arm_hz: 4.0, zeta: 1.3, root_hz: 2.0, root_upright_hz: 3.0, root_zeta: 1.3, follow: 1.5, support_reach: 0.1, gravity_comp: 1.0, limit_margin: 0.12, elbow_bend: 0.35, hit_softness: 12.0, hit_reference: 80.0, recover: 0.3 }
+    }
+}
+
+/// How closely a fighting body follows its animated pose ([`Ragdoll::track`]). Stiffer than the
+/// idle stance so the physical body stays on the clip a blade is aimed at; a hit still softens it.
+#[derive(Clone, Copy, Debug)]
+pub struct Track {
+    pub spine_hz: f32,
+    pub leg_hz: f32,
+    pub arm_hz: f32,
+    pub zeta: f32,
+    pub root_hz: f32,
+    pub root_upright_hz: f32,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Track { spine_hz: 9.0, leg_hz: 9.0, arm_hz: 8.0, zeta: 1.0, root_hz: 4.0, root_upright_hz: 6.0 }
     }
 }
 

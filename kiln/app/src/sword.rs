@@ -230,6 +230,13 @@ fn rotation_vector(q: Q) -> V3 {
 impl Sword {
     /// Puts the sword in his physics world, held at `at` (grip position and sword frame, local).
     pub fn attach(rd: &mut Ragdoll, at: (V3, Q), t: &SwordTune) -> Sword {
+        let his: Vec<usize> = (0..rd.phys.bodies.len()).filter(|&i| rd.body_bone[i].is_some()).collect();
+        Self::attach_against(rd, at, t, &his)
+    }
+
+    /// A sword whose blade meets `targets` (body indices in his world): the opponent's own
+    /// sword is held against the player's body capsules instead of his own.
+    pub fn attach_against(rd: &mut Ragdoll, at: (V3, Q), t: &SwordTune, targets: &[usize]) -> Sword {
         let mut a = Body::fixed(at.0);
         a.q = at.1;
         a.q_prev = at.1;
@@ -255,10 +262,8 @@ impl Sword {
         rd.phys.joints.push(j);
         let joint = rd.phys.joints.len() - 1;
         let start = rd.phys.self_pairs.len();
-        for i in 0..rd.phys.bodies.len() {
-            if rd.body_bone[i].is_some() {
-                rd.phys.self_pairs.push((body, i, 0.0));
-            }
+        for &i in targets {
+            rd.phys.self_pairs.push((body, i, 0.0));
         }
         let pairs = start..rd.phys.self_pairs.len();
         Sword { anchor, body, joint, pairs, grip, away: Physics::new() }
@@ -267,11 +272,18 @@ impl Sword {
     /// Keep a distant opponent's pose and velocity until his scenery returns. The carried
     /// sword continues solving the same driven grip and capsule against the player's scenery.
     pub fn step_world(&mut self, rd: &mut Ragdoll, coll: &Collision, stance: &Stance, dt: f32) {
+        self.step_world_by(rd, coll, dt, |rd| rd.assist(stance, dt));
+    }
+
+    /// [`Sword::step_world`] with the opponent's muscles set by `muscles` before the step (his
+    /// standing assist, or a fighter's tracking of his animated pose). Returns false while his
+    /// scenery is away and only the blade was solved.
+    pub fn step_world_by(&mut self, rd: &mut Ragdoll, coll: &Collision, dt: f32, muscles: impl FnOnce(&mut Ragdoll)) -> bool {
         let torso = rd.phys.bodies[rd.com_body].x;
         if coll.terrain(rd.origin.x + torso.x, rd.origin.z - torso.y).is_some() {
-            rd.assist(stance, dt);
+            muscles(rd);
             rd.step(dt, coll);
-            return;
+            return true;
         }
 
         rd.save_pose();
@@ -302,6 +314,7 @@ impl Sword {
         rd.phys.surface_hits.resize(rd.phys.bodies.len(), (0.0, 0.0));
         rd.phys.surface_hits.fill((0.0, 0.0));
         rd.phys.surface_hits[self.body] = sim.surface_hits[1];
+        false
     }
 
     /// His reaction to a landed blow of impulse `j` at `at` on `part`, from an attacker standing at
