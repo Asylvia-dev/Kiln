@@ -166,10 +166,14 @@ fn grass_canopy(ground: vec3<f32>, density: f32, world: vec3<f32>, n: vec3<f32>)
     let lush = max(mix(vec3<f32>(l), ground, 1.5), vec3<f32>(0.0)) * vec3<f32>(0.88, 1.08, 0.7);
     let tint = mix(vec3<f32>(0.9, 1.0, 0.85), vec3<f32>(1.15, 1.08, 0.8), vnoise(p * 0.35, 14u));
     c.colour = lush * tint * CANOPY_GAIN;
-    // Seen at a glancing angle the blades hide the ground; from above some shows between them.
+    // Seen at a glancing angle the blades hide the ground. From above most of it shows between
+    // them: from Whiterun's wall, blades 35 m and 50 m away cover about 30% and 55% (blue channel).
     let v = normalize(g.cam_pos.xyz - world);
-    let facing = abs(dot(v, n));
-    c.cover = beyond * min(pow(density, 0.6) * 1.3, 1.0) * mix(1.0, 0.8, facing * facing);
+    // Blades stand upright whatever the slope, so the view's elevation decides what they hide.
+    let facing = abs(v.y);
+    c.cover = beyond * min(pow(density, 0.6) * 1.3, 1.0) * clamp(1.0 - 1.3 * facing, 0.15, 1.0);
+    // Snow painted over grassy LAND (in the installed horizon art and snowy layers) stays snow.
+    c.cover *= 1.0 - smoothstep(0.12, 0.25, l);
     return c;
 }
 

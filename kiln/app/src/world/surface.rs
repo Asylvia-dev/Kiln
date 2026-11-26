@@ -4,8 +4,9 @@
 //! the middle distance in the shader, including when walking far from the starting area.
 use super::*;
 
-const TILE: u32 = 64;
-const MIPS: usize = 4;
+// 128 texels per 7.3 m tile matches the screen's texel density from 100 m at 4K.
+const TILE: u32 = 128;
+const MIPS: usize = 5;
 const MISSING: u8 = 255;
 
 pub(super) struct Tiles {
