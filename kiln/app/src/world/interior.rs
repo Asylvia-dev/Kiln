@@ -17,7 +17,20 @@ impl WorldFiles {
     pub(crate) fn load_interior(&self, cell: u32, taken: &HashSet<u32>) -> Result<WorldData, Box<dyn Error>> {
         let group = self.ix.interiors.get(&cell).and_then(|c| c.children)
             .ok_or_else(|| format!("no interior children for CELL {cell:08X}"))?;
-        let mut refs = esm::Index::references(&self.plugin, group)?;
+        let mut point_lights = Vec::new();
+        let mut refs = self.ix.references_with_lights(&self.plugin, group, |r, l| {
+            if !taken.contains(&r.form) && self.visible(r) && l.flags & esm::lights::OFF_BY_DEFAULT == 0
+                && l.radius > 0.0 && l.fade > 0.0 {
+                point_lights.push(PlacedLight {
+                    form: r.form, pos: game_to_render().transform_point3(r.pos.into()),
+                    radius: l.radius * UNIT_M, color: l.color, fade: l.fade, flags: l.flags,
+                    period: l.period, intensity_amplitude: l.intensity_amplitude,
+                    movement_amplitude: l.movement_amplitude * UNIT_M,
+                    near_clip: l.near_clip * UNIT_M, shadow_bias: l.shadow_bias,
+                });
+            }
+        })?;
+        point_lights.sort_unstable_by_key(|light| light.form);
         refs.retain(|r| !taken.contains(&r.form));
         let light = self.ix.interior_lighting(&self.plugin, cell)?;
         let mut interior_instances = Vec::new();
@@ -32,7 +45,7 @@ impl WorldFiles {
             flow_origin: [0.; 2], flow_size: 1., still: 0, flowing: 0,
         };
         Ok(WorldData {
-            interior_light: Some(light), interior_instances, centre: (0, 0), placed, texture_keys: ld.texture_keys,
+            point_lights, interior_light: Some(light), interior_instances, centre: (0, 0), placed, texture_keys: ld.texture_keys,
             textures: ld.textures, parts: ld.parts, land_textures: Vec::new(), terrain: HashMap::new(),
             water_look, water: Vec::new(), snow_maps: [None; 4], cloud_maps: None, stats,
         })
@@ -80,6 +93,7 @@ impl WorldData {
     /// Keep native mesh batches intact while removing every shape of precisely one reference.
     /// Returns the batches whose GPU instance counts and transforms need refreshing.
     pub(crate) fn remove_interior_reference(&mut self, form: u32) -> Vec<usize> {
+        self.point_lights.retain(|light| light.form != form);
         let mut changed = Vec::new();
         for (i, forms) in self.interior_instances.iter_mut().enumerate() {
             if let Some(slot) = forms.iter().position(|&f| f == form) {
@@ -227,8 +241,25 @@ mod tests {
             let refs = esm::Index::references(&files.plugin, files.ix.interiors[&cell].children.unwrap()).unwrap();
             let eligible: Vec<_> = refs.into_iter().filter(|r| r.teleport.is_some() || names.contains_key(&r.base)).collect();
             let targets = files.activation_meshes(&eligible).unwrap();
-            let room = files.load_interior(cell, &HashSet::new()).unwrap();
+            let mut room = files.load_interior(cell, &HashSet::new()).unwrap();
             assert!(room.terrain.is_empty() && room.water.is_empty() && room.interior_light.is_some());
+            // Independent survey of the installed REFR/LIGH data. Candle flame add-ons
+            // are particle art; each hearth has one separate shadow light above its wood.
+            let (n, id, radius, pos) = if edid == "RiverwoodSleepingGiantInn" {
+                (8, 0x9dcf1, 521.6769, [-512.7169, -0.1004, 170.9169])
+            } else {
+                (5, 0x5abcd, 575.8381, [-193.6641, 59.4741, 85.0553])
+            };
+            assert_eq!(room.point_lights.len(), n);
+            assert!(room.point_lights.windows(2).all(|p| p[0].form < p[1].form));
+            let fire = room.point_lights.iter().find(|l| l.form == id).unwrap();
+            assert_eq!((fire.color, fire.flags, fire.fade), ([173, 103, 52], 0x1009, 3.0));
+            assert!((fire.radius - radius * UNIT_M).abs() < 1e-5);
+            assert!(fire.pos.distance(game_to_render().transform_point3(pos.into())) < 1e-5);
+            // The source has no mesh, so removing it only updates the light list.
+            assert!(room.remove_interior_reference(id).is_empty());
+            assert_eq!(room.point_lights.len(), n - 1);
+            assert!(room.point_lights.iter().all(|l| l.form != id));
             if edid == "RiverwoodSleepingGiantInn" {
                 // Keep the actual hearth wood and ash. Its heat haze is a separate NIF
                 // shape with a distortion map; a solid coloured polygon here blocks the view.
