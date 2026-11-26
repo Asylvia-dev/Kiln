@@ -2,6 +2,12 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Measure road memory by live ownership at a drained return
+
+The road gate once saw a 936.3 MiB working-set increase while private commit grew 0.6 MiB. During a twelve-return soak, every drained return held 19,920 GPU buffers, 838 textures and 3,398.2 MiB of tracked world data. The Vulkan device held 79–84 backing allocations and Windows charged the process 5,881–6,211 MiB of GPU commit. The decoded cache held 379.5 MiB throughout. The Riverwood texture upgrade uploaded 1,247.2 MiB beside the live tile before the worker retired the spare.
+
+Count all live Rust allocations in the app test binary and compare GPU resources after the worker and queue drain. Across twelve returns, Rust peaked 2.46 MiB above return one. A fixed 4 MiB allowance over that return catches accumulating ownership. Keep Windows private commit as a coarse check after the replay's device and worker have been destroyed. Small allocations internal to a driver can escape these checks when the driver releases them with its device. The full gate retains the three original trips and all their geometry and texture-quality checks.
+
 ## 2026-11-26 — Resolve a Skyrim record in the file that supplies it
 
 Keep the source game, owning plugin and local object number as the durable identity. Assign a global FormID only within the active order. Each override retains its contributing plugin so NAME links, group labels and later localized strings can be interpreted in that file. Dawnguard's Dimhollow lamp and an unrelated Dragonborn CELL both store 02014E70 on disk. Only their MAST tables distinguish them. The reader proof uses the installed profile and reports broken dependencies. Switching world loading waits for tests of merged cell children, asset precedence and streaming residency.

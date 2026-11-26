@@ -691,6 +691,11 @@ mod tests {
         // A retirement can make an upgrade affordable *after* the last stream update.
         // Recheck with the worker fenced, then submit any final staged queue writes.
         r.settle(tick).unwrap();
+        if std::env::var_os("KILN_ROAD_TRIPS").is_some() {
+            let (ws, private, _) = process_memory().unwrap_or_default();
+            println!("road memory: before final drain: working set {:.1}, private {:.1}, live Rust {:.3}, tracked GPU {:.1} MiB",
+                ws as f64 / MIB, private as f64 / MIB, memory::live_bytes() as f64 / MIB, r.gpu.resident_bytes() as f64 / MIB);
+        }
         let deadline = Instant::now() + Duration::from_secs(180);
         while r.gpu.texture_upgrade(r.stream.resident().iter().map(|t| t.centre)).is_some() {
             assert!(Instant::now() < deadline, "tick {tick}: texture upgrades did not settle after retirement");

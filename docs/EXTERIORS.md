@@ -22,7 +22,7 @@ Three round trips take 37,511 fixed ticks (10 min 25 s of play) over 3.83 km and
 - 85 tiles were published. The Riverwood block retired on each trip out and was reloaded as one 49-cell job on each trip home, prepared 2.0–2.8 s ahead at 118–140 m.
 - As a control, a direct load without the meadery rows held the same inputs at tick 5,704, exactly the first step into `(8, -5)`.
 
-Residency at the Riverwood stop, after loads, fades and the worker's retirements finish:
+Riverwood residency measured before the returning-tile texture upgrade was introduced:
 
 | Stop | Streamed tiles | LAND cells | Collision triangles | Tracked GPU | Working set | Private |
 |---|---:|---:|---:|---:|---:|---:|
@@ -35,9 +35,11 @@ The recorded limits:
 
 - **Geometry:** tiles, LAND cells, collision triangles, and GPU draw parts and instances return exactly to the first return.
 - **Tracked GPU bytes:** they may not grow past the first return, and repeat returns must agree within 1% of it. They must keep at least half of launch and three quarters of the first return. At default budgets repeat returns matched to the byte. With `KILN_GPU_MB=3072` and `KILN_MAX_TEX=2048` the gate also passes: launch 1,823.7 MiB, then 1,308.7, 1,157.4 and 1,154.4 MiB on the three returns.
-- **Process memory:** working set and private bytes may grow by at most the 384 MiB decoded-texture cache over the first return, and by 64 MiB between repeat returns.
+- **Live memory.** The worker finishes retirements and any upgrades they make affordable. The test submits pending writes and waits for the device. The entire live Rust heap, including the decoded cache, may grow by at most 4 MiB above return one. The gate compares wgpu resource counts and buffer/texture bytes at matching residency. A lower texture budget must still fit the warm return. After the replay and device drop, Rust may retain 1 MiB over entry and Windows private commit 384 MiB. Working set and private commit are printed at every return.
 
-The GPU drop is a finding, not noise. The byte counts are measured. The cause is read from the code, not measured: a reloaded tile chooses its texture mips against the memory live when it arrives (`StreamUploader::choose_texture_edge`), and nothing raises them again. Launch and reload may also budget differently. Either way, Riverwood comes home with fewer texture bytes than at launch, and fewer after a sprint trip than after a walk.
+The lower mip levels in the historical table were chosen against the memory live when each tile arrived. With texture upgrades enabled, a drained return now holds 3,398.2 MiB at the default budget and 1,838.2 MiB at the 3,072 MiB budget with 2K textures.
+
+Set `KILN_ROAD_TRIPS=6` or `12` for more returns using the third trip's gait and reversal. From return seven onward, consecutive groups of three returns may increase their mean live Rust bytes by at most 1 MiB. Run the test above in its own process with `--nocapture --test-threads=1`. The test-only `KILN_ROAD_LEAK=heap3` retains 3 MiB on every return, `heap2` retains 2 MiB, and `gpu` retains a buffer and texture outside Kiln's residency counter. Each control should fail its corresponding ownership check.
 
 ### Travel timing
 
