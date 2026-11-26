@@ -130,7 +130,7 @@ impl Collision {
     pub(crate) fn buffer_bytes(&self) -> usize {
         fn bytes<T>(v: &Vec<T>) -> usize { v.capacity() * std::mem::size_of::<T>() }
         self.chunks.values().map(|g| {
-            bytes(&g.tris) + bytes(&g.cells) + bytes(&g.water)
+            bytes(&g.tris) + bytes(&g.native_land) + bytes(&g.cells) + bytes(&g.water)
                 + g.cells.iter().map(bytes).sum::<usize>() + g.terrain.values().map(bytes).sum::<usize>()
         }).sum()
     }

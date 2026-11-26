@@ -156,7 +156,7 @@ impl Stream {
                     match job {
                         Job::Fence(done) => {
                             #[cfg(test)]
-                            {
+                            if std::env::var_os("KILN_ROAD_TRIPS").is_some() {
                                 let (entries, bytes) = files.texture_cache_usage();
                                 println!("road memory: worker fenced, decoded cache {entries} entries, {bytes} bytes");
                             }
@@ -253,8 +253,10 @@ impl Stream {
                     Ok(Some((chunk, collision))) if self.resident.contains(&tile) => {
                         let edge = chunk.texture_edge();
                         #[cfg(test)]
-                        println!("road memory: upgrade {:?} uploaded {} bytes, {} tracked GPU bytes before swap",
-                            tile.centre, chunk.upload_bytes(), gpu.resident_bytes());
+                        if std::env::var_os("KILN_ROAD_TRIPS").is_some() {
+                            println!("road memory: upgrade {:?} uploaded {} bytes, {} tracked GPU bytes before swap",
+                                tile.centre, chunk.upload_bytes(), gpu.resident_bytes());
+                        }
                         let spare = gpu.upgrade_chunk(tile.centre, chunk);
                         println!("kiln: exterior {:?} textures re-prepared at {edge} px, {}", tile.centre,
                             if spare.as_ref().is_some_and(|s| s.texture_edge() == edge) { "kept the live copy" } else { "swapped in" });

@@ -684,9 +684,20 @@ mod tests {
         working_set: u64,
         private: u64,
         live_heap: usize,
+        resources: memory::Resources,
     }
 
-    fn residency(r: &Replayer) -> Residency {
+    fn residency(r: &mut Replayer, tick: usize) -> Residency {
+        // A retirement can make an upgrade affordable *after* the last stream update.
+        // Recheck with the worker fenced, then submit any final staged queue writes.
+        r.settle(tick).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while r.gpu.texture_upgrade(r.stream.resident().iter().map(|t| t.centre)).is_some() {
+            assert!(Instant::now() < deadline, "tick {tick}: texture upgrades did not settle after retirement");
+            r.settle(tick).unwrap();
+        }
+        r.gpu.queue.submit([]);
+        r.gpu.device.poll(wgpu::Maintain::Wait);
         let tiles: Vec<Tile> = r.stream.resident().iter().copied().collect();
         let land_cells = tiles.iter().map(|t| {
             let k = t.radius;
@@ -697,13 +708,8 @@ mod tests {
         let (working_set, private, _) = process_memory().unwrap_or_default();
         println!("road memory: live Rust {:.3} MiB, collision buffers {:.3} MiB",
             live_heap as f64 / MIB, r.ground.buffer_bytes() as f64 / MIB);
-        #[cfg(windows)]
-        memory::print_default_heap();
-        let hal = r.gpu.device.get_internal_counters().hal;
-        println!("road memory: HAL {} buffers ({} bytes), {} textures ({} bytes), {} device memory allocations",
-            hal.buffers.read(), hal.buffer_memory.read(), hal.textures.read(), hal.texture_memory.read(), hal.memory_allocations.read());
         Residency { tiles, land_cells, triangles: r.ground.triangle_count(), draws: r.gpu.tile_counts(),
-            gpu_bytes: r.gpu.resident_bytes(), working_set, private, live_heap }
+            gpu_bytes: r.gpu.resident_bytes(), working_set, private, live_heap, resources: memory::Resources::sample(&r.gpu.device) }
     }
 
     /// The gate: three recorded round trips replayed through the game's streaming worker on a
@@ -711,6 +717,25 @@ mod tests {
     #[test]
     #[ignore = "reads the installed Skyrim SE exterior and uploads the whole road to a GPU"]
     fn whole_road_three_round_trips() {
+        let entry_heap = memory::live_bytes();
+        #[cfg(windows)]
+        let private = || process_memory().expect("Windows process memory counters").1;
+        #[cfg(windows)]
+        let entry_private = private();
+        replay_whole_road();
+        let end_heap = memory::live_bytes();
+        assert!(end_heap <= entry_heap + (1 << 20), "live Rust after teardown: {end_heap} bytes, entered at {entry_heap}");
+        #[cfg(windows)]
+        {
+            let end = private();
+            println!("road memory: private at entry and after teardown {:.1} / {:.1} MiB, live Rust {entry_heap} / {end_heap} bytes",
+                entry_private as f64 / MIB, end as f64 / MIB);
+            assert!(end <= entry_private + (384 << 20),
+                "private commit after fixture teardown grew by {:.1} MiB (limit 384 MiB)", end.saturating_sub(entry_private) as f64 / MIB);
+        }
+    }
+
+    fn replay_whole_road() {
         let run = Instant::now();
         let data = world::find_data_dir(None).expect("Skyrim SE Data directory");
         let mut r = Replayer::new(&data).unwrap_or_else(|e| panic!("{e}"));
@@ -728,29 +753,20 @@ mod tests {
             println!("PASS withheld meadery rows hold tick {first}, cell {:?}", cell(&r.rec.trace[first]));
         }
 
-        r.settle(0).unwrap_or_else(|e| panic!("{e}"));
-        let launch = residency(&r);
+        let launch = residency(&mut r, 0);
         println!("road trip: Riverwood at launch: {} tiles, {} LAND cells, {} collision triangles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB",
             launch.tiles.len(), launch.land_cells, launch.triangles, launch.gpu_bytes as f64 / MIB, launch.working_set as f64 / MIB, launch.private as f64 / MIB);
-        if std::env::var_os("KILN_ROAD_DRAIN_PROBE").is_some() { std::thread::sleep(Duration::from_secs(1)); }
+        let mut control = memory::Control::default();
         let mut stops = Vec::new();
         for tick in 1..r.rec.trace.len() {
             r.step(tick).unwrap_or_else(|e| panic!("{e}"));
             let Some(leg) = r.rec.leg_ends.iter().position(|&t| t == tick) else { continue };
             if leg % 2 == 0 { continue; }
-            r.settle(tick).unwrap_or_else(|e| panic!("{e}"));
-            if std::env::var_os("KILN_ROAD_DRAIN_PROBE").is_some() {
-                let before = residency(&r);
-                println!("road memory: before extra drain {} live Rust, {} tracked GPU, {} private, {} working set",
-                    before.live_heap, before.gpu_bytes, before.private, before.working_set);
-                r.gpu.queue.submit([]);
-                r.settle(tick).unwrap_or_else(|e| panic!("{e}"));
-            }
-            let s = residency(&r);
+            control.on_return(&r.gpu.device);
+            let s = residency(&mut r, tick);
             println!("road trip {}: back at Riverwood after tick {tick}: {} tiles, {} LAND cells, {} collision triangles, {} GPU tiles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB, {:.1} s",
                 leg / 2 + 1, s.tiles.len(), s.land_cells, s.triangles, s.draws.len(), s.gpu_bytes as f64 / MIB,
                 s.working_set as f64 / MIB, s.private as f64 / MIB, run.elapsed().as_secs_f64());
-            if std::env::var_os("KILN_ROAD_DRAIN_PROBE").is_some() { std::thread::sleep(Duration::from_secs(1)); }
             stops.push(s);
         }
         for (tick, tile, prepare) in &r.loads {
@@ -761,8 +777,7 @@ mod tests {
         // Limits at the stop, recorded in docs/EXTERIORS.md. Geometry must return exactly.
         // Texture mips for a reloaded tile are chosen against the memory live at its arrival,
         // so the warm-up return may hold more; later returns may not grow past it, and repeat
-        // returns must agree closely. RAM may grow by the decoded
-        // texture cache (384 MiB) after warm-up, and by at most 64 MiB between repeat returns.
+        // returns must agree closely. Count owned RAM at this same stop on every trip.
         let warm = &stops[0];
         for (k, s) in stops.iter().enumerate().skip(1) {
             assert_eq!(s.tiles, warm.tiles, "trip {}: resident tiles differ at the stop", k + 1);
@@ -770,12 +785,17 @@ mod tests {
             assert_eq!(s.triangles, warm.triangles, "trip {}: collision triangles differ", k + 1);
             assert_eq!(s.draws, warm.draws, "trip {}: GPU draw parts or instances differ", k + 1);
             assert!(s.gpu_bytes <= warm.gpu_bytes, "trip {}: tracked GPU bytes grew from {} to {}", k + 1, warm.gpu_bytes, s.gpu_bytes);
-            let cache = 384 << 20;
-            assert!(s.private <= warm.private + cache && s.working_set <= warm.working_set + cache,
-                "trip {}: process memory grew past the texture cache: {s:?} vs warm-up {warm:?}", k + 1);
-            let prior = &stops[k - 1];
-            assert!(k < 2 || (s.private <= prior.private + (64 << 20) && s.working_set <= prior.working_set + (64 << 20)),
-                "trip {}: process memory grew over 64 MiB since the last return: {s:?} vs {prior:?}", k + 1);
+            assert!(s.live_heap <= warm.live_heap + (4 << 20),
+                "trip {}: live Rust grew {:.3} MiB over return one (limit 4 MiB)", k + 1, s.live_heap.saturating_sub(warm.live_heap) as f64 / MIB);
+            // Equal residency must reproduce the HAL objects. A lower mip budget can use
+            // fewer resources, but still cannot exceed the first return's allocations.
+            let prior = stops[..k].iter().find(|p| p.gpu_bytes == s.gpu_bytes);
+            s.resources.check(&prior.unwrap_or(warm).resources, prior.is_some(), k + 1);
+        }
+        // In a long soak compare three-return means beyond the initial pool growth.
+        for tail in stops.windows(6).skip(6) {
+            let sum = |three: &[Residency]| three.iter().map(|s| s.live_heap).sum::<usize>();
+            assert!(sum(&tail[3..]) <= sum(&tail[..3]) + 3 * (1 << 20), "late three-trip mean live Rust grew over 1 MiB");
         }
         // Repeat returns agree within 1% of the first return (measured: 0 bytes at default
         // budgets, 3 MiB with KILN_GPU_MB=3072 and KILN_MAX_TEX=2048).
