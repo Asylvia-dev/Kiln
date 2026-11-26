@@ -6,6 +6,8 @@ What changed for someone playing, newest first. One line per change, in a player
 
 - The grassland around Whiterun stays grassy into the distance instead of turning to bare brown ground past the nearby fields, and distant hills show more of their shape.
 
+- High wispy cloud fades out softly at its edges instead of ending in a straight wall of cloud.
+
 ## 2026-11-25
 
 - From the Honningbrew road you can see the farm fences, planted ground and individual pines below Whiterun, the pitched upper roofs of Dragonsreach, and banks of cloud along the mountain skyline.
