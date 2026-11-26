@@ -243,7 +243,12 @@ mod tests {
 
     #[test]
     fn control_keeps_layer_order_colour_and_shared_quadrant_paint() {
-        let tile = Tiles { ids: [(10, 0), (20, 1), (30, 2)].into(), maps: [0; 2], side: 2 };
+        let tile = Tiles {
+            ids: [(10, 0), (20, 1), (30, 2)].into(),
+            grass: [(10, 0.0), (20, 1.0), (30, 0.5)].into(),
+            maps: [0; 2],
+            side: 2,
+        };
         let layer = |ltex, layer, a| esm::LandLayer { ltex, layer, quadrant: 0, opacity: vec![a; 17 * 17] };
         let land = esm::Land {
             heights: vec![],
@@ -252,8 +257,9 @@ mod tests {
             layers: vec![layer(30, 1, 0.25), layer(20, 0, 1.0)],
         };
         let p = tile.cell(&land, 32);
-        assert_eq!(p.points[0], [1, 2, 64, 70, 110, 150]);
-        assert_eq!(p.points[16], [1, 2, 32, 70, 110, 150]);
-        assert_eq!(p.points[32 * 33 + 16], [0, 1, 128, 70, 110, 150]);
+        // The last byte is the blended grass cover: every painted layer counts, not just the two kept.
+        assert_eq!(p.points[0], [1, 2, 64, 70, 110, 150, 223]);
+        assert_eq!(p.points[16], [1, 2, 32, 70, 110, 150, 239]);
+        assert_eq!(p.points[32 * 33 + 16], [0, 1, 128, 70, 110, 150, 128]);
     }
 }
