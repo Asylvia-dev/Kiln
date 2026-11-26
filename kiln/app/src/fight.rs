@@ -40,6 +40,8 @@ pub struct FightTune {
     pub knockback: f32,
     /// Seconds after a death before the fight starts over.
     pub restart: f32,
+    /// Height above your feet (m) he watches while guarding: where his raised blade goes.
+    pub guard_height: f32,
 }
 
 impl Default for FightTune {
@@ -47,7 +49,7 @@ impl Default for FightTune {
         FightTune {
             ai: AiTune::default(), damage: DamageTune::default(), track: Track::default(), walk: 3.0,
             turn_rate: 5.0, stagger_blow: 16.0, stagger_time: 0.55, reel_soft: 0.25, knockback: 0.05,
-            restart: 4.0,
+            restart: 4.0, guard_height: 1.8,
         }
     }
 }
@@ -452,9 +454,11 @@ impl Fight {
                 let step = ft.turn_rate * dt;
                 f.yaw = wrap(f.yaw + wrap(want - f.yaw).clamp(-step, step));
             }
-            // Look at your chest: a slight pitch that keeps his cuts at body height.
+            // Look at your chest: a slight pitch that keeps his cuts at body height. Guarding,
+            // he watches your sword arm instead, which carries his raised blade up to meet it.
             let eye_y = f.walker.eye(1.0).y;
-            f.pitch = ((you_feet.y + 1.25 - eye_y) / dist.max(0.5)).atan().clamp(-0.35, 0.35);
+            let watch = if act.block { ft.guard_height } else { 1.25 };
+            f.pitch = ((you_feet.y + watch - eye_y) / dist.max(0.5)).atan().clamp(-0.35, 0.5);
         }
         let mut tune = f.walker.tune;
         tune[kiln_core::tune::WALK_SPEED] = ft.walk;

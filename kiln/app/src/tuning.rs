@@ -101,6 +101,7 @@ macro_rules! fields {
             ("fight.stagger_time", fight.stagger_time, "Shortest stagger (s)"),
             ("fight.knockback", fight.knockback, "How far a staggering blow pushes the feet (m/s per N·s)"),
             ("fight.restart", fight.restart, "Seconds after a death before the fight starts over"),
+            ("bandit.guard_height", fight.guard_height, "Height above your feet he watches while guarding, where his raised blade goes (m)"),
             ("bandit.walk_speed", fight.walk, "His footwork speed in a fight (m/s)"),
             ("bandit.turn_rate", fight.turn_rate, "How fast he turns to face you (rad/s)"),
             ("bandit.engage", fight.ai.engage, "Distance he likes to fight from (m)"),

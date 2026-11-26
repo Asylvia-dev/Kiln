@@ -258,3 +258,6 @@ bandit.recover_step = 0.35
 # Muscle softness above which a staggered fighter is still reeling (0..1.5)
 fight.reel_soft = 0.25
 
+# Height above your feet he watches while guarding, where his raised blade goes (m)
+bandit.guard_height = 1.8
+
