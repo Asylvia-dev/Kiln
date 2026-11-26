@@ -36,6 +36,9 @@ SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app world:: -- --i
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app texture_return:: -- --ignored
 echo "== magic: spell records, two-hand casting and physical missiles"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --magic
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --cast
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app installed_spell_depth_and_light -- --ignored --nocapture
 echo "== body and combat checks"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --body
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --gait
 echo "check: all pass"

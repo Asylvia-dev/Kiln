@@ -2,6 +2,12 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Cast from the hand that released the spell
+
+The window queues equipment and mouse edges in order. The fixed tick poses each hand, samples the palm and launches its equipped recipe on release. This keeps a short click distinct from a charged cast and preserves the physical sword in the other hand. The spellmaker pauses the encounter while the player compares cost and chooses equipment.
+
+For the first playable trial Kiln assigns the fire carrier enough momentum to reproduce the existing ragdoll shove. The proof compares the same moving opponent and sword inputs with and without the bolt. Standing balance depends on the character's stance and velocity, so the acceptance distance is a game feel choice measured on Kiln's tracked body. [Hof, Gazendam and Sinke, The condition for dynamic stability](https://pubmed.ncbi.nlm.nih.gov/15519333/)
+
 ## 2026-11-26 — Price the ingredients and give the spell one physical carrier
 
 The spellmaker selects individual instant damage effects from installed spells. Each retains its authored magnitude and area. The crafter chooses one missile to carry them, and pays the sum of their effect costs with one school-skill adjustment. This lets one impact deliver frost to the struck limb and fire to everyone within the fire radius. A fully absorbed missile transfers its momentum at contact. The event records that impulse so combat can soften the body and apply damage exactly once.

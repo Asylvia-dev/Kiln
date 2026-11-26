@@ -1152,6 +1152,8 @@ pub(crate) struct WorldFiles {
 }
 
 impl WorldFiles {
+    pub(crate) fn spell_sources(&self) -> (&esm::Plugin, &Archives) { (&self.plugin, &self.arch) }
+
     pub(crate) fn open(data: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let arch = Archives::open_data_dir(data)?;
         let plugin = esm::Plugin::open(&data.join("Skyrim.esm"))?;

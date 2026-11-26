@@ -267,6 +267,20 @@ mod tests {
     use super::Tuning;
 
     #[test]
+    fn magic_tuning_preserves_valid_mass_and_rounds_delay_up() {
+        let mut t = Tuning::default();
+        t.set("magic.projectile_mass_kg", 1.5);
+        t.set("magic.projectile_mass_kg", 0.);
+        t.set("magic.projectile_mass_kg", f32::NAN);
+        t.set("magic.regen_delay_s", 0.021);
+        t.set("magic.regen_fraction_s", -0.5);
+        let magic = t.magic();
+        assert_eq!(magic.mass_kg, 1.5);
+        assert_eq!(magic.regen_delay_ticks, 2);
+        assert_eq!(magic.regen_fraction_s, 0.03);
+    }
+
+    #[test]
     fn mouse_flick_threshold_and_hold_time_tune_independently() {
         let mut tuning = Tuning::default();
         assert!(tuning.set("swing.overhead_hold", 0.31));

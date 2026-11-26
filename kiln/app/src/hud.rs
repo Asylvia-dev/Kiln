@@ -3,6 +3,9 @@
 //! blow just took before it drains away. Drawn as a small pass over the finished frame, so the
 //! renderer itself is untouched; `stamp` draws the same rectangles into a captured image.
 
+mod spell_text;
+pub use spell_text::TextLine;
+
 /// One filled rectangle in pixels, with a linear RGBA colour.
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -84,9 +87,12 @@ pub struct Hud {
     pipeline: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
     pub bars: Bars,
+    pub panel: Vec<Rect>,
 }
 
-const MAX_RECTS: u64 = 16;
+fn rect_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some("hud rects"), size: count as u64 * 32, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
 
 impl Hud {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Hud {
@@ -110,15 +116,17 @@ impl Hud {
             multiview: None,
             cache: None,
         });
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("hud rects"), size: MAX_RECTS * 32, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Hud { pipeline, buffer, bars: Bars::default() }
+        let buffer = rect_buffer(device, 16);
+        Hud { pipeline, buffer, bars: Bars::default(), panel: Vec::new() }
     }
 
     /// Draws the bars over `view` (a `w` × `h` frame that is already rendered).
-    pub fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, w: u32, h: u32) {
-        let rects = self.bars.rects(w as f32, h as f32);
+    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, w: u32, h: u32) {
+        let mut rects = self.bars.rects(w as f32, h as f32);
+        rects.extend_from_slice(&self.panel);
         if rects.is_empty() { return; }
-        let n = rects.len().min(MAX_RECTS as usize);
+        let n = rects.len();
+        if n as u64 * 32 > self.buffer.size() { self.buffer = rect_buffer(device, n.next_power_of_two()); }
         let ndc = |x: f32, y: f32| [x / w as f32 * 2.0 - 1.0, 1.0 - y / h as f32 * 2.0];
         let mut data: Vec<f32> = Vec::with_capacity(n * 8);
         for r in &rects[..n] {

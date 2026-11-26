@@ -90,6 +90,26 @@ impl Hand {
         self.charge = None;
         self.sword_pressed = false;
     }
+    /// Dispatch an edge without advancing the simulation clock.
+    pub fn edge(&mut self, held: bool) -> HandEdge {
+        if held == self.held { return HandEdge::None; }
+        self.held = held;
+        match &self.equipped {
+            Equipped::Sword if held => { self.sword_pressed = true; HandEdge::SwordPress }
+            Equipped::Sword if std::mem::take(&mut self.sword_pressed) => HandEdge::SwordRelease,
+            Equipped::Spell(_) if held => { self.charge = Some(0); HandEdge::None }
+            Equipped::Spell(s) if self.charge.take().is_some_and(|age| age >= s.charge_ticks) =>
+                HandEdge::Release(s.clone()),
+            _ => HandEdge::None,
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.held = false;
+        self.sword_pressed = false;
+        self.charge = None;
+    }
+
     pub fn equipped(&self) -> &Equipped { &self.equipped }
     pub fn charge(&self) -> Option<u32> { self.charge }
 }
@@ -101,6 +121,10 @@ pub struct Input {
     pub shoulder: V3,
     pub palm: V3,
     pub aim: V3,
+}
+
+pub enum HandEdge {
+    None, SwordPress, SwordRelease, Release(Arc<Spell>),
 }
 
 pub enum Action {
@@ -143,42 +167,38 @@ impl Caster {
 
     /// Left then right on a simultaneous release, against one shared magicka pool.
     pub fn tick(&mut self, inputs: [Input; 2], tune: MagicTune) -> [Action; 2] {
-        let mut actions = [Action::None, Action::None];
         let mut spent = false;
-        for ((hand, input), action) in self.hands.iter_mut().zip(inputs).zip(&mut actions) {
-            let pressed = input.held && !hand.held;
-            let released = !input.held && hand.held;
-            hand.held = input.held;
-            match &hand.equipped {
-                Equipped::Empty => {}
-                Equipped::Sword if pressed => {
-                    hand.sword_pressed = true;
-                    *action = Action::SwordPress;
-                }
-                Equipped::Sword if released && hand.sword_pressed => {
-                    hand.sword_pressed = false;
-                    *action = Action::SwordRelease;
-                }
-                Equipped::Sword => {}
-                Equipped::Spell(spell) => {
-                    if pressed { hand.charge = Some(0); }
-                    if input.held {
-                        if let Some(age) = &mut hand.charge {
-                            *age = age.saturating_add(1).min(spell.charge_ticks);
-                        }
-                    } else if released && hand.charge.take().is_some_and(|age| age >= spell.charge_ticks) {
-                        if self.magicka < spell.cost {
-                            *action = Action::InsufficientMagicka;
-                        } else if input.shoulder.is_finite() && input.palm.is_finite() && input.aim.is_finite() && input.aim.len_sq() > 1e-10
-                            && tune.mass_kg.is_finite() && tune.mass_kg > 0.0 {
-                            self.magicka -= spell.cost;
-                            spent = true;
-                            // Visual variation has a seeded stream. Aim and damage have no random spread.
-                            let seed = self.rng.next().to_bits();
-                            *action = Action::Cast(Bolt::new(spell.clone(), input, tune.mass_kg, seed, self.actor));
-                        }
-                    }
-                }
+        let actions = std::array::from_fn(|i| match self.hands[i].edge(inputs[i].held) {
+            HandEdge::None => Action::None,
+            HandEdge::SwordPress => Action::SwordPress,
+            HandEdge::SwordRelease => Action::SwordRelease,
+            HandEdge::Release(spell) => {
+                let action = self.launch(spell, inputs[i], tune);
+                spent |= matches!(action, Action::Cast(_));
+                action
+            }
+        });
+        self.advance(tune, spent);
+        actions
+    }
+
+    /// Sample a release from its posed socket. Failed releases do not spend mana or advance RNG.
+    pub fn launch(&mut self, spell: Arc<Spell>, input: Input, tune: MagicTune) -> Action {
+        if self.magicka < spell.cost { return Action::InsufficientMagicka; }
+        if !input.shoulder.is_finite() || !input.palm.is_finite() || !input.aim.is_finite()
+            || input.aim.len_sq() <= 1e-10 || !tune.mass_kg.is_finite() || tune.mass_kg <= 0.0 {
+            return Action::None;
+        }
+        self.magicka -= spell.cost;
+        let seed = self.rng.next().to_bits();
+        Action::Cast(Bolt::new(spell, input, tune.mass_kg, seed, self.actor))
+    }
+
+    /// One fixed tick of charge and regeneration, irrespective of how many edges arrived.
+    pub fn advance(&mut self, tune: MagicTune, spent: bool) {
+        for hand in &mut self.hands {
+            if let (Some(age), Equipped::Spell(spell)) = (&mut hand.charge, &hand.equipped) {
+                *age = age.saturating_add(1).min(spell.charge_ticks);
             }
         }
         if spent { self.regen_wait = tune.regen_delay_ticks; }
@@ -186,7 +206,6 @@ impl Caster {
         else if self.hands.iter().all(|h| h.charge.is_none()) {
             self.magicka = (self.magicka + self.maximum * tune.regen_fraction_s.max(0.0) * DT).min(self.maximum);
         }
-        actions
     }
 }
 

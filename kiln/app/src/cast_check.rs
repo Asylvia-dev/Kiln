@@ -1,0 +1,271 @@
+//! Replay the game-window commands against the actual Riverwood fight. A matched no-release
+//! run isolates the bolt's impulse and displacement from the bandit's own walking and animation.
+use crate::{casting::{Casting, Edge}, collision::Collision, fight, fight_check, start_yaw,
+    to_local, tuning::Tuning, world::WorldData, Body};
+use glam::Vec3;
+use kiln_core::{health::Zone, m::V3, magic::Equipped, player::Ground, swing::{self, CutAim, Footwork, Swing}};
+use kiln_formats::{bsa::Archives, esm::Plugin, magic::MagicRecords};
+use std::{error::Error, path::Path, sync::Arc};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trial { Cast, Hold, Dual, Lethal }
+
+struct Frame {
+    parts: Vec<(V3, V3)>, // position and linear momentum, measured after all impacts
+    drawn: Vec<V3>,
+    bits: Vec<u32>,
+}
+
+struct Trace {
+    frames: Vec<Frame>,
+    hit: Option<(usize, usize, V3)>,
+}
+
+struct Scene<'a> {
+    data: &'a Path,
+    world: &'a WorldData,
+    ground: &'a Collision,
+    feet: Vec3,
+    yaw: f32,
+    arch: Archives,
+    records: MagicRecords,
+}
+
+fn button(hand: usize, down: bool) -> Edge {
+    Edge::Button { hand, down, feet: Footwork::Standing, flick: None }
+}
+
+impl Scene<'_> {
+    fn trace(&self, trial: Trial, shots: Option<(&Path, (u32,u32))>) -> Result<Trace, Box<dyn Error>> {
+        let t = Tuning::default();
+        let mut b = fight_check::build(&self.arch, self.ground, self.feet, self.yaw, &t);
+        assert!(b.player.as_ref().unwrap().spell_clips_loaded(), "installed one-handed spell animation tracks");
+        let forward = Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos());
+        let mut home = self.feet + forward * 7.0;
+        home.y = self.ground.floor(home.x, self.feet.y + 1.0, home.z);
+        b.home = home;
+        b.fight.as_mut().unwrap().stage(home, b.yaw, 171);
+        fight::restart(&mut b, self.ground, &t);
+        if trial == Trial::Lethal {
+            // A wounded fighter takes exactly the same torso hit, this time crossing zero.
+            b.fight.as_mut().unwrap().foe.health.strike(50.0);
+        }
+        let mut body = Body::at(self.ground, self.feet.x, self.feet.y, self.feet.z);
+        body.streaming = true;
+        let mut casting = Casting::load(&self.records, self.feet)?;
+        let mut recorder = match shots {
+            Some((path, size)) => Some(crate::cast_shots::Recorder::new(self.data, self.world, &mut b, &casting, path, size)?),
+            None => None,
+        };
+        let (mut swing, mut cut_aim, mut last, mut landed) = (Swing::new(), CutAim::default(), swing::guard(), false);
+        swing.tune = t.swing;
+        let mut book = crate::spellmaker::Spellmaker::new(&casting)?;
+        let spell = if trial == Trial::Dual {
+            // Two affordable recipes must actually launch simultaneously, each from its own palm.
+            let i = casting.catalog.iter().position(|c| c.name == "Ice Spike").unwrap();
+            casting.recipe([i, i], i)?
+        } else { book.composed.clone() };
+        let pool = casting.caster.magicka;
+        let chest = b.rd.names.iter().position(|n| n.contains("Spine1")).ok_or("no physical chest")?;
+        let release = 45usize;
+        let mut trace = Trace { frames: Vec::new(), hit: None };
+        let (mut hits, mut airborne, mut sword_started) = (0, 0, false);
+        let mut seeds = Vec::new();
+        let mut deaths = 0;
+        let mut restarts = 0;
+        let restart_wait = if trial == Trial::Lethal { (t.fight.restart * 60.0).ceil() as usize } else { 0 };
+        for k in 0..release + 28 + restart_wait {
+            if k == 0 {
+                if trial == Trial::Dual {
+                    casting.queue(Edge::Equip(0, Equipped::Spell(spell.clone())));
+                    casting.queue(Edge::Equip(1, Equipped::Spell(spell.clone())));
+                } else {
+                    assert!(book.key(winit::keyboard::KeyCode::Digit2, &mut casting));
+                }
+                // A tap between two physics ticks must not grant a full tick of charge.
+                casting.queue(button(0, true));
+                casting.queue(button(0, false));
+            }
+            if k == 1 { for i in 0..2 { casting.queue(button(i, true)); } }
+            if k == release {
+                if trial != Trial::Hold { casting.queue(button(0, false)); }
+                casting.queue(button(1, false));
+            }
+            let target = b.rd.phys.bodies[chest];
+            let target_pos = to_local(casting.origin, b.rd.origin) + target.x;
+            let eye = to_local(casting.origin, body.eye(1.0));
+            let view = (target_pos - eye).norm_or(V3::Y);
+            let yaw = (-view.x).atan2(view.y);
+            let pitch = view.z.asin();
+            let cam = crate::Camera { pos: body.eye(1.0), yaw, pitch, fov_y: 70f32.to_radians() };
+            let mut aim = crate::live_magic::aim(&casting, &b, cam.pos, &cam);
+            if trial == Trial::Dual { aim[1] = V3::Z; }
+            body.tick(self.ground, 0.0, 0.0, yaw, 0);
+            let hp_before = b.fight.as_ref().unwrap().foe.health.hp;
+            let mut you = fight::You { body: &mut body, swing: &mut swing, cut_aim: &mut cut_aim, last_pose: &mut last,
+                landed: &mut landed, cam_yaw: yaw, cam_pitch: pitch, sprint_held: false };
+            let events = casting.tick(&mut b, &mut you, self.ground, &t, aim);
+            if let Some(r) = &mut recorder { r.tick(&b, &body, &cut_aim, yaw, pitch, &casting)?; }
+            if k == 0 {
+                assert!(casting.caster.hands[0].charge().is_none() && casting.bolts.is_empty());
+                assert_eq!(casting.caster.magicka.to_bits(), pool.to_bits());
+            }
+            if k == release - 1 {
+                assert_eq!(casting.caster.hands[0].charge(), Some(spell.charge_ticks()));
+                assert_eq!(casting.caster.magicka.to_bits(), pool.to_bits());
+            }
+            if k == release {
+                let n = match trial { Trial::Cast | Trial::Lethal => 1, Trial::Hold => 0, Trial::Dual => 2 };
+                assert_eq!(casting.bolts.len(), n, "each successful release must begin in free flight");
+                assert!((casting.caster.magicka - (pool - n as f32 * spell.cost())).abs() < 0.001);
+                for (i, bolt) in casting.bolts.iter().enumerate() {
+                    assert!(Arc::ptr_eq(bolt.spell(), &spell), "preview and release must share the recipe");
+                    let palm = casting.palms[i];
+                    let dir = bolt.body().v.norm_or(V3::ZERO);
+                    assert!(dir.dot(palm.aim.norm_or(V3::ZERO)) > 0.999, "launch followed the sampled palm");
+                    let travel = bolt.body().x - palm.palm;
+                    assert!(travel.dot(dir) > 0.1 && travel.cross(dir).len() < 0.006);
+                    seeds.push(bolt.visual_seed);
+                }
+                if n == 2 {
+                    assert_ne!(seeds[0], seeds[1]);
+                    assert!(casting.bolts[0].body().v.norm_or(V3::Y).dot(casting.bolts[1].body().v.norm_or(V3::Y)) < 0.8);
+                    assert_eq!(b.rd.phys.bodies[b.sword.body].radius, 0.0);
+                }
+            }
+            if trial != Trial::Dual && k >= release && events.iter().any(|e| matches!(e, fight::Event::Swing { yours: true, heavy: true, .. })) {
+                sword_started = true;
+            }
+            if !casting.bolts.is_empty() { airborne += 1; }
+            if events.iter().any(|e| matches!(e, fight::Event::FoeDown)) {
+                deaths += 1;
+                let fight = b.fight.as_ref().unwrap();
+                assert!(fight.foe.health.dead() && fight.over.is_some_and(|(_, you)| !you));
+                assert!(fight.foe.sword.pairs.clone().all(|k| b.rd.phys.self_pairs[k].2 > 0.0));
+            }
+            if events.iter().any(|e| matches!(e, fight::Event::Restart)) {
+                restarts += 1;
+                assert_eq!(b.fight.as_ref().unwrap().foe.health.hp, t.fight.damage.max);
+                assert_eq!(casting.caster.magicka, pool);
+            }
+            let mut bits = vec![casting.caster.magicka.to_bits(), b.fight.as_ref().unwrap().foe.health.hash()];
+            for palm in casting.palms { bits.extend(palm.palm.arr().map(f32::to_bits)); bits.extend(palm.aim.arr().map(f32::to_bits)); }
+            for bolt in &casting.bolts {
+                bits.push(bolt.visual_seed);
+                bits.extend(bolt.body().x.arr().map(f32::to_bits));
+                bits.extend(bolt.body().v.arr().map(f32::to_bits));
+            }
+            for burst in casting.bursts.iter().filter(|burst| burst.age_ticks == 0) {
+                for hit in &burst.impact.hits {
+                    assert!(hit.direct, "expected the bolt to hit a limb directly at tick {k}: {hit:?}");
+                    let name = &b.rd.names[hit.body];
+                    let nominal: f32 = spell.effects().iter().map(|e| e.magnitude).sum();
+                    let expected = (nominal * t.fight.damage.zone_scale(Zone::of_bone(name))).min(hp_before);
+                    let actual = hp_before - b.fight.as_ref().unwrap().foe.health.hp;
+                    assert!((expected - actual).abs() < 0.001, "one spell on {name}: expected {expected} HP, lost {actual}");
+                    assert!(b.fight.as_ref().unwrap().foe.staggered);
+                    if trial == Trial::Cast && trace.hit.is_none() {
+                        println!("     impact at tick {k}: {name}, {:.2} HP, {:.2} N s", actual, hit.impulse.len());
+                    }
+                    trace.hit = Some((k, hit.body, hit.impulse));
+                    hits += 1;
+                    bits.extend(hit.impulse.arr().map(f32::to_bits));
+                    bits.extend(hit.point.arr().map(f32::to_bits));
+                }
+            }
+            let parts = b.rd.phys.bodies.iter().map(|p| {
+                let momentum = p.momentum().0;
+                bits.extend(p.x.arr().map(f32::to_bits));
+                bits.extend(momentum.arr().map(f32::to_bits));
+                (p.x, momentum)
+            }).collect();
+            let (pose, at, yaw) = b.fight.as_ref().unwrap().draw_pose(&b.rd, 1.0);
+            let model = crate::char_model(at, yaw);
+            let drawn = b.rd.body_bone.iter().map(|bone| bone.map_or(V3::ZERO, |i| {
+                to_local(b.rd.origin, model.transform_point3(pose[i].w_axis.truncate()))
+            })).collect();
+            trace.frames.push(Frame { parts, drawn, bits });
+        }
+        if let Some(r) = recorder { r.finish()?; }
+        assert_eq!(hits, usize::from(trial != Trial::Hold), "each directly aimed cast must hit exactly once");
+        if trial != Trial::Hold { assert!(airborne >= 2, "must sweep through multiple flight ticks"); }
+        if trial != Trial::Dual { assert!(sword_started, "right sword must strike while the left spell fires"); }
+        if trial == Trial::Lethal { assert_eq!((deaths, restarts), (1, 1), "one death and normal round restart"); }
+        if trial == Trial::Cast { assert_eq!(deaths, 0, "the stagger measurement requires a living fighter"); }
+        if trial == Trial::Dual {
+            fight::restart(&mut b, self.ground, &t);
+            casting.reset();
+            let expensive = casting.recipe([0, 1], 0)?;
+            for k in 0..=36 {
+                match k {
+                    0 => {
+                        casting.queue(Edge::Equip(0, Equipped::Sword));
+                        casting.queue(button(0, true)); // Off-hand sword uses the guard binding.
+                    }
+                    1 => {
+                        casting.queue(Edge::Equip(0, Equipped::Empty));
+                        casting.queue(button(0, false));
+                        casting.queue(button(0, true)); // Bare left guards without a physical blade.
+                    }
+                    2 => {
+                        casting.queue(Edge::Equip(0, Equipped::Spell(expensive.clone())));
+                        casting.queue(Edge::Equip(1, Equipped::Spell(expensive.clone())));
+                        casting.queue(button(0, false)); // Outgoing guard release cannot cast.
+                        casting.queue(button(1, true));
+                        casting.queue(Edge::Cancel);
+                    }
+                    3 => { casting.queue(button(0, true)); casting.queue(button(1, true)); }
+                    36 => {
+                        casting.queue(button(1, false)); // Same tick: left has first claim.
+                        casting.queue(button(0, false));
+                    }
+                    _ => {}
+                }
+                body.tick(self.ground, 0.0, 0.0, self.yaw, 0);
+                let mut you = fight::You { body: &mut body, swing: &mut swing, cut_aim: &mut cut_aim, last_pose: &mut last,
+                    landed: &mut landed, cam_yaw: self.yaw, cam_pitch: 0.0, sprint_held: false };
+                casting.tick(&mut b, &mut you, self.ground, &t, [V3::Z, V3::Y]);
+                if k == 0 { assert!(swing.block_engaged() && casting.has_sword()); }
+                if k == 1 { assert!(swing.block_engaged() && b.rd.phys.bodies[b.sword.body].radius == 0.0); }
+                if k == 2 {
+                    assert!(!swing.block_active() && casting.caster.hands.iter().all(|h| h.charge().is_none()));
+                    assert_eq!(casting.caster.magicka, pool);
+                }
+            }
+            assert_eq!(casting.bolts.len(), 1);
+            assert!(casting.bolts[0].body().v.norm_or(V3::ZERO).dot(casting.palms[0].aim) > 0.999);
+            assert!((casting.caster.magicka - (pool - expensive.cost())).abs() < 0.001);
+        }
+        Ok(trace)
+    }
+}
+
+pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3, shots: Option<(&Path, (u32,u32))>) -> Result<(), Box<dyn Error>> {
+    let yaw = fight_check::clear_heading(ground, feet, start_yaw(world, feet), 7.0);
+    let scene = Scene { data, world, ground, feet, yaw, arch: Archives::open_data_dir(data)?,
+        records: MagicRecords::read(&Plugin::open(&data.join("Skyrim.esm"))?)? };
+    let first = scene.trace(Trial::Cast, shots)?;
+    let second = scene.trace(Trial::Cast, None)?;
+    let control = scene.trace(Trial::Hold, None)?;
+    let mut words = 0usize;
+    for (tick, (a, b)) in first.frames.iter().zip(&second.frames).enumerate() {
+        assert_eq!(a.bits, b.bits, "cast replay diverged at tick {tick}");
+        words += a.bits.len();
+    }
+    let (tick, part, impulse) = first.hit.ok_or("spell missed")?;
+    let momentum = first.frames[tick].parts[part].1 - control.frames[tick].parts[part].1;
+    assert!((momentum - impulse).len() < 0.02, "momentum change {momentum:?} versus one impulse {impulse:?}");
+    let direction = impulse.norm_or(V3::Y);
+    let peak = first.frames[tick..].iter().zip(&control.frames[tick..]).map(|(a,b)|
+        (a.parts[part].0 - b.parts[part].0).dot(direction)).fold(0.0, f32::max);
+    assert!(peak >= 0.10, "matched cast displaced the struck limb by {peak:.3} m; --body shove threshold is 0.10 m");
+    let visible = first.frames[tick..=tick + 10].iter().zip(&control.frames[tick..=tick + 10]).map(|(a,b)|
+        (a.drawn[part] - b.drawn[part]).dot(direction)).fold(0.0, f32::max);
+    assert!(visible >= 0.10, "drawn limb displaced {visible:.3} m within ten ticks");
+    scene.trace(Trial::Dual, None)?;
+    scene.trace(Trial::Lethal, None)?;
+    println!("PASS left composed spell and right sword: one impulse, {peak:.3} m forward versus the matched unstruck limb. {words} identical trace words.");
+    println!("PASS living bandit's drawn bone moved {visible:.3} m against control within ten ticks. A lethal cast drops his sword and restarts one round.");
+    println!("PASS both hands charge, aim and pay for independent bolts. Between-tick tap consumes no magicka.");
+    Ok(())
+}

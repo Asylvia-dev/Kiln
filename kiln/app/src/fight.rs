@@ -354,6 +354,11 @@ impl Fight {
         }
     }
 
+    /// The opposing sword may only clash with a blade that is actually equipped.
+    pub fn enable_clash(&self, rd: &mut Ragdoll, equipped: bool) {
+        rd.phys.self_pairs[self.clash].2 = if equipped && !self.foe.health.dead() { 0.0 } else { 1e3 };
+    }
+
     /// The pose and frames his physical body is told to follow this tick.
     pub fn targets(&self) -> &[(V3, Q)] {
         &self.foe.targets
@@ -519,25 +524,46 @@ impl Fight {
         let ft = t.fight;
         let lost = self.foe.health.strike(ft.damage.damage(j.len(), Zone::of_bone(&rd.names[part])));
         self.last_blow = Some((true, rd.names[part].clone(), j.len(), lost));
+        let at = rd.phys.bodies[part].x;
+        let away = v3(at.x - eye.x, at.y - eye.y, 0.0).norm_or(V3::Y);
+        self.react_to_hit(rd, j.len(), heavy, Some(away), lost, &ft)
+    }
+
+    /// Flight has already transferred momentum at this limb. Applying the damage and relaxing
+    /// the tracking drives lets that same impulse move the actor. The AI's feet follow the body.
+    pub fn apply_magic_hit(&mut self, rd: &mut Ragdoll, hit: &kiln_core::magic::MagicHit, t: &Tuning) -> bool {
+        if hit.target != crate::casting::BANDIT_ACTOR || self.foe.health.dead() { return false; }
+        let name = &rd.names[hit.body];
+        let zone = Zone::of_bone(name);
+        let amount = hit.amounts.iter().map(|(_, _, magnitude)| magnitude).sum::<f32>();
+        let scale = if hit.direct { t.fight.damage.zone_scale(zone) } else { 1.0 };
+        let lost = self.foe.health.damage_once(amount * scale);
+        self.last_blow = Some((true, name.clone(), hit.impulse.len(), lost));
+        rd.soften(hit.impulse.len() / t.stance.hit_reference);
+        let died = self.react_to_hit(rd, hit.impulse.len(), false, None, lost, &t.fight);
+        if died { self.over = Some((0.0, false)); }
+        died
+    }
+
+    fn react_to_hit(&mut self, rd: &mut Ragdoll, impulse: f32, heavy: bool, step_back: Option<V3>, lost: f32, ft: &FightTune) -> bool {
         let f = &mut self.foe;
-        let was_alive = !f.health.dead() || lost > 0.0;
         // A blow interrupts a wind-up he has not committed yet.
         if matches!(f.swing.phase, Phase::Prepare | Phase::Windup { .. }) {
             f.swing.cancel_input(f.last_pose);
             f.holding = false;
         }
-        if j.len() >= ft.stagger_blow || heavy {
+        if impulse >= ft.stagger_blow || heavy {
             f.staggered = true;
             f.reel = f.reel.max(ft.stagger_time);
             f.swing.cancel_input(f.last_pose);
             f.holding = false;
-            let at = rd.phys.bodies[part].x;
-            let away = v3(at.x - eye.x, at.y - eye.y, 0.0).norm_or(V3::Y);
-            let push = away * (j.len() * ft.knockback);
-            f.walker.cur.vx += push.x;
-            f.walker.cur.vz -= push.y;
+            if let Some(away) = step_back {
+                let push = away * (impulse * ft.knockback);
+                f.walker.cur.vx += push.x;
+                f.walker.cur.vz -= push.y;
+            }
         }
-        let died = was_alive && f.health.dead();
+        let died = lost > 0.0 && f.health.dead();
         if died {
             // His sword drops from a limp hand: it falls to the ground and no longer meets you.
             for k in f.sword.pairs.clone().chain([self.clash]) {
@@ -680,6 +706,11 @@ pub fn restart(b: &mut Bandit, ground: &Collision, t: &Tuning) {
 /// One fixed tick of the duel: your swing and sword, his mind and body, the physics step and
 /// everything the blades touched. Returns what the window should play and show.
 pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f32) -> Vec<Event> {
+    tick_with_equip(b, you, ground, t, dt, false)
+}
+
+/// Move the weapon to its newly equipped hand before enabling this tick's contacts.
+pub fn tick_with_equip(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f32, regrip: bool) -> Vec<Event> {
     let mut events = Vec::new();
     let (stune, ctune) = (t.sword, t.combat);
     // How both bodies' hips follow their legs, live from tune.txt.
@@ -717,6 +748,7 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
         p.motion_target(feet, o, eye, basis, you.swing, command, carried, dt)
     } else { sword::place(eye, basis, carried) };
     *you.last_pose = sword::unplace(eye, basis, target.0, target.1);
+    if regrip { b.sword.teleport(&mut b.rd, target); }
     b.sword.drive_pose(&mut b.rd, you.swing, target, dt);
 
     let mut fight = b.fight.take();
