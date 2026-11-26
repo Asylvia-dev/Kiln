@@ -2,6 +2,10 @@
 
 What changed for someone playing, newest first. One line per change, in a player's words.
 
+## 2026-11-26
+
+- Run `--magic` to see what a fire-and-frost spell costs, how hard it hits the Riverwood bandit and which effect reaches a second target.
+
 ## 2026-11-25
 
 - From the Honningbrew road you can see the farm fences, planted ground and individual pines below Whiterun, the pitched upper roofs of Dragonsreach, and banks of cloud along the mountain skyline.

@@ -8,6 +8,7 @@ pub mod dds;
 pub mod esm;
 pub mod hkx;
 pub mod lod;
+pub mod magic;
 pub mod nif;
 
 /// One game unit in metres.

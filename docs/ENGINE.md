@@ -122,6 +122,12 @@ The original offscreen renderer took 3.8–8.9 ms per frame at 3840×2160 on an 
 - **Walls:** two stacked spheres above the step height, pushed out of steep triangles.
 - **Movement:** `kiln_core::player::step_player`, generic over a `Ground` trait. The procedural test world and the Skyrim world run the same code. It runs at a fixed 60 Hz, and the camera interpolates between ticks.
 
+## Magic
+
+`kiln_formats::magic::MagicRecords` reads SPEL effect lists in file order and indexes MGEF and PROJ forms. `app/src/magic_data.rs` selects unconditional, instant, aimed Destruction damage and converts projectile units and effect feet to metres. For these ingredients the base price is the sum of each MGEF base cost times its magnitude raised to 1.1. At school skill `s` the unperked price is that sum times `1 − (s / 400)^0.65`. The cast debits the unrounded preview. Individual skill-15 display prices are 117 for Fireball and 42 for Ice Spike. [Effect-cost calculation](https://forums.nexusmods.com/topic/7894068-how-to-calculate-magicka-costs-for-new-spells/) · [Player skill multiplier](https://www.nexusmods.com/skyrimspecialedition/mods/86567) · [Prima's spell tables](https://primagames.com/eguides/elder-scrolls-v-skyrim-special-edition-eguide/Training/inventory/spells)
+
+`kiln_core::magic::Caster::tick` resolves both hands at 60 Hz against shared magicka, left first on a simultaneous release. A released missile is a spherical `physics::Body` with the installed speed, gravity multiplier, collision radius and range. `Bolt::tick` checks the path from shoulder to palm on release, then sweeps each flight segment against scenery triangles and the target poses supplied for that tick. It excludes the caster. A wall blocks splash. Each affected actor receives one `MagicHit` containing the limb, contact, applied impulse and individual effect amounts. Damage stays at authored magnitude within each effect's radius. Radial impulse falls linearly to zero at its edge. The window's controls, hand poses, HUD and effects await the next pass.
+
 ## Checks
 
 | Command | What it proves |
@@ -133,6 +139,7 @@ The original offscreen renderer took 3.8–8.9 ms per frame at 3840×2160 on an 
 | `kiln-app --road-crossing` | Walks six cobbles north of Riverwood and back. Replays the same inputs on an overlapping static block, checks terrain, supporting triangles, water and foot position within 2 cm, and detects a withheld cell at the entry tick. |
 | `bash kiln/build.sh test --release -p kiln-app road_collision_matches_full_scene -- --ignored` | Replays a walk recorded with the full scene loader against the headless collision loader on the same block. Requires the Skyrim SE install. |
 | `kiln-app --shot x.png` | renders a frame offscreen to look at |
+| `kiln-app --magic` | Quotes and casts Fireball plus Ice Spike at the standing Riverwood bandit, checks selective splash, measured momentum, charge, magicka recovery and a simultaneous sword strike, then repeats the fixed-tick trace bit for bit. A second installed carrier checks gravity. |
 | `kiln-app --body` | Exercises the bandit, sword carry, cuts and physical blocking. Add `--shot shots/combat.png` for first-person and side filmstrips. |
 | `kiln-app --player` | Checks the full player model, hand contact and planted feet. Add `--shot shots/player.png` for first-person, side and top views of the held overhead and moving arm, plus the look-down and third-person views. |
 | `kiln-app --frames N` | the window opens, renders N frames and quits |

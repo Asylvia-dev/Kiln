@@ -16,6 +16,7 @@
 //!   kiln-app --region-bench RX RY | --region-bench-static RX RY     time that crossing in a game window
 //!   kiln-app --skyrim-views | --region-view RX RY [--shot out.png]   render representative exterior cells
 //!   kiln-app --body [--shot out.png]                                load the bandit, check skinning
+//!   kiln-app --magic                                                build and cast a spell at the Riverwood bandit
 //!   kiln-app --player [--shot out.png]                              player model, foot plants, grip, camera views
 //!   kiln-app --frames N                                             open the window, quit after N frames
 //!   kiln-app --whiterun-play --frames N --shot out.png               capture the playable first-person view on exit
@@ -27,6 +28,8 @@ mod audio;
 mod block_check;
 mod carry_check;
 mod jump_cut_check;
+mod magic_check;
+mod magic_data;
 mod road_crossing;
 mod whiterun;
 mod regions;
@@ -93,6 +96,7 @@ struct Args {
     region: Option<RegionCommand>,
     size: Option<(u32, u32)>,
     body: bool,
+    magic: bool,
     player: bool,
     sound: bool,
     frames: Option<u32>,
@@ -106,7 +110,7 @@ fn args() -> Args {
         road_crossing: false, road_play: false, road_bench: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
-        body: false, player: false, sound: false, frames: None,
+        body: false, magic: false, player: false, sound: false, frames: None,
     };
     let num = |i: usize| -> f32 { v.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0) };
     let mut i = 0;
@@ -156,6 +160,7 @@ fn args() -> Args {
                 a.size = Some((dim(i+1), dim(i+2))); i += 2;
             }
             "--body" => a.body = true,
+            "--magic" => a.magic = true,
             "--player" => a.player = true,
             "--sound" => a.sound = true,
             "--frames" => { a.frames = Some(num(i + 1) as u32); i += 1; }
@@ -447,7 +452,7 @@ fn main() {
     }
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
     let play_shot = a.frames.is_some() && (a.whiterun_play || a.road_play || region_play);
-    let live = !(a.body || a.player || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
+    let live = !(a.body || a.player || a.magic || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
     let files = (live || region_play).then(|| world::WorldFiles::open(&data).expect("index Skyrim exterior"));
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
         let (centre, feet, yaw) = region_routes::player_start(files.as_ref().unwrap(), region).unwrap_or_else(|e| {
@@ -497,6 +502,10 @@ fn main() {
         std::process::exit(1);
     }
 
+    if a.magic {
+        magic_check::run(&data, &w, &ground, body.feet(1.0)).expect("Riverwood magic check");
+        return;
+    }
     if a.body || a.player {
         let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
         let ch = body::Character::load(&arch, SKELETON, &BANDIT).expect("load bandit");

@@ -3,6 +3,7 @@
 
 pub mod ffi;
 pub mod m;
+pub mod magic;
 pub mod physics;
 pub mod player;
 pub mod rng;
