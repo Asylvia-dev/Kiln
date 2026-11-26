@@ -401,6 +401,12 @@ impl Fight {
             staggered: reeling,
             down: f.health.dead(),
         };
+        // Live tuning reaches him at once: his habits, and the swing timings he shares with you
+        // (his current wind-up stays his own).
+        f.brain.tune = ft.ai;
+        let windup = f.swing.tune.windup;
+        f.swing.tune = t.swing;
+        f.swing.tune.windup = windup;
         let mut act = f.brain.think(&senses, dt);
         // A scripted order replaces his own choice the next time his sword is free (checks).
         if let Some((attack, hold)) = self.order {
@@ -527,11 +533,10 @@ impl Fight {
     }
 
     /// After the step: his blade's contacts, his balance, deaths and the restart.
-    fn after(&mut self, rd: &mut Ragdoll, you: &mut You, ground: &Collision, t: &Tuning) -> Vec<Event> {
+    fn after(&mut self, rd: &mut Ragdoll, you: &mut You, your_basis: Q, ground: &Collision, t: &Tuning) -> Vec<Event> {
         let mut events = Vec::new();
         let ft = t.fight;
         let your_eye = to_local(rd.origin, you.body.eye(1.0));
-        let your_basis = sword::view_basis(you.cam_yaw, you.cam_pitch);
         let f = &mut self.foe;
         let eye = to_local(rd.origin, f.walker.eye(1.0));
         let basis = sword::view_basis(f.yaw, f.pitch);
@@ -708,7 +713,7 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
     let mut restart_now = false;
     if let Some(fight) = &mut fight {
         if home {
-            let more = fight.after(&mut b.rd, you, ground, t);
+            let more = fight.after(&mut b.rd, you, basis, ground, t);
             restart_now = more.iter().any(|e| matches!(e, Event::Restart));
             events.extend(more);
         }
