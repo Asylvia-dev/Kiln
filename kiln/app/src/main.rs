@@ -51,6 +51,7 @@ mod collision;
 mod fight;
 mod gpu;
 mod hud;
+mod save;
 mod ragdoll;
 mod sword;
 mod tuning;
