@@ -17,6 +17,7 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3) -> Re
     let records = MagicRecords::read(&Plugin::open(&data.join("Skyrim.esm"))?)?;
     let fire = magic_data::ingredient(&records, "Fireball", "FireDamageFFAimedArea")?;
     let ice = magic_data::ingredient(&records, "IceSpike", "FrostDamageFFAimed")?;
+    assert!((fire.effect.radius - 4.572).abs() < 0.0001 && ice.effect.radius == 0.0);
     // Independent vanilla references (base cost at zero skill, no perks/gear).
     for (ingredient, base, novice) in [(&fire, 133, 117), (&ice, 48, 42)] {
         for (skill, expected) in [(0.0, base), (15.0, novice)] {
@@ -49,9 +50,9 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3) -> Re
 }
 
 fn gravity_check(spell: &Spell, carrier: Missile) -> Result<(), Box<dyn Error>> {
-    let mut caster = Caster::new(POOL, SEED);
+    let mut caster = Caster::new(0, POOL, SEED);
     caster.hands[0].equip(Equipped::Spell(Arc::new(Spell::compose(spell.effects().to_vec(), carrier, 0.0, 15.0)?)));
-    let input = Input { held: true, palm: V3::ZERO, aim: V3::Y };
+    let input = Input { held: true, aim: V3::Y, ..Input::default() };
     let tune = MagicTune::default();
     caster.tick([input, Input::default()], tune);
     let [Action::Cast(mut bolt), _] = caster.tick([Input { held: false, ..input }, Input::default()], tune) else {
@@ -91,15 +92,16 @@ impl Scene<'_> {
         let world = ragdoll::Ground { coll: self.ground, origin: target.origin };
         let parts: Vec<_> = target.body_bone.iter().enumerate().filter_map(|(i, bone)| bone.map(|_| i)).collect();
         let chest = target.names.iter().position(|n| n.contains("Spine2")).expect("bandit chest");
-        let palm = to_local(target.origin, self.feet + Vec3::Y * 1.38 - side * 0.2);
-        let mut caster = Caster::new(POOL, SEED);
+        let shoulder = to_local(target.origin, self.feet + Vec3::Y * 1.42 - side * 0.16);
+        let palm = to_local(target.origin, self.feet + Vec3::Y * 1.38 - side * 0.2 + toward.normalize() * 0.32);
+        let mut caster = Caster::new(0, POOL, SEED);
         let tune = MagicTune::default();
         caster.hands[0].equip(Equipped::Spell(spell.clone()));
         caster.hands[1].equip(Equipped::Sword);
         let mut swing = Swing::new();
         let mut pose = guard();
         let mut trace = Vec::new();
-        let held = Input { held: true, palm, aim: V3::Z };
+        let held = Input { held: true, shoulder, palm, aim: V3::Z };
         // Hold through the overhead chamber. Aim changes at release, after charging.
         for tick in 0..75 {
             for actor in [&mut target, &mut bystander] {
@@ -116,7 +118,7 @@ impl Scene<'_> {
             bits(&mut trace, pose.grip);
         }
         let aim = (target.phys.bodies[chest].x - palm).norm_or(V3::Y);
-        let release = Input { held: false, palm, aim };
+        let release = Input { held: false, aim, ..held };
         assert_eq!(caster.magicka, POOL);
         assert!(!swing.striking());
         let [Action::Cast(mut bolt), Action::SwordRelease] = caster.tick([release; 2], tune) else {

@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 /// Poses are sampled at this tick boundary. Offset translates actor-local metres to flight space.
-/// Pass the targetable body indices only (no anchors, swords or caster). IDs must be unique.
+/// Pass the targetable body indices only (no anchors or swords). IDs must be unique.
 pub struct Actor<'a> {
     pub id: u32,
     pub offset: V3,
@@ -33,6 +33,8 @@ pub struct Impact {
 
 pub struct Bolt {
     flight: Physics,
+    caster: u32,
+    shoulder: Option<V3>,
     spell: Arc<Spell>,
     remaining: f32,
     pub visual_seed: u32,
@@ -103,7 +105,7 @@ impl Actor<'_> {
 }
 
 impl Bolt {
-    pub(super) fn new(spell: Arc<Spell>, input: Input, mass: f32, visual_seed: u32) -> Self {
+    pub(super) fn new(spell: Arc<Spell>, input: Input, mass: f32, visual_seed: u32, caster: u32) -> Self {
         let m = spell.missile;
         let (mut ball, _) = Body::capsule(mass, input.palm, input.palm, m.radius);
         ball.v = input.aim.norm_or(V3::Y) * m.speed;
@@ -111,21 +113,14 @@ impl Bolt {
         flight.bodies.push(ball);
         flight.gravity = flight.gravity * m.gravity_scale;
         flight.substeps = 1; // unconstrained free body; sweep the whole step for contacts
-        Self { flight, remaining: m.range, spell, active: true, visual_seed }
+        Self { flight, caster, shoulder: Some(input.shoulder), remaining: m.range, spell, active: true, visual_seed }
     }
 
     pub fn body(&self) -> &Body { &self.flight.bodies[0] }
     pub fn projectile_form(&self) -> u32 { self.spell.missile.form }
     pub fn active(&self) -> bool { self.active }
 
-    pub fn tick(&mut self, world: &dyn StaticWorld, actors: &mut [Actor<'_>], splash_ratio: f32) -> Option<Impact> {
-        if !self.active { return None; }
-        let start = self.body().x;
-        self.flight.step(DT, &Empty);
-        let path = self.body().x - start;
-        let travel = path.len().min(self.remaining);
-        let delta = path.norm_or(V3::ZERO) * travel;
-        self.remaining -= travel;
+    fn first_contact(&self, world: &dyn StaticWorld, actors: &[Actor<'_>], start: V3, delta: V3) -> Option<Contact> {
         let radius = self.body().radius;
         let mut first = None;
         let mut consider = |c| {
@@ -136,7 +131,7 @@ impl Bolt {
                 consider(Contact { t, point, actor: None });
             }
         }
-        for actor in actors.iter() {
+        for actor in actors.iter().filter(|actor| actor.id != self.caster) {
             for &body in actor.parts {
                 let (a, b, part_radius) = actor.spine(body);
                 if let Some((t, axis)) = sweep(start, delta, radius + part_radius, |end|
@@ -147,19 +142,41 @@ impl Bolt {
                 }
             }
         }
-        let Some(contact) = first else {
+        first
+    }
+
+    pub fn tick(&mut self, world: &dyn StaticWorld, actors: &mut [Actor<'_>], splash_ratio: f32) -> Option<Impact> {
+        if !self.active { return None; }
+        let start = self.body().x;
+        if let Some(shoulder) = self.shoulder.take() {
+            let reach = start - shoulder;
+            if reach.len_sq() > 0.0 {
+                if let Some(contact) = self.first_contact(world, actors, shoulder, reach) {
+                    return Some(self.impact(world, actors, contact, shoulder + reach * contact.t, splash_ratio));
+                }
+            }
+        }
+        self.flight.step(DT, &Empty);
+        let path = self.body().x - start;
+        let travel = path.len().min(self.remaining);
+        let delta = path.norm_or(V3::ZERO) * travel;
+        self.remaining -= travel;
+        let Some(contact) = self.first_contact(world, actors, start, delta) else {
             if self.remaining <= 0.0 {
                 self.flight.bodies[0].x = start + delta;
                 self.active = false;
             }
             return None;
         };
+        Some(self.impact(world, actors, contact, start + delta * contact.t, splash_ratio))
+    }
+
+    fn impact(&mut self, world: &dyn StaticWorld, actors: &mut [Actor<'_>], contact: Contact, centre: V3, splash_ratio: f32) -> Impact {
         self.active = false;
-        let centre = start + delta * contact.t;
         self.flight.bodies[0].x = centre;
         let momentum = self.body().momentum().0;
         let mut hits = Vec::new();
-        for actor in actors {
+        for actor in actors.iter_mut().filter(|actor| actor.id != self.caster) {
             let directly_hit = contact.actor.filter(|&(id, _)| id == actor.id);
             let (body, point, distance) = if let Some((_, body)) = directly_hit {
                 (body, contact.point, 0.0)
@@ -181,6 +198,6 @@ impl Bolt {
             hits.push(MagicHit { target: actor.id, body, point, impulse, direct, amounts });
         }
         hits.sort_unstable_by_key(|h| h.target);
-        Some(Impact { point: contact.point, hits })
+        Impact { point: contact.point, hits }
     }
 }

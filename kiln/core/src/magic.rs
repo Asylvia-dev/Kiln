@@ -97,6 +97,8 @@ impl Hand {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
     pub held: bool,
+    /// Body-side start of the arm. A release checks the path to the posed palm for obstructions.
+    pub shoulder: V3,
     pub palm: V3,
     pub aim: V3,
 }
@@ -125,6 +127,7 @@ impl Default for MagicTune {
 }
 
 pub struct Caster {
+    actor: u32,
     pub hands: [Hand; 2],
     pub magicka: f32,
     maximum: f32,
@@ -133,9 +136,9 @@ pub struct Caster {
 }
 
 impl Caster {
-    pub fn new(maximum: f32, seed: u32) -> Self {
+    pub fn new(actor: u32, maximum: f32, seed: u32) -> Self {
         assert!(maximum.is_finite() && maximum >= 0.0);
-        Self { hands: Default::default(), magicka: maximum, maximum, regen_wait: 0, rng: Rng::new(seed) }
+        Self { actor, hands: Default::default(), magicka: maximum, maximum, regen_wait: 0, rng: Rng::new(seed) }
     }
 
     /// Left then right on a simultaneous release, against one shared magicka pool.
@@ -166,13 +169,13 @@ impl Caster {
                     } else if released && hand.charge.take().is_some_and(|age| age >= spell.charge_ticks) {
                         if self.magicka < spell.cost {
                             *action = Action::InsufficientMagicka;
-                        } else if input.palm.is_finite() && input.aim.is_finite() && input.aim.len_sq() > 1e-10
+                        } else if input.shoulder.is_finite() && input.palm.is_finite() && input.aim.is_finite() && input.aim.len_sq() > 1e-10
                             && tune.mass_kg.is_finite() && tune.mass_kg > 0.0 {
                             self.magicka -= spell.cost;
                             spent = true;
                             // Visual variation has a seeded stream. Aim and damage have no random spread.
                             let seed = self.rng.next().to_bits();
-                            *action = Action::Cast(Bolt::new(spell.clone(), input, tune.mass_kg, seed));
+                            *action = Action::Cast(Bolt::new(spell.clone(), input, tune.mass_kg, seed, self.actor));
                         }
                     }
                 }
@@ -201,11 +204,11 @@ mod tests {
         0.5, 0.0).unwrap())
     }
 
-    fn input(held: bool) -> Input { Input { held, palm: V3::ZERO, aim: V3::X } }
+    fn input(held: bool) -> Input { Input { held, aim: V3::X, ..Input::default() } }
 
     #[test]
     fn cancel_switch_and_competing_releases_do_not_overspend() {
-        let mut caster = Caster::new(15.0, 4);
+        let mut caster = Caster::new(0, 15.0, 4);
         let tune = MagicTune::default();
         caster.hands[0].equip(Equipped::Spell(recipe()));
         caster.tick([input(true); 2], tune);
@@ -231,7 +234,7 @@ mod tests {
 
     #[test]
     fn fast_bolt_stops_on_thin_wall_and_splash_respects_cover() {
-        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0);
+        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0, 0);
         let mut front = Physics::new();
         let mut behind = Physics::new();
         for p in [&mut front, &mut behind] {
@@ -253,12 +256,26 @@ mod tests {
 
     #[test]
     fn exhausted_range_clips_the_last_sweep() {
-        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0);
+        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0, 0);
         let mut beyond = Physics::new();
         beyond.bodies.push(Body::capsule(1.0, V3::ZERO, V3::ZERO, 0.1).0);
         let mut actors = [Actor { id: 1, offset: V3::X * 13.0, parts: &[0], physics: &mut beyond }];
         for _ in 0..2 { assert!(bolt.tick(&Empty, &mut actors, 0.5).is_none()); }
         assert!(!bolt.active());
         assert!((bolt.body().x.x - 12.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn palm_through_wall_bursts_on_near_face_and_excludes_caster() {
+        let origin = v3(3.7, 0.0, 0.0);
+        let pose = Input { shoulder: origin, palm: v3(4.2, 0.0, 0.0), ..input(false) };
+        let mut bolt = Bolt::new(recipe(), pose, 0.1, 0, 17);
+        let mut caster = Physics::new();
+        caster.bodies.push(Body::capsule(20.0, origin, origin, 0.2).0);
+        let mut actors = [Actor { id: 17, offset: V3::ZERO, parts: &[0], physics: &mut caster }];
+        let impact = bolt.tick(&Wall, &mut actors, 0.5).unwrap();
+        assert!((impact.point.x - 4.0).abs() < 1e-5 && (bolt.body().x.x - 3.95).abs() < 1e-5);
+        assert!(impact.hits.is_empty());
+        assert_eq!(caster.bodies[0].v, V3::ZERO);
     }
 }
