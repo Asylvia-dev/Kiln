@@ -287,8 +287,10 @@ impl Stream {
         }
         self.unavailable.retain(|t| t.distance(pos) <= KEEP_M);
         self.prefetch(pos, velocity)?;
-        // With nothing else to load, bring back a tile whose textures arrived reduced.
-        if self.loading.is_none() && !self.retiring {
+        // With nothing else to load and the player standing still, bring back a tile whose
+        // textures arrived reduced. An upgrade occupies the worker for seconds, so never while
+        // travelling, when the next tile must not wait behind it.
+        if self.loading.is_none() && !self.retiring && velocity.length() < 0.5 {
             let tile = gpu.texture_upgrade(self.resident.iter().map(|t| t.centre))
                 .and_then(|c| self.resident.iter().copied().find(|t| t.centre == c));
             if let Some(tile) = tile {
