@@ -10,7 +10,7 @@ use kiln_core::{
 use kiln_formats::{bsa::Archives, UNIT_M};
 
 pub(super) struct AuthoredBody {
-    clips: CombatMotion,
+    pub(super) clips: CombatMotion,
     previous: Vec<Mat4>,
     current: Vec<Mat4>,
     prev_weight: f32,
@@ -85,8 +85,9 @@ impl PlayerBody {
     ) -> (V3, Q) {
         let fallback = sword::place(eye, basis, carried);
         if dt == 0.0 { self.elbow = None; }
+        let yaw = super::heading(basis);
         let Some(state) = &mut self.authored else {
-            return fallback;
+            return self.hands.sword_frame(feet, yaw, origin, fallback.0, fallback.1);
         };
         if dt == 0.0 {
             state.clips.reset();
@@ -101,8 +102,11 @@ impl PlayerBody {
         let pitch = basis.rotate(V3::Y).z.clamp(-1.0, 1.0).asin();
         let weight = state.weight;
         let (point, overhead) = state.clips.aim_weights();
-        let yaw = super::heading(basis);
         let feet_q = Q::axis_angle(V3::Z, yaw);
+        if let Some(arms) = &mut state.clips.hands {
+            let aims = self.hands.aim.map(|a| Vec3::from(feet_q.conj().rotate(a).arr()));
+            arms.advance(self.hands.pose, aims, dt, &self.ch.skel);
+        }
         // The free hand, sternum, sword shoulder and wrist rise together. Raising the
         // blade independently of its elbow folds the forearm into the cuirass when
         // the gaze gets steep. Let the camera continue past the torso's useful pitch.
@@ -252,11 +256,8 @@ impl PlayerBody {
             state.previous.clone_from(&state.current);
             state.prev_weight = state.weight;
         }
-        if weight == 0.0 {
-            fallback
-        } else {
-            carried_native
-        }
+        let (grip, q) = if weight == 0.0 { fallback } else { carried_native };
+        self.hands.sword_frame(feet, yaw, origin, grip, q)
     }
 
     fn aim_eye(&self, feet: Vec3, origin: Vec3, eye: V3, yaw: f32, pitch: f32, turn: Q, pose: &[Mat4]) -> Vec3 {

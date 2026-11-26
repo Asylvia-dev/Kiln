@@ -6,6 +6,12 @@ use glam::{Mat4, Quat, Vec3};
 use kiln_core::swing::{Dir, Footwork, Phase, Swing};
 use kiln_formats::{bsa::Archives, hkx};
 
+#[path = "spell_arms.rs"]
+mod spell_arms;
+pub use spell_arms::HandPose;
+pub(super) use spell_arms::SpellArms;
+pub(super) use spell_arms::palm_normal;
+
 const SKELETON: &str = r"meshes\actors\character\character assets\skeleton.hkx";
 const FP_SKELETON: &str = r"meshes\actors\character\_1stperson\characterassets\skeletonfirst.hkx";
 const FP_CLIPS: &str = r"meshes\actors\character\_1stperson\animations";
@@ -375,6 +381,7 @@ impl<'a> UpperBody<'a> {
 }
 
 pub struct CombatMotion {
+    pub(super) hands: Option<SpellArms>,
     clips: [Option<Clip>; 13],
     flight_legs: Vec<(usize, Quat)>,
     current: Action,
@@ -463,7 +470,10 @@ impl CombatMotion {
         // The fall loop holds a split-legged pose. Take its six leg rotations.
         // The controller supplies the height and the combat clip supplies the torso.
         let flight = Clip::load(archives, "mt_jumpfall", &bind, &mapping);
+        let hands = SpellArms::load(archives, &upper, &bind)
+            .map_err(|e| eprintln!("kiln: installed spell poses unavailable ({e})")).ok();
         let mut player = Self::new(clips, bind);
+        player.hands = hands;
         match flight {
             Ok(clip) => {
                 for name in ["NPC L Thigh [LThg]", "NPC L Calf [LClf]", "NPC L Foot [Lft ]",
@@ -480,6 +490,7 @@ impl CombatMotion {
 
     fn new(clips: [Option<Clip>; 13], bind: Vec<Joint>) -> Self {
         Self {
+            hands: None,
             clips,
             flight_legs: Vec::new(),
             current: Action::Idle,
