@@ -42,7 +42,11 @@ Both use 128-unit LAND sample spacing. Cells span 8,192 units in Morrowind and 4
 
 The survey constants come from a separate read-only traversal of the installed ESM, BSA and NIF bytes. The starts were placed 370 and 420 native units out from the selected faces, then sampled on their respective LAND triangles. Both references rotate only about Z. At final contact the visual face must lie within 5 cm of the collision face. The measured gap was 5.8 mm at the lighthouse and under 0.1 mm at the sewer.
 
-The app accepts `--data <directory>` with either walk. Adding `--shot shots/seyda-neen.png` or `--shot shots/imperial-sewer.png` draws the installed visual geometry with plain materials. The proof covers one static landmark per site. Textured settlements, doors, expansions and interactive travel remain future work.
+The two original walk flags retain their isolated wall controls and plain-material shots. For the playable scenes, run `.\play.ps1 --world morrowind` or `.\play.ps1 --world oblivion`. Both accept `--data DIR` and `--cell X Y`. Each starts on a fixed block of 25 exterior cells. Adding `--shot shots/seyda-neen-textured.png` or `--shot shots/imperial-sewer-textured.png` captures the game window from the player's starting viewpoint and exits. The equipped body and sword come from the user's Skyrim SE install.
+
+TES3 resolves LTEX/VTEX, vertex colours and NIF base maps through loose files and Morrowind.bsa. It reads DDS, TGA and BMP, including DDS replacements for older texture names. TES4 composites its BTXT/ATXT/VTXT quadrants in layer order, resolves LTEX and reads DDS from the classic textures archive. Duplicate quadrant-edge samples use the eastern and southern owners. TES4 trees use the installed billboard DDS and TREE dimensions. The app uploads both regions through the shared mesh, terrain, sky and water passes. Kiln animates water ripples from the first installed Morrowind water frame or a periodic normal on the Imperial shore. Both titles use the native water surface for swimming.
+
+`--check-textures` walks the dependencies of each central placement and LAND layer and reports missing references, paths and reasons. It also walks the actual window spawn and pushes against the surveyed wall with the surrounding scenery loaded. The gate checks shared painted edges, terrain normals, texture tiling and collision. The first playable blocks cover the base masters. Province streaming, full SpeedTree trunks, native particle animation, NPC assembly, doors and saves for these two titles are open.
 
 ## Spaces and units
 
