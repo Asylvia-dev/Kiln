@@ -19,6 +19,19 @@ play.ps1     checks the incremental release build, then runs it from the project
 tools/tripwires.sh
 ```
 
+## Installed TES3 and TES4 exterior checks
+
+The `tes3` and `tes4` modules in `kiln-formats` read the Steam base masters and matching mesh archives. The two probe examples print the edition, data directory, plugin, archive, placement, face counts and seam measurements. The full `tools/check.sh` uses `MORROWIND_DATA` and `OBLIVION_DATA` for alternate installs. Pass each probe its title's data directory.
+
+| App check | Asset source and landmark | Decoded neighbourhood |
+|---|---|---|
+| `--seyda-neen-walk` | Steam Morrowind GOTY, `Data Files/Morrowind.esm` and `Morrowind.bsa`. Vvardenfell cell (−2, −10), lighthouse FRMR `0001BD6A`. | Nine 65×65 LANDs, 1,551 placements, 1,980 visible triangles and 432 beneath the NIF 4.0.0.2 `RootCollisionNode`. |
+| `--imperial-sewer-walk` | Steam Oblivion Remastered, `Content/Dev/ObvData/Data/Oblivion.esm` and `Oblivion - Meshes.bsa`. Tamriel cell (11, 20), Imperial Prison sewer exit REFR `00181CBA`. | Nine 33×33 LANDs, 828 placements including persistent references, 362 visible triangles and 100 authored collision triangles. The NIF 20.0.0.4 MOPP tree points to a static `bhkNiTriStripsShape`. |
+
+Both use 128-unit LAND sample spacing. Cells span 8,192 units in Morrowind and 4,096 in Oblivion. The app triangulates alternating grid diagonals, applies the reference transform to object-local NIF geometry, and converts to metres for the existing collision grid. Each walk checks its initial surveyed height, its wall position and grounded support on every fixed tick. The terrain-only controls reached 2.54 m and 2.55 m beyond the respective walls. Both colliding runs finished at 0.400 m centre clearance and held contact for 34 ticks.
+
+The app accepts `--data <directory>` with either walk. Adding `--shot shots/seyda-neen.png` or `--shot shots/imperial-sewer.png` draws the installed visual geometry with plain materials. The proof covers one static landmark per site. Textured settlements, doors, expansions and interactive travel remain future work.
+
 ## Spaces and units
 
 - **Game space:** X east, Y north, Z up, game units.
