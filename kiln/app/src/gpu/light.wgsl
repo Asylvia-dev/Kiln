@@ -174,7 +174,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (g.interior_ambient.w > 0.0) {
         let ao = textureSampleLevel(t_ao, lin_samp, uv, 0.0).r * baked_ao;
         let fill = g.interior_ambient.rgb * ao + g.sun_illum.rgb * ndl;
-        textureStore(out_hdr, px, vec4<f32>(alb.rgb * (fill + mt.z * 0.5), 1.0));
+        let local = placed_lighting(p, n, v, albedo, f0, a, nv);
+        textureStore(out_hdr, px, vec4<f32>(max(alb.rgb * (fill + mt.z * 0.5) + local, vec3<f32>(0.0)), 1.0));
         return;
     }
     let r_here = R_BOTTOM + max(g.cam_pos.w + p.y * 0.001, 0.005);

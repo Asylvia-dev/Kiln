@@ -33,6 +33,7 @@ impl ResidentPlay {
     }
 
     pub fn draw(&self, gpu: &Gpu, alpha: f32) {
+        gpu.set_light_tick(self.tick);
         if self.active { self.actor.draw(gpu, alpha); } else { self.actor.hide(gpu); }
     }
 
