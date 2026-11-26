@@ -1,6 +1,6 @@
 //! Headless encounter using the same spawn, installed skeleton, standing muscles and collision as play.
 use crate::{bandit_spot, body::Character, collision::Collision, magic_data, ragdoll, start_yaw,
-    to_local, world::WorldData, Bandit, BANDIT, SKELETON};
+    sword, to_local, world::WorldData, Bandit, BANDIT, SKELETON};
 use glam::Vec3;
 use kiln_core::m::V3;
 use kiln_core::player::Ground;
@@ -100,19 +100,30 @@ impl Scene<'_> {
         caster.hands[1].equip(Equipped::Sword);
         let mut swing = Swing::new();
         let mut pose = guard();
+        let eye = to_local(target.origin, self.feet + Vec3::Y * crate::EYE);
+        let basis = sword::view_basis((-toward.x).atan2(-toward.z), 0.0);
+        let blade = sword::Sword::attach(&mut target, sword::place(eye, basis, pose), &Default::default());
+        let drive = |target: &mut ragdoll::Ragdoll, swing: &Swing, pose| {
+            blade.drive_pose(target, swing, sword::place(eye, basis, pose), DT);
+            target.assist(&stance, DT);
+            target.step(DT, self.ground);
+        };
+        let tip = |target: &ragdoll::Ragdoll| {
+            let b = &target.phys.bodies[blade.body];
+            b.world_point(b.cap_b)
+        };
         let mut trace = Vec::new();
         let held = Input { held: true, shoulder, palm, aim: V3::Z };
         // Hold through the overhead chamber. Aim changes at release, after charging.
         for tick in 0..75 {
-            for actor in [&mut target, &mut bystander] {
-                actor.assist(&stance, DT);
-                actor.step(DT, self.ground);
-            }
+            bystander.assist(&stance, DT);
+            bystander.step(DT, self.ground);
             let [left, right] = caster.tick([held; 2], tune);
             assert!(matches!(left, Action::None));
             if tick == 0 { assert!(matches!(right, Action::SwordPress)); swing.primary_press(pose); }
             else { assert!(matches!(right, Action::None)); }
             pose = swing.tick(DT);
+            drive(&mut target, &swing, pose);
             trace.push(caster.hands[0].charge().unwrap());
             trace.push(caster.magicka.to_bits());
             bits(&mut trace, pose.grip);
@@ -125,7 +136,8 @@ impl Scene<'_> {
             panic!("both equipped hands must release on the same tick");
         };
         swing.release_primary();
-        swing.tick(DT);
+        pose = swing.tick(DT);
+        let raised_tip = tip(&target);
         assert!(swing.striking() && swing.heavy(), "spell release must coincide with the actual sword strike");
         let drained = POOL - spell.cost();
         assert_eq!(caster.magicka.to_bits(), drained.to_bits());
@@ -136,6 +148,7 @@ impl Scene<'_> {
         let (limb, start, impulse) = loop {
             assert!(bolt.active() && ticks < 20, "missed standing bandit");
             ticks += 1;
+            drive(&mut target, &swing, pose);
             let before: Vec<_> = target.phys.bodies.iter().map(|b| b.v).collect();
             // Deliberately supply the larger ID first. Events are in stable actor order.
             let mut actors = [
@@ -176,15 +189,19 @@ impl Scene<'_> {
             assert!((bolt.body().x - expected).len() < 0.001, "record-speed path, before contact");
             caster.tick([Input::default(); 2], tune);
             assert_eq!(caster.magicka.to_bits(), drained.to_bits());
-            for r in [&mut target, &mut bystander] { r.assist(&stance, DT); r.step(DT, self.ground); }
+            bystander.assist(&stance, DT);
+            bystander.step(DT, self.ground);
+            pose = swing.tick(DT);
         };
         assert!(ticks > 1);
         let mut recoil = 0.0_f32;
+        let mut tip_travel = 0.0_f32;
         for _ in 0..24 {
             caster.tick([Input::default(); 2], tune);
             assert_eq!(caster.magicka.to_bits(), drained.to_bits());
-            target.assist(&stance, DT);
-            target.step(DT, self.ground);
+            pose = swing.tick(DT);
+            drive(&mut target, &swing, pose);
+            tip_travel = tip_travel.max((tip(&target) - raised_tip).len());
             recoil = recoil.max((target.phys.bodies[limb].x - start).dot(aim));
             for b in &target.phys.bodies {
                 bits(&mut trace, b.x); bits(&mut trace, b.v); bits(&mut trace, b.w);
@@ -192,6 +209,7 @@ impl Scene<'_> {
             }
         }
         assert!(recoil > 0.01, "struck limb only moved {recoil} m along flight");
+        assert!(tip_travel > 0.3, "physical sword stalled after release: {tip_travel} m");
         for _ in (ticks - 1 + 24)..tune.regen_delay_ticks {
             caster.tick([Input::default(); 2], tune);
             assert_eq!(caster.magicka.to_bits(), drained.to_bits());
@@ -203,7 +221,7 @@ impl Scene<'_> {
         let regen = caster.magicka - drained;
         assert!((regen - POOL * tune.regen_fraction_s).abs() < 0.001);
         if report {
-            println!("PASS Riverwood bandit at {:.2}, sword strike and spell release on the same tick.", self.home);
+            println!("PASS Riverwood bandit at {:.2}, sword strike and spell release on the same tick, physical blade tip moved {tip_travel:.2} m.", self.home);
             println!("PASS {:.3} m/s missile hit {} in {ticks} ticks: 40 fire + 25 frost, {:.3} N s, {:.1} cm forward recoil. Nearby actor received 40 fire only.",
                 missile.speed, target.names[limb], impulse.len(), recoil * 100.0);
             println!("PASS magicka {POOL:.2} -> {drained:.2}, held for {} ticks, then regenerated {regen:.2} in 60 ticks.", tune.regen_delay_ticks);
