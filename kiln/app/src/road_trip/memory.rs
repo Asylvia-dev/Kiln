@@ -41,6 +41,30 @@ pub(super) fn live_bytes() -> usize {
     LIVE.load(Relaxed)
 }
 
-pub(crate) fn six_trips() -> bool {
-    std::env::var_os("KILN_ROAD_SIX_TRIPS").is_some()
+pub(super) fn extra_trips() -> usize {
+    std::env::var("KILN_ROAD_TRIPS").map_or(0, |n| n.parse::<usize>().expect("KILN_ROAD_TRIPS is a trip count")
+        .checked_sub(3).expect("the road gate needs at least three trips"))
+}
+
+#[cfg(windows)]
+pub(super) fn print_default_heap() {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Summary {
+        cb: u32,
+        allocated: usize,
+        committed: usize,
+        reserved: usize,
+        max_reserve: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessHeap() -> isize;
+        fn HeapSummary(heap: isize, flags: u32, summary: *mut Summary) -> i32;
+    }
+    let mut summary = Summary { cb: std::mem::size_of::<Summary>() as u32, ..Default::default() };
+    // SAFETY: the process owns the default heap for its lifetime. Summary matches HEAP_SUMMARY.
+    if unsafe { HeapSummary(GetProcessHeap(), 0, &mut summary) } != 0 {
+        println!("road memory: Windows default heap {} allocated, {} committed", summary.allocated, summary.committed);
+    }
 }

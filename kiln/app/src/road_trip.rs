@@ -231,7 +231,7 @@ pub(crate) fn record(ground: &Collision) -> Result<Recording, String> {
     let mut sprinting = false;
     let trips = TRIPS.iter();
     #[cfg(test)]
-    let trips = trips.chain(std::iter::repeat_n(&TRIPS[2], if memory::six_trips() { 3 } else { 0 }));
+    let trips = trips.chain(std::iter::repeat_n(&TRIPS[2], memory::extra_trips()));
     for (trip, legs) in trips.enumerate() {
         for leg in legs {
             let order: Vec<usize> = if leg.outbound { (1..ROUTE.len()).collect() } else { (0..ROUTE.len() - 1).rev().collect() };
@@ -697,6 +697,11 @@ mod tests {
         let (working_set, private, _) = process_memory().unwrap_or_default();
         println!("road memory: live Rust {:.3} MiB, collision buffers {:.3} MiB",
             live_heap as f64 / MIB, r.ground.buffer_bytes() as f64 / MIB);
+        #[cfg(windows)]
+        memory::print_default_heap();
+        let hal = r.gpu.device.get_internal_counters().hal;
+        println!("road memory: HAL {} buffers ({} bytes), {} textures ({} bytes), {} device memory allocations",
+            hal.buffers.read(), hal.buffer_memory.read(), hal.textures.read(), hal.texture_memory.read(), hal.memory_allocations.read());
         Residency { tiles, land_cells, triangles: r.ground.triangle_count(), draws: r.gpu.tile_counts(),
             gpu_bytes: r.gpu.resident_bytes(), working_set, private, live_heap }
     }
@@ -727,16 +732,25 @@ mod tests {
         let launch = residency(&r);
         println!("road trip: Riverwood at launch: {} tiles, {} LAND cells, {} collision triangles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB",
             launch.tiles.len(), launch.land_cells, launch.triangles, launch.gpu_bytes as f64 / MIB, launch.working_set as f64 / MIB, launch.private as f64 / MIB);
+        if std::env::var_os("KILN_ROAD_DRAIN_PROBE").is_some() { std::thread::sleep(Duration::from_secs(1)); }
         let mut stops = Vec::new();
         for tick in 1..r.rec.trace.len() {
             r.step(tick).unwrap_or_else(|e| panic!("{e}"));
             let Some(leg) = r.rec.leg_ends.iter().position(|&t| t == tick) else { continue };
             if leg % 2 == 0 { continue; }
             r.settle(tick).unwrap_or_else(|e| panic!("{e}"));
+            if std::env::var_os("KILN_ROAD_DRAIN_PROBE").is_some() {
+                let before = residency(&r);
+                println!("road memory: before extra drain {} live Rust, {} tracked GPU, {} private, {} working set",
+                    before.live_heap, before.gpu_bytes, before.private, before.working_set);
+                r.gpu.queue.submit([]);
+                r.settle(tick).unwrap_or_else(|e| panic!("{e}"));
+            }
             let s = residency(&r);
             println!("road trip {}: back at Riverwood after tick {tick}: {} tiles, {} LAND cells, {} collision triangles, {} GPU tiles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB, {:.1} s",
                 leg / 2 + 1, s.tiles.len(), s.land_cells, s.triangles, s.draws.len(), s.gpu_bytes as f64 / MIB,
                 s.working_set as f64 / MIB, s.private as f64 / MIB, run.elapsed().as_secs_f64());
+            if std::env::var_os("KILN_ROAD_DRAIN_PROBE").is_some() { std::thread::sleep(Duration::from_secs(1)); }
             stops.push(s);
         }
         for (tick, tile, prepare) in &r.loads {
