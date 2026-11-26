@@ -4,6 +4,7 @@ use crate::gpu::Camera;
 use crate::App;
 use glam::{Vec2, Vec3};
 use kiln_core::rng::Rng;
+use kiln_core::player::Ground;
 use kiln_core::schedule::{tick_at, DAILY_TICKS, MINUTE_TICKS};
 use std::path::Path;
 
@@ -38,7 +39,7 @@ fn replay(life: &Life) -> Result<u64> {
         } else { crossings += 1; }
         for bits in [s.package, p.place, p.pos.x.to_bits(), p.pos.y.to_bits(), p.pos.z.to_bits(),
                      s.direction.x.to_bits(), s.direction.y.to_bits(), s.direction.z.to_bits(),
-                     s.travelling as u32, s.leg, s.elapsed] {
+                     s.travelling as u32, s.leg, s.elapsed, s.settled_ticks, s.until_switch] {
             hash = (hash ^ u64::from(bits)).wrapping_mul(0x100000001b3);
         }
         last = s;
@@ -77,6 +78,9 @@ impl App {
             }
         }
         println!("PASS two independent installed days, 259200 surface samples each, seed {seed:08x}, hash {hash:016x}");
+        let inn = self.files.as_ref().unwrap().load_interior(INN, &Default::default())?;
+        let inn_collision = crate::Collision::build(&inn);
+        drop(inn);
         // Independent Skyrim.esm/NIF survey, in native Z-up units. The two seat
         // approaches include 0.4 m of clearance on the allowed entry side.
         for (hour, reference, place, observed) in [
@@ -96,6 +100,24 @@ impl App {
             let error = (p.pos-native(observed)).len();
             check(m.form == reference && p.place == place && error <= 0.12,
                 format!("missed surveyed marker {reference:06x} by {error:.3} m"))?;
+            if m.form == 0x9dce5 || m.form == 0x9dcf9 {
+                let later = tick_at(hour, 30).unwrap();
+                let (occupied, _, posture) = rebuilt.pose(rebuilt.schedule.sample(later));
+                check(posture.is_seated() && posture.is_meal() == (hour == 7),
+                    format!("wrong posture at {hour}:30 on {reference:06x}"))?;
+                // Furniture occupies a hole in the walking surface. The nav anchor
+                // stays on the approach while the posed body uses the NIF seat slot.
+                let seat = if hour == 7 { [-228.234,271.058,33.841] } else { [-64.800,163.582,34.242] };
+                let top = nav::from_nav(native(seat));
+                check((occupied - top).with_y(0.0).length() < 0.02 &&
+                    rebuilt.meshes[&place].locate(rebuilt.schedule.sample(later).waypoint.pos, 0.04).is_some(),
+                    format!("body or nav anchor misplaced at {hour}:30"))?;
+                let feet = nav::from_nav(p.pos);
+                let (x,z) = inn_collision.collide(feet.x, feet.y, feet.z, BODY_RADIUS);
+                check((x-feet.x).hypot(z-feet.z) < 0.005 &&
+                    (inn_collision.floor(feet.x, feet.y, feet.z) - feet.y).abs() < 0.08,
+                    format!("standing approach to {:06x} intersects the inn geometry", m.form))?;
+            }
             let (h,min) = schedule::clock_time(arrived);
             println!("PASS {h:02}:{min:02} {} at {:06x}, marker error {error:.3} m", rebuilt.package(id).editor_id, m.form);
         }
@@ -143,14 +165,22 @@ impl App {
         if let Some(path) = self.shot_path.clone() {
             for _ in 0..72 { self.resident_tick(); }
             self.resident_shot(Path::new(&path))?;
-            let visits = self.visits.as_ref().unwrap();
-            let (mut inn, _) = visits.use_target(0x13424, self.body.feet(1.0), self.cam.yaw)?;
-            inn.resident = self.snapshot().resident;
-            self.restore(inn)?;
-            check(self.snapshot().place == Place::interior(INN), "wrong inn for breakfast")?;
-            self.npc_wait(7, 30);
-            for _ in 0..116 { self.resident_tick(); }
-            let path = Path::new(&path);
+        }
+        let visits = self.visits.as_ref().unwrap();
+        let (mut inn, _) = visits.use_target(0x13424, self.body.feet(1.0), self.cam.yaw)?;
+        inn.resident = self.snapshot().resident;
+        self.restore(inn)?;
+        check(self.snapshot().place == Place::interior(INN), "wrong inn for breakfast")?;
+        self.npc_wait(7, 30);
+        let bite = (0..900).find(|_| {
+            self.resident_tick();
+            let r = self.resident.as_ref().unwrap();
+            r.life.pose(r.life.schedule.sample(r.tick)).2.at_bite()
+        });
+        check(bite.is_some(), "seated meal never reached its bite event")?;
+        println!("PASS the inn rematerialized a seated meal at its installed bite event");
+        if let Some(path) = &self.shot_path {
+            let path = Path::new(path);
             let second = path.with_file_name(format!("{}-breakfast.png", path.file_stem().ok_or("invalid shot path")?.to_string_lossy()));
             self.resident_shot(&second)?;
         }
@@ -160,8 +190,8 @@ impl App {
     fn resident_shot(&self, out: &Path) -> Result<()> {
         let r = self.resident.as_ref().unwrap();
         check(r.active, "cannot photograph an absent resident")?;
-        let (feet, yaw, _) = r.life.pose(r.life.schedule.sample(r.tick));
-        let target = feet + Vec3::Y * 1.05;
+        let (feet, yaw, activity) = r.life.pose(r.life.schedule.sample(r.tick));
+        let target = feet + Vec3::Y * if activity.is_seated() { 0.80 } else { 1.05 };
         // Pick the nearest frontal three-quarter view with clearance for the camera.
         let mut camera = None;
         for angle in [0.3,-0.3,0.8,-0.8,1.4,-1.4,2.1,-2.1,3.14] {

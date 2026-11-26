@@ -5,7 +5,7 @@ mod doors;
 
 use crate::interiors::{Result, Visits};
 use crate::nav;
-use crate::resident_actor::Activity;
+use crate::resident_actor::{Activity, ChairMotion};
 use crate::save::{Place, ResidentState};
 use crate::world::WorldFiles;
 use kiln_core::m::{v3, V3};
@@ -30,6 +30,8 @@ struct Life {
     schedule: Schedule,
     walk_speed: f32,
     markers: BTreeMap<u32, Marker>,
+    seats: BTreeMap<u32, Marker>,
+    chair_motion: ChairMotion,
     meshes: BTreeMap<u32, NavMesh>,
 }
 
@@ -85,8 +87,12 @@ impl Life {
         let switches = schedule::switches(&windows)?;
         let mut destinations = Vec::new();
         let mut markers = BTreeMap::new();
+        let mut seats = BTreeMap::new();
         for &(minute, id) in &switches {
             let p = person.packages.iter().find(|p| p.form == id).unwrap();
+            if let Some(seat) = p.seat(files.archives(), files.index())? {
+                seats.insert(id, seat);
+            }
             // Stand clear of the furniture on an allowed entry side of its selected slot.
             let m = p.seat_approach(files.archives(), files.index(), BODY_RADIUS / UNIT_M)?
                 .or(p.interaction).unwrap_or(p.anchor);
@@ -107,7 +113,8 @@ impl Life {
         }
         let (stride, duration) = crate::resident_actor::walk_cycle(files.archives(), person.female)?;
         let walk_speed = stride / duration;
-        Ok(Self { person, meshes, schedule: Schedule::new(stops, walk_speed)?, walk_speed, markers })
+        let chair_motion = ChairMotion::load(files.archives(), person.female)?;
+        Ok(Self { person, meshes, schedule: Schedule::new(stops, walk_speed)?, walk_speed, markers, seats, chair_motion })
     }
 
     fn package(&self, id: u32) -> &Package {
@@ -116,17 +123,21 @@ impl Life {
 
     fn pose(&self, s: Sample) -> (glam::Vec3, f32, Activity) {
         let p = self.package(s.package);
+        let feet = nav::from_nav(s.waypoint.pos);
+        if let Some(seat) = self.seats.get(&p.form).filter(|_| !s.travelling) {
+            let meal = p.procedures.iter().any(|name| name == "Eat") && p.template == "Eat";
+            return self.chair_motion.pose_at(feet, nav::from_nav(native(seat.pos)), -seat.rot[2],
+                -self.markers[&p.form].rot[2], s.settled_ticks, s.until_switch, meal);
+        }
         let (yaw, activity) = if s.travelling {
             ((-s.direction.x).atan2(s.direction.y), Activity::Stand)
         } else {
             let activity = if p.idle_events.iter().any(|s| s == "idle_A_sway_fastTrans") {
                 Activity::Sway
-            } else if p.template == "Eat" {
-                Activity::Eat
             } else { Activity::Stand };
             (-self.markers[&p.form].rot[2], activity)
         };
-        (nav::from_nav(s.waypoint.pos), yaw, activity)
+        (feet, yaw, activity)
     }
 
     fn read_tick(&self, saved: Option<ResidentState>, start: u64) -> Result<u64> {
