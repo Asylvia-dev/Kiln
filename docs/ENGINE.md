@@ -155,7 +155,8 @@ The original offscreen renderer took 3.8–8.9 ms per frame at 3840×2160 on an 
 | `bash kiln/build.sh test --release -p kiln-app road_collision_matches_full_scene -- --ignored` | Replays a walk recorded with the full scene loader against the headless collision loader on the same block. Requires the Skyrim SE install. |
 | `kiln-app --shot x.png` | renders a frame offscreen to look at |
 | `kiln-app --magic` | Quotes and casts Fireball plus Ice Spike at the standing Riverwood bandit, checks selective splash, measured momentum, charge, magicka recovery and a simultaneous sword strike, then repeats the fixed-tick trace bit for bit. A second installed carrier checks gravity. |
-| `kiln-app --body` | Exercises the bandit, sword carry, cuts and physical blocking. Add `--shot shots/combat.png` for first-person and side filmstrips. |
+| `kiln-app --body` | Exercises the bandit, sword carry, cuts and physical blocking, then the scripted fights. Add `--shot shots/combat.png` for first-person and side filmstrips, and `-fight-*.png` strips of the fights. |
+| `kiln-app --fight` | Only the scripted fights against the bandit: he approaches, your guard stops his cuts, an unguarded blow costs health, he blocks a share of your swings, a heavy staggers him and he recovers, either fighter dies at zero health and the fight restarts, and two runs with one seed give the same bits. `KILN_FIGHT_PROBE=1` adds a table of each of his attacks at three distances, guarded and not. |
 | `kiln-app --player` | Checks the full player model, hand contact and planted feet. Add `--shot shots/player.png` for first-person, side and top views of the held overhead and moving arm, plus the look-down and third-person views. |
 | `kiln-app --frames N` | the window opens, renders N frames and quits |
 | `tools/tripwires.sh` | no game files or stray renders in the repo, readers never write, build stays locked, core stays libm-only and clock-free, layers point inward, dependencies on the allowlist, AGENTS.md short, model rules in config |
@@ -164,7 +165,7 @@ The original offscreen renderer took 3.8–8.9 ms per frame at 3840×2160 on an 
 
 - **Terrain:** normals come from the 33×33 height grid only. Grass has no per-tuft colour variation (GRAS colour range) yet.
 - **Distant land.** The province backdrop is built at launch. Height sampling keeps at least one vertex every 14.6 m on authored LAND. Whiterun's verified buildings retain fine object blocks. Matched trees use their original placed trunk and branch meshes through the middle distance, blending to a camera-facing tree card over 330–460 m.
-- **Lighting.** Fixed daylight uses four installed SkyrimClear_A textures for high cloud and horizon banks. Sky pixels and water reflections sample the same directions. Skylight and aerial perspective come from the atmospheric model. Weather transitions, cloud shadows and local light records remain future work. Player armour uses skinned tangent-space normal maps. The bandit and sword still use the generic diffuse-only dynamic material.
+- **Lighting.** Fixed daylight uses four installed SkyrimClear_A textures for high cloud and horizon banks. Sky pixels and water reflections sample the same directions. Skylight and aerial perspective come from the atmospheric model. Weather transitions, cloud shadows and local light records remain future work. Player and bandit armour use skinned tangent-space normal maps (the fighting bandit is drawn through the same `PlayerBody`). The swords still use the generic diffuse-only dynamic material.
 - **Water:** WATR records (per-water colours, fog) aren't read, so every water uses one tint. There are no waterfalls or foam (effect shaders).
 - **Records:** only `Skyrim.esm`; Update.esm and the DLC are not read yet. NiTriStrips and effect shaders are not drawn.
 - **Characters and creatures:** skeletons and animation. Milestone 2 starts with our own physics-driven motion rather than Skyrim's animation files.
@@ -180,7 +181,7 @@ The original offscreen renderer took 3.8–8.9 ms per frame at 3840×2160 on an 
   - the crosshair raycast and player push-out
 - **`kiln/core/src/physics.rs`:** XPBD bodies, joints (ball with cone and twist limits, hinge), damped three-axis drives and soft springs, contacts with static and dynamic friction and rolling resistance, a terrain backstop, and capsule-against-capsule self-collision between listed body pairs (each allowed its bind overlap).
 - **`kiln-app --body [--shot x.png]`:** skinning checks, joints at bind against their limits, a bind round trip, a limp drop, standing, the raycast and a shove, with film strips.
-- **In game:** the bandit stands three metres in front of you. **E** shoves where you aim, **Shift+E** hits hard, **R** stands him back up. Walking into him pushes him. Values live in `tune.txt`.
+- **In game:** the bandit stands three metres in front of you and fights (see The fight below). **E** shoves where you aim, **Shift+E** hits hard, **R** stands him back up and restarts the fight. Walking into him pushes him. Values live in `tune.txt`.
 
 ## Your sword (Milestone 2)
 
@@ -200,4 +201,19 @@ The camera can aim during windup. A committed slash keeps its heading while the 
 
 Sprinting lowers the hand and adds a small sway based on distance travelled. On uneven ground the upper body follows the smoothed eye height and the legs absorb changes at the feet. The pelvis rises gradually when a supporting boot leaves a ledge. A swinging boot can lower toward the next step without dropping the torso in one tick. The camera and grip use the same smoothed eye height. The held sword inherits the player's acceleration and turning while retaining its collider. Live settings include `sword.sprint_drop`, `sword.sprint_sway`, `swing.strike`, `swing.heavy_strike` and `swing.recover`.
 
-Holding right mouse raises the blade across the chest. It can interrupt windup or queue behind a committed strike. Releasing lowers it. `block.raise_time` sets the transition time in seconds. The bandit stays passive. In `--body`, the raised sword intercepts straight and angled incoming strikes. The same frontal strike reaches the torso after release or when facing away. A low strike also passes under the raised sword. The `-block.png` strip shows the frontal interception.
+Holding right mouse raises the blade across the chest. It can interrupt windup or queue behind a committed strike. Releasing lowers it. `block.raise_time` sets the transition time in seconds. In `--body`, the raised sword intercepts straight and angled incoming strikes. The same frontal strike reaches the torso after release or when facing away. A low strike also passes under the raised sword. The `-block.png` strip shows the frontal interception.
+
+## The fight (Milestone 2)
+
+- **`kiln/core/src/ai.rs`** is his mind. Each tick it takes what he senses: the distance, your swing as he reads it after `bandit.reaction` seconds, and his own state. It returns footwork, an attack to start with its wind-up length, a hold, a guard or a turn. Beyond `bandit.aggro` he lets you go and waits. Within it he closes in, holds `bandit.engage`, drifts sideways, and steps in to `bandit.reach` while winding up. Each attack he sees is answered once, by a roll: guard, step back or miss. He punishes openings with a quicker wind-up and rests between his own attacks. The brain is pure and seeded, and `Brain::tally` counts what he did.
+- **`kiln/core/src/health.rs`** is one damage rule for both fighters. Damage is contact impulse above `damage.floor`, times `damage.per_impulse` and a zone multiplier from the struck bone. It is capped per blow and latched per strike.
+- **`kiln/app/src/fight.rs`** builds him like the player:
+  - a core `PState` walker on the same ground;
+  - a second `PlayerBody` in the bandit's armour, whose installed clips and gait come from his own `Swing` (an attack's wind-up is his telegraph, set through `swing.windup`);
+  - a second `Sword` in the same physics world, held against your capsules and against your blade.
+- **His physical body.** `Ragdoll::track` drives every joint toward the animated pose and carries the root anchor with it. A blow softens it as before. He is drawn from the animated pose and blends to the physical one while soft, fully once he is dead and limp. A blow of `fight.stagger_blow` or a heavy staggers him: his wind-up is cancelled, his feet are pushed and follow where his body went, and his mind waits until his tone is back.
+- **Your body** is kinematic copies of his capsules on your drawn skeleton. His blade landing there costs you health. A hard blow staggers you and cuts your swing short. Blade on blade stops whichever was striking.
+- **Death and the restart.** At zero health the fallen fighter's body goes limp (for you, the camera sinks), and after `fight.restart` seconds both stand at full health. R does the same at once.
+- **`kiln/app/src/hud.rs`** draws the two health bars as a small pass over the finished frame (yours low, his high, both fading in only near a fight), and stamps them into `--live-shot` captures.
+- **`fight::tick`** is the whole duel tick. The window and `fight_check.rs` both call it, so the scripted fights exercise exactly what you play. Fighting is off on the road and route timings.
+- **Not yet:** he cannot path around obstacles, has no feints or parries, and tracks only one opponent. A thrust can slip under your high guard.

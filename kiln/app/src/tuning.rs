@@ -28,13 +28,15 @@ pub struct Tuning {
     /// Multipliers on hit-stop and camera kick.
     pub hitstop: f32,
     pub kick: f32,
+    /// The bandit as a fighter, health and damage for both of you.
+    pub fight: crate::fight::FightTune,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         let t = kiln_core::tune::DEFAULTS;
         use kiln_core::tune::*;
-        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0 }
+        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0, fight: Default::default() }
     }
 }
 
@@ -86,7 +88,47 @@ macro_rules! fields {
             ("combat.guard_force", combat.guard_force, "How firmly your arm holds the sword at guard"),
             ("combat.impact_min", combat.impact_min, "Blow (N·s) that counts as landing and stops the strike"),
             ("combat.hitstop", hitstop, "Hit-stop length (multiplier; 0 turns it off)"),
-            ("combat.kick", kick, "Camera kick on a landed blow (multiplier; 0 turns it off)")
+            ("combat.kick", kick, "Camera kick on a landed blow (multiplier; 0 turns it off)"),
+            ("health.max", fight.damage.max, "Health of each fighter, you and the bandit"),
+            ("damage.per_impulse", fight.damage.per_impulse, "Health lost per N·s of blade contact above the floor, on the torso"),
+            ("damage.floor", fight.damage.floor, "Blade contact (N·s) that does no harm"),
+            ("damage.head", fight.damage.head, "Damage multiplier for a blow to the head or neck"),
+            ("damage.arm", fight.damage.arm, "Damage multiplier for a blow to an arm"),
+            ("damage.hand", fight.damage.hand, "Damage multiplier for a blow to a hand"),
+            ("damage.leg", fight.damage.leg, "Damage multiplier for a blow to a leg"),
+            ("damage.cap", fight.damage.cap, "Most one blow can take, as a share of full health"),
+            ("fight.stagger_blow", fight.stagger_blow, "Blow (N·s) that staggers whoever takes it (a heavy always does)"),
+            ("fight.stagger_time", fight.stagger_time, "Shortest stagger (s)"),
+            ("fight.knockback", fight.knockback, "How far a staggering blow pushes the feet (m/s per N·s)"),
+            ("fight.restart", fight.restart, "Seconds after a death before the fight starts over"),
+            ("bandit.walk_speed", fight.walk, "His footwork speed in a fight (m/s)"),
+            ("bandit.turn_rate", fight.turn_rate, "How fast he turns to face you (rad/s)"),
+            ("bandit.engage", fight.ai.engage, "Distance he likes to fight from (m)"),
+            ("bandit.reach", fight.ai.reach, "Distance he strikes from; he steps in to it while winding up (m)"),
+            ("bandit.reaction", fight.ai.reaction, "Seconds before he reads your swing"),
+            ("bandit.block_chance", fight.ai.block_chance, "Share of your attacks he raises his guard against (0..1)"),
+            ("bandit.evade_chance", fight.ai.evade_chance, "Share of your attacks he steps back from (0..1)"),
+            ("bandit.telegraph", fight.ai.telegraph, "Seconds his attacks take to wind up"),
+            ("bandit.telegraph_spread", fight.ai.telegraph_spread, "How much his wind-up varies either way (s)"),
+            ("bandit.press_telegraph", fight.ai.press_telegraph, "His quicker wind-up when you leave an opening (s)"),
+            ("bandit.press_chance", fight.ai.press_chance, "How often he punishes an opening (0..1)"),
+            ("bandit.heavy_chance", fight.ai.heavy_chance, "Share of his attacks that are overheads (0..1)"),
+            ("bandit.thrust_chance", fight.ai.thrust_chance, "Share of his attacks that are thrusts (0..1)"),
+            ("bandit.rest_min", fight.ai.rest_min, "Shortest rest between his attacks (s)"),
+            ("bandit.rest_max", fight.ai.rest_max, "Longest rest between his attacks (s)"),
+            ("bandit.guard_hold", fight.ai.guard_hold, "How long he keeps his guard up after your attack (s)"),
+            ("bandit.strafe", fight.ai.strafe, "His sideways drift while circling (share of walk speed)"),
+            ("bandit.aggro", fight.ai.aggro, "Beyond this distance he lets you go and waits (m)"),
+            ("bandit.too_close", fight.ai.too_close, "Closer than this he backs off (m)"),
+            ("bandit.defend_range", fight.ai.defend_range, "He answers attacks started within this distance (m)"),
+            ("bandit.evade_time", fight.ai.evade_time, "How long a step back lasts (s)"),
+            ("bandit.heavy_hold", fight.ai.heavy_hold, "How long he holds an overhead past the moment it turns heavy (s)"),
+            ("bandit.recover_step", fight.ai.recover_step, "How long he backs off after a strike (s)"),
+            ("fight.reel_soft", fight.reel_soft, "Muscle softness above which a staggered fighter is still reeling (0..1.5)"),
+            ("bandit.track_hz", fight.track.spine_hz, "How tightly his body follows his moves: spine (Hz)"),
+            ("bandit.track_leg_hz", fight.track.leg_hz, "How tightly his body follows his moves: legs (Hz)"),
+            ("bandit.track_arm_hz", fight.track.arm_hz, "How tightly his body follows his moves: arms (Hz)"),
+            ("bandit.track_root_hz", fight.track.root_hz, "How tightly his body follows his feet (Hz)")
         )
     };
 }

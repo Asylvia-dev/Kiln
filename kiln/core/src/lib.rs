@@ -1,7 +1,9 @@
 //! Kiln core. Shared by every client (as WebAssembly) and by the authority (WebAssembly in the
 //! host's browser today, native in a dedicated server later). Pure: no clock, no I/O, no OS randomness.
 
+pub mod ai;
 pub mod ffi;
+pub mod health;
 pub mod m;
 pub mod magic;
 pub mod physics;
