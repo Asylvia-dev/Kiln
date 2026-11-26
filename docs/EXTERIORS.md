@@ -2,6 +2,83 @@
 
 From the project folder, run `.\play.ps1 --road-play`. You start on the southern cobbles facing the crossing toward Honningbrew. Hold W to cross and S to back up. Click to capture the mouse and steer. Normal Riverwood play uses the same streaming system. A worker prepares nearby scenery and collision while the player moves.
 
+## The whole road: Riverwood to Honningbrew Meadery and back
+
+```powershell
+& "C:\Program Files\Git\bin\bash.exe" -c 'bash kiln/build.sh test --release -p kiln-app road_trip::tests::whole_road -- --ignored --nocapture'
+.\play.ps1 --road-trip-bench --size 3840 2160
+.\play.ps1 --road-trip-views --shot shots/road-trip-views.png
+```
+
+The road has 55 waypoints from the installed placements, listed in `kiln/app/src/road_trip.rs`. It starts at Riverwood's three-way road `01CD88` and follows the village ramps to the bridge deck `022469` over the White River. From there it takes the crossroads curve, the placed road surfaces and the painted road down to the cobbles at `(6, -8)`. It continues through the switchbacks to the junction by signpost `0D99F3`, then along the meadery path between the signposts to the dirt stairs `07CE46` at the door `03CF65`. Each waypoint carries a surveyed LAND and support height. Painted-road points sit on the centre of the `dirt02` paint where nothing is placed. `survey_route` in the same file reprints the heights.
+
+Three round trips take 37,511 fixed ticks (10 min 25 s of play) over 3.83 km and cross 84 cell edges. Trip 1 walks both ways. Trip 2 sprints both ways, holding Shift while stamina lasts and pressing again when it is full. Trip 3 walks out with a quick reversal: 20 ticks past the Z 409.6 m edge where the starting block meets its first streamed tile, it turns back across that edge for one second, then carries on. It sprints home.
+
+**The gate**, in `tools/check.sh`, records those inputs on one direct collision load of cells `(4, -12)` to `(9, -4)`, 1,575,786 triangles. It replays them through the game's streaming worker on an offscreen GPU, starting from normal play's 7 × 7 Riverwood block. Before each tick the worker gets every tile it wants, and fades run on simulated time, so a run does not depend on machine speed. On 2026-11-26 it passed in 65–75 s:
+
+- Every tick matched the direct load in feet, LAND, floor, support, water, velocity, grounding and stamina. The largest difference printed as 0.0000 m.
+- All 84 crossings matched the direct load's probes on both sides of the edge, 1 mm out, also 0.0000 m.
+- The feet stood within 2 cm of their support at 400 of the 403 crossings and waypoint passes. The other three were downhill steps that lifted them less than a step height.
+- 85 tiles were published. The Riverwood block retired on each trip out and was reloaded as one 49-cell job on each trip home, prepared 2.0–2.8 s ahead at 118–140 m.
+- As a control, a direct load without the meadery rows held the same inputs at tick 5,704, exactly the first step into `(8, -5)`.
+
+Residency at the Riverwood stop, after loads, fades and the worker's retirements finish:
+
+| Stop | Streamed tiles | LAND cells | Collision triangles | Tracked GPU | Working set | Private |
+|---|---:|---:|---:|---:|---:|---:|
+| Launch | 1 | 49 | 1,245,652 | 3,383.7 MiB | 1,436 MiB | 6,361 MiB |
+| Home after trip 1 | 1 | 49 | 1,245,652 | 2,397.8 MiB | 1,471 MiB | 5,709 MiB |
+| Home after trip 2 | 1 | 49 | 1,245,652 | 1,996.7 MiB | 1,601 MiB | 5,854 MiB |
+| Home after trip 3 | 1 | 49 | 1,245,652 | 1,996.7 MiB | 1,623 MiB | 5,807 MiB |
+
+The recorded limits:
+
+- **Geometry:** tiles, LAND cells, collision triangles, and GPU draw parts and instances return exactly to the first return.
+- **Tracked GPU bytes:** they may not grow past the first return, and repeat returns must match each other exactly. They must keep at least half of launch and three quarters of the first return.
+- **Process memory:** working set and private bytes may grow by at most the 384 MiB decoded-texture cache over the first return, and by 64 MiB between repeat returns.
+
+The GPU drop is a finding, not noise. A reloaded tile chooses its texture mips against the memory live when it arrives, so Riverwood comes home with fewer texture bytes than at launch, and fewer after a sprint trip than after a walk. Nothing raises them again afterwards.
+
+### Travel timing
+
+The bench replays the same inputs in the game window at 60 Hz ticks, AutoVsync, on the Core i9-13900K, RTX 4080 SUPER and 64 GiB with warm filesystem caches. Any held step fails it. Every run below finished all 37,511 ticks with zero held steps and a 0.0000 m largest difference from the direct load. "Taken alone" was not possible this session. The other two lanes ran their own renderers on the same GPU, sometimes under other executable names. A sampler every 15 s recorded them, and the column says how often. Desktop applications also held about 2 GB and 30% of the GPU at idle.
+
+| Run | First present | p50 | p95 | p99 | Worst | Within 16.7 ms | Over 33.3 ms | Peak tracked GPU | Peak working set | Other Kiln renderers seen |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 4K, run 3 (quietest) | 6.09 s | 10.20 ms | 13.20 ms | 15.81 ms | 273.32 ms | 99.30% | 3 | 4,376 MiB | 7,163 MiB | 3 of 42 samples |
+| 4K, run 1 | 6.15 s | 11.29 ms | 18.04 ms | 25.10 ms | 200.80 ms | 92.88% | 108 | 4,376 MiB | 7,172 MiB | not sampled |
+| 4K, run 2 | 6.01 s | 11.49 ms | 23.10 ms | 37.70 ms | 430.70 ms | 86.64% | 848 | 4,376 MiB | 7,164 MiB | not sampled |
+| 1080p | 6.09 s | 9.68 ms | 14.97 ms | 20.25 ms | 41.89 ms | 97.21% | 34 | 4,376 MiB | 7,162 MiB | 8 of 42 samples |
+| 1080p, `KILN_GPU_MB=3072`, `KILN_MAX_TEX=2048` | 5.44 s | 10.10 ms | 14.10 ms | 40.80 ms | 685.33 ms | 97.42% | 589 | 2,241 MiB | 4,083 MiB | 31 of 45 samples |
+
+The quietest 4K run meets the 99% aim.
+
+- **Crossings:** the 84 crossings (ticks within 30 of each) measured p99 15.41 ms and worst 27.94 ms, with none over 33.3 ms.
+- **First and repeat visits at the same gait:** leg 1 (first walk out) measured p50 10.25 and p99 16.62 ms. Leg 5 (walk out, repeat) measured 10.32 and 15.62 ms. The sprint legs measured p99 14.57–16.04 ms.
+- **Worker:** 84 tiles took 61.5 s of CPU preparation in all, the slowest 2.52 s, which was the Riverwood block. Uploads totalled 5,869 MiB and the largest tile was 427 MiB. The reduced-budget 1080p run uploaded 1,986 MiB.
+- **GPU passes:** the travel profile averaged 8.89 ms and its slowest sampled frame took 11.58 ms.
+- **First present** includes opening the install, recording the road on the direct load (0.47 s) and loading the 7 × 7 block with the province backdrop (3.5 s).
+
+Cold versus repeat here means first visit versus repeat visit within one process, with the OS file cache already warm. A cold-disk run needs a reboot and has not been measured.
+
+Every frame over 33.3 ms traced to one of three causes:
+
+- **Run 3's three frames,** at 74, 258 and 273 ms, all fell in the first 8 s, near X/Z (330–336, 617–623). The time was spent before the redraw event arrived, while the event loop was idle and outside Kiln's update and draw. Update took 3.5–5.2 ms and draw+submit about 11 ms. The sampler saw another lane's renderer starting with the GPU at 100% and 12.8 GB in use at that moment.
+- **GPU contention.** In runs 1 and 2 and the budgeted 1080p run, slow frames waited in surface acquire, or the sampled GPU passes themselves stretched. One G-buffer sample took 162.8 ms against a 4.7 ms mean. They came in clusters that moved between runs and coincided with other renderers.
+- **Draw submission at fixed places.** Clusters of 33–46 ms draw+submit repeat at the same places in every contended run, at both resolutions. The 1080p run's GPU time averaged 3.51 ms, so that cost is on the CPU side of `Gpu::render`. It is worst at the junction by signpost `0D99F3` and the curve above it, X/Z (470–490, 240–290), looking along the valley toward Whiterun, mostly with 14–18 streamed tiles resident. No tile publication fell in any slow frame; the most any took was 0.05 ms.
+
+`KILN_FRAME_LOG=<file.csv>` writes one row per present for offline cuts.
+
+### Walked views against fresh launches
+
+`--road-trip-views` walks the first two round trips through the worker, then photographs three cameras: the Whiterun skyline from the meadery path, and the White River from the bridge on each way home. It then launches fresh at each camera's cell with radius 3 and photographs the same camera. Fresh launches put the meadery camera in `(7, -5)` and the bridge cameras in `(5, -10)`. The image has one row per view, with columns for walked, fresh launch and changed blocks. A block counts as changed when its 8 × 8 pixels' mean RGB moves by more than six display levels.
+
+- **Skyline:** at 1280 × 720, 1.49% of blocks changed: 2.76% of the upper half and 0.22% of the lower. The changes are the snowy peaks to the north-east. The province backdrop chooses its detail levels around the launch cell, so a player who walked from Riverwood sees a different silhouette there than one launched at the meadery. Whiterun's walls, towers and Dragonsreach match.
+- **River after the first return:** 0.00% of blocks changed. The walked state held 3,196 MiB tracked with five tiles resident; the fresh launch held 3,325 MiB.
+- **River after the repeat return:** also 0.00%, at 2,934 MiB walked. The reduced mips Riverwood reloads with do not reach the screen at 720p from this camera. A 4K comparison close to the village's own surfaces has not been made.
+
+[Walked and fresh views](../shots/road-trip-views.png)
+
 ## Walking up to Whiterun
 
 ```powershell

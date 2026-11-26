@@ -2,6 +2,10 @@
 
 What changed for someone playing, newest first. One line per change, in a player's words.
 
+## 2026-11-26
+
+- The whole road holds under your feet: from Riverwood over the bridge, down the switchbacks and along the river to the steps of Honningbrew Meadery's door, and home again, walking or sprinting, three round trips in one session. `--road-trip-bench` replays three round trips in the game window.
+
 ## 2026-11-25
 
 - From the Honningbrew road you can see the farm fences, planted ground and individual pines below Whiterun, the pitched upper roofs of Dragonsreach, and banks of cloud along the mountain skyline.

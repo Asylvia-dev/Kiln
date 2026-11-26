@@ -34,6 +34,15 @@ For longer journeys, compare the horizon after walking several regions with a fr
 
 **Pass when** three round trips succeed, including a sprint and a quick reversal. Compare matched viewpoints with direct loads, especially at the river and where the Whiterun skyline gives way to detailed buildings. Back at the same stop after warm-up, resident cells, live assets and memory should settle within recorded limits.
 
+**Status, 2026-11-26: the road passes.** The road now runs 55 waypoints from Riverwood's village road over the bridge to the stairs at the meadery door. Three round trips (walk, sprint, a reversal across the first tile seam) replay through the streaming worker in `tools/check.sh`. Every tick and every crossing matches a direct load. Riverwood's residency returns exactly, within recorded memory limits. In the window, all three trips ran with zero held steps. The quietest 4K run kept 99.30% of travel frames within 16.7 ms. Matched views after walking differ from a fresh launch only in backdrop mountains. Open items:
+
+- Riverwood's textures come home at reduced mips.
+- A CPU draw-submission cost recurs at the junction below Whiterun.
+- Lanes sharing the GPU contaminated most timings; a clean retake is pending.
+- No cold-disk run yet.
+
+The [exterior guide](EXTERIORS.md) has the numbers.
+
 **Ownership.** The world chat starts in [world loading](../kiln/app/src/world.rs), [collision](../kiln/app/src/collision.rs) and a focused route check. The movement chat owns player feel and the existing walk/combat checks. The graphics chat owns GPU uploads, the terrain bake and near/distant transitions. Agree on the incoming and outgoing cell data with those owners before editing shared app startup or renderer code. Leave the next chat the exact command, the last passing waypoint and the first failing observation.
 
 **Performance acceptance.** Record time to first playable frame separately. During the trip log end-to-end frame times at cell crossings, CPU work preparing cells, GPU pass times, upload bytes, process RAM and resident GPU bytes. The existing `KILN_BENCH` is a stationary rendering reference. At 4K on the 4080 SUPER, aim for 99% of travel frames within 16.7 ms and trace every frame over 33.3 ms to a cause. Repeat at 1080p with reduced texture and detail budgets. Record hardware, settings, peak usage and cold versus repeat travel so a faster second run cannot hide a first-visit hitch. Minimum-spec claims wait for an actual lower-end PC run.
