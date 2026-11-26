@@ -518,6 +518,8 @@ pub struct StreamUploader {
     world_budget: u64,
     pacing: Cell<Option<std::time::Instant>>,
     pending_bytes: Cell<usize>,
+    #[cfg(test)]
+    test_uploads: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 struct Atmos {
@@ -998,6 +1000,8 @@ impl Gpu {
             live: self.live.clone(), textures: HashMap::new(), meshes: HashMap::new(), arrays: HashMap::new(), uploaded: 0, texture_edge: u32::MAX, upgrading: false,
             world_budget: world_budget(),
             pacing: Cell::new(None), pending_bytes: Cell::new(0),
+            #[cfg(test)]
+            test_uploads: std::env::var_os("KILN_ROAD_IDLE_UPLOADS").map(|_| Arc::default()),
         }
     }
 
@@ -1122,14 +1126,24 @@ impl Gpu {
     }
 }
 
-/// Submit the prepared GPU work. The road test also tracks memory retained by wgpu here.
-pub(crate) fn submit_stream(queue: &wgpu::Queue, work: impl IntoIterator<Item = wgpu::CommandBuffer>) {
-    #[cfg(test)]
-    let _scope = crate::road_trip::memory::queue_scope();
-    queue.submit(work);
-}
-
 impl StreamUploader {
+
+    fn submit<const N: usize>(&self, commands: [wgpu::CommandBuffer; N]) {
+        #[cfg(test)]
+        if let Some(pending) = self.test_uploads.as_ref().filter(|_| self.pacing.get().is_some()) {
+            while pending.load(Ordering::Acquire) >= 2 {
+                self.device.poll(wgpu::Maintain::Poll);
+                if pending.load(Ordering::Acquire) >= 2 { std::thread::sleep(std::time::Duration::from_millis(1)); }
+            }
+            pending.fetch_add(1, Ordering::AcqRel);
+            self.queue.submit(commands);
+            let done = pending.clone();
+            self.queue.on_submitted_work_done(move || { done.fetch_sub(1, Ordering::Release); });
+            return;
+        }
+        self.queue.submit(commands);
+    }
+
     fn texture_key(w: &WorldData, i: usize, srgb: bool) -> TextureKey {
         let t = &w.textures[i];
         (w.texture_keys[i].clone(), t.width, t.height, t.format as u8, t.levels.len(), srgb)
@@ -1230,7 +1244,7 @@ impl StreamUploader {
             if let Some(previous) = self.pacing.get() {
                 let bytes = band.len() + self.pending_bytes.get();
                 if bytes >= BATCH {
-                    submit_stream(&self.queue, []);
+                    self.submit([]);
                     let delay = std::time::Duration::from_millis(4).saturating_sub(previous.elapsed());
                     if !delay.is_zero() { std::thread::sleep(delay); }
                     self.pacing.set(Some(std::time::Instant::now()));
@@ -1840,7 +1854,7 @@ impl StreamUploader {
                 pass.draw_indexed(0..p.count, 0, 0..p.instances);
             }
         }
-        submit_stream(&self.queue, [enc.finish()]);
+        self.submit([enc.finish()]);
         if let Ok(dir) = std::env::var("KILN_BAKE_DUMP") {
             // Debug: the bake's albedo and density as PNGs (density in red, cover in green).
             let dump = |t: &wgpu::Texture, name: &str| {
@@ -1849,7 +1863,7 @@ impl StreamUploader {
                 let buf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: (bpr * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
                 let mut e = d.create_command_encoder(&Default::default());
                 e.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) } }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
-                submit_stream(&self.queue, [e.finish()]);
+                self.submit([e.finish()]);
                 buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
                 d.poll(wgpu::Maintain::Wait);
                 let data = buf.slice(..).get_mapped_range();

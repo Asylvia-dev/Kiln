@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
-pub(crate) mod memory;
+mod memory;
 
 /// Streamed and direct ground must agree within 2 cm, well below the 0.45 m step.
 pub(crate) const LIMIT: f32 = 0.02;
@@ -701,7 +701,7 @@ mod tests {
             assert!(Instant::now() < deadline, "tick {tick}: texture upgrades did not settle after retirement");
             r.settle(tick).unwrap();
         }
-        crate::gpu::submit_stream(&r.gpu.queue, []);
+        r.gpu.queue.submit([]);
         r.gpu.device.poll(wgpu::Maintain::Wait);
         let tiles: Vec<Tile> = r.stream.resident().iter().copied().collect();
         let land_cells = tiles.iter().map(|t| {
@@ -710,7 +710,6 @@ mod tests {
                 .filter(|&c| r.ground.land_heights(c).is_some()).count()
         }).sum();
         let live_heap = memory::live_bytes();
-        memory::owners();
         let (working_set, private, _) = process_memory().unwrap_or_default();
         println!("road memory: live Rust {:.3} MiB, collision buffers {:.3} MiB",
             live_heap as f64 / MIB, r.ground.buffer_bytes() as f64 / MIB);
@@ -723,13 +722,12 @@ mod tests {
     #[test]
     #[ignore = "reads the installed Skyrim SE exterior and uploads the whole road to a GPU"]
     fn whole_road_three_round_trips() {
-        memory::trace_size();
         let entry_heap = memory::live_bytes();
         #[cfg(windows)]
         let private = || process_memory().expect("Windows process memory counters").1;
         #[cfg(windows)]
         let entry_private = private();
-        let replay = std::panic::catch_unwind(replay_whole_road);
+        replay_whole_road();
         let end_heap = memory::live_bytes();
         assert!(end_heap <= entry_heap + (1 << 20), "live Rust after teardown: {end_heap} bytes, entered at {entry_heap}");
         #[cfg(windows)]
@@ -740,7 +738,6 @@ mod tests {
             assert!(end <= entry_private + (384 << 20),
                 "private commit after fixture teardown grew by {:.1} MiB (limit 384 MiB)", end.saturating_sub(entry_private) as f64 / MIB);
         }
-        if let Err(error) = replay { std::panic::resume_unwind(error); }
     }
 
     fn replay_whole_road() {
@@ -781,26 +778,6 @@ mod tests {
             println!("  tick {tick}: tile {:?} r{} prepared in {:.0} ms", tile.centre, tile.radius, prepare.as_secs_f64() * 1000.0);
         }
         let reloads = r.loads.iter().filter(|(_, t, _)| *t == START).count();
-        let summary = (r.rec.trace.len() - 1, r.rec.crossings().len(), r.loads.len(), r.worst, r.worst_seam);
-        let device = r.gpu.device.clone();
-        let stage = |owner: &str| {
-            let private = process_memory().unwrap_or_default().1;
-            println!("road teardown: {owner}, live {}, private {private}", memory::live_bytes());
-        };
-        println!("road harness: {} bytes of load capacity, {} bytes of stop vector capacity",
-            r.loads.capacity() * std::mem::size_of_val(&r.loads[0]), stops.capacity() * std::mem::size_of::<Residency>());
-        drop((r.rec, r.direct_seams, r.loads));
-        stage("dropped road recording");
-        drop(r.stream);
-        stage("dropped worker and world cache");
-        drop(r.ground);
-        stage("dropped collision");
-        drop(r.gpu);
-        device.poll(wgpu::Maintain::Wait);
-        stage("only device and snapshots");
-        memory::owners();
-        drop(device);
-        stage("dropped device");
         assert!(reloads >= 3, "the Riverwood block should retire and come back on every trip, reloaded {reloads} times");
         // Limits at the stop, recorded in docs/EXTERIORS.md. Geometry must return exactly.
         // Texture mips for a reloaded tile are chosen against the memory live at its arrival,
@@ -839,6 +816,6 @@ mod tests {
             assert!(s.gpu_bytes * 4 >= warm.gpu_bytes * 3, "trip {}: tracked GPU bytes fell from {} on the first return to {}", k + 1, warm.gpu_bytes, s.gpu_bytes);
         }
         println!("PASS whole road: {} round trips, {} ticks, {} cell crossings, {} tile loads ({reloads} of the Riverwood block), largest streamed/direct difference {:.4} m, seams {:.4} m (limit {LIMIT} m), {:.1} s",
-            stops.len(), summary.0, summary.1, summary.2, summary.3, summary.4, run.elapsed().as_secs_f64());
+            stops.len(), r.rec.trace.len() - 1, r.rec.crossings().len(), r.loads.len(), r.worst, r.worst_seam, run.elapsed().as_secs_f64());
     }
 }

@@ -3,10 +3,6 @@ name = "kiln-app"
 version = "0.1.0"
 edition = "2021"
 
-[features]
-road-stack-probe = []
-road-submit-probe = []
-
 [dependencies]
 bytemuck = "1"
 glam = "0.29"
