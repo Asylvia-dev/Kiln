@@ -245,6 +245,10 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
         let path = if suffix.is_empty() { out.to_owned() } else { out.with_file_name(format!("{stem}{suffix}.png")) };
         write_png(&path, w, h, &gpu.capture(&cam, w, h))?;
         println!("kiln: {} at {:?}, {} MiB tracked", path.display(), cam.pos, gpu.resident_bytes() >> 20);
+        // GPU pass times at each streamed view, as `KILN_BENCH` gives for a static shot.
+        if let Some(n) = std::env::var("KILN_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
+            gpu.bench(&cam, w, h, n);
+        }
     }
     Ok(())
 }
