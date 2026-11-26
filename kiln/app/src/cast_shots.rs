@@ -30,7 +30,7 @@ impl Recorder {
         Ok(Self { gpu, path: path.into(), size, done: [false; 3] })
     }
 
-    pub fn tick(&mut self, b: &Bandit, body: &Body, cut_aim: &CutAim, yaw: f32, pitch: f32, cast: &Casting) -> Result<(), Box<dyn Error>> {
+    pub fn tick(&mut self, ground: &crate::Collision, b: &Bandit, body: &Body, cut_aim: &CutAim, yaw: f32, pitch: f32, cast: &Casting) -> Result<(), Box<dyn Error>> {
         let charging = cast.caster.hands.iter().any(|h| matches!(h.equipped(), Equipped::Spell(s) if h.charge() == Some(s.charge_ticks())));
         let stage = if !self.done[0] && charging { 0 } else if !self.done[1] && cast.bolts.iter().any(|b| (b.body().x - cast.palms[0].palm).len() >= 1.1) { 1 }
             else if !self.done[2] && cast.bursts.iter().any(|b| b.age_ticks >= 2 && !b.impact.hits.is_empty()) { 2 } else { return Ok(()) };
@@ -50,7 +50,7 @@ impl Recorder {
             let eye = body.eye(alpha);
             let mut cam = Camera { pos: eye, yaw, pitch, fov_y: 70f32.to_radians() };
             cam.pos = if first { player.clear_collar(player_body::first_eye(eye,yaw,pitch),yaw,&drawn.pose,drawn.feet,drawn.yaw) }
-                else { live_magic::chase_eye(eye, &cam, live_magic::shoulder_side(cast)) };
+                else { live_magic::chase_eye(ground, eye, &cam, live_magic::shoulder_side(cast)) };
             player.draw(&self.gpu, &drawn.pose, drawn.feet, drawn.yaw, first, false);
             self.gpu.reset_history();
             let mut rgba = self.gpu.capture(&cam, w, h);

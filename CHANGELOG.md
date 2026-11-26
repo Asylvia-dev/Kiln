@@ -4,6 +4,7 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- The chase camera stays above the ground when you look up, and a nearby wall or fighter behind your casting hand can no longer pull your shot backward.
 - Equip a sword or a charged spell in either hand. Aim and release a bolt from your palm while the other hand keeps its own pose and action.
 - Open the spellmaker with M to combine two installed damage effects, choose their carrier, compare the cost with your magicka and equip the result.
 - If a release costs more magicka than you have, the HUD shows the cost and the amount available.

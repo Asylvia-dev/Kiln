@@ -25,8 +25,7 @@ impl LiveMagic {
         you: &mut fight::You, ground: &crate::Collision, tune: &crate::tuning::Tuning, cam: &Camera) -> Vec<fight::Event> {
         let eye = you.body.eye(1.);
         let eye = if you.body.third {
-            let desired = chase_eye(eye, cam, self.shoulder);
-            if you.body.interior { crate::interiors::third_person_camera(ground, eye, desired) } else { desired }
+            chase_eye(ground, eye, cam, self.shoulder)
         } else { crate::player_body::first_eye(eye, cam.yaw, cam.pitch) };
         let events = if let Some(b) = bandit {
             let aim = aim(&self.cast, Some(b), ground, eye, cam);
@@ -55,9 +54,10 @@ pub fn shoulder_side(cast: &Casting) -> f32 {
     else if matches!(cast.caster.hands[1].equipped(), Equipped::Spell(_)) { 0.78 } else { 0. }
 }
 
-pub fn chase_eye(eye: Vec3, cam: &Camera, shoulder: f32) -> Vec3 {
+pub fn chase_eye(ground: &crate::Collision, eye: Vec3, cam: &Camera, shoulder: f32) -> Vec3 {
     let right = Vec3::new(cam.yaw.cos(), 0., -cam.yaw.sin());
-    eye - cam.dir() * 3.5 + Vec3::Y * 0.3 + right * shoulder
+    let desired = eye - cam.dir() * 3.5 + Vec3::Y * 0.3 + right * shoulder;
+    crate::interiors::third_person_camera(ground, eye, desired)
 }
 
 fn render_vec(v: V3) -> Vec3 { Vec3::new(v.x, v.z, -v.y) }
@@ -69,21 +69,27 @@ pub fn aim(cast: &Casting, bandit: Option<&Bandit>, ground: &crate::Collision, e
     if cast.caster.hands.iter().all(|h| !matches!(h.equipped(), Equipped::Spell(_))) { return [gaze; 2]; }
     // A chase camera and a palm are metres apart. Both aim at the surface the
     // player can see. The launch sweep can still hit something beside the hand.
+    let lens = to_local(cast.origin, eye);
+    // Look past the casting palms. Physical contacts along the arm still belong to the launch sweep.
+    let near = cast.caster.hands.iter().zip(cast.palms).filter(|(h, p)|
+        matches!(h.equipped(), Equipped::Spell(_)) && p.aim.len_sq() > 0.)
+        .map(|(_, p)| (p.palm - lens).dot(gaze)).fold(0.0, f32::max);
     let mut depth = 40.0f32;
     if let Some(b) = bandit {
-        let from = to_local(b.rd.origin, eye);
-        let end = from + gaze * depth;
+        let lens = to_local(b.rd.origin, eye);
+        let from = lens + gaze * near;
+        let end = lens + gaze * depth;
         for (p, bone) in b.rd.phys.bodies.iter().zip(&b.rd.body_bone) {
             if bone.is_none() { continue; }
             let (ray, limb) = kiln_core::physics::closest_between_segments(from, end, p.world_point(p.cap_a), p.world_point(p.cap_b));
             if (ray - limb).len_sq() <= p.radius * p.radius {
-                depth = depth.min((ray - from).dot(gaze));
+                depth = depth.min((ray - lens).dot(gaze));
             }
         }
     }
     // Walk short ray segments through the triangle grid. A long diagonal
     // bounding box would collect the intervening village for each aiming hand.
-    let mut from = 0.;
+    let mut from = near;
     while from < depth {
         let step = (depth - from).min(4.);
         if let Some(hit) = ground.raycast_distance(eye + d * from, d, step) {
@@ -92,8 +98,11 @@ pub fn aim(cast: &Casting, bandit: Option<&Bandit>, ground: &crate::Collision, e
         }
         from += step;
     }
-    let at = to_local(cast.origin, eye) + gaze * depth;
-    cast.palms.map(|p| if p.aim.len_sq() > 0. { (at - p.palm).norm_or(gaze) } else { gaze })
+    let at = lens + gaze * depth;
+    cast.palms.map(|p| {
+        let to_target = at - p.palm;
+        if p.aim.len_sq() > 0. && to_target.dot(gaze) > 0.001 { to_target.norm_or(gaze) } else { gaze }
+    })
 }
 
 pub fn frame(cast: &Casting, palms: [Input; 2], alpha: f32) -> SpellFrame {

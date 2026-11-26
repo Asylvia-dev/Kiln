@@ -2013,7 +2013,7 @@ impl App {
         }
         self.kick.1 = self.kick.1.clamp(-1.5 - self.cam.pitch, 1.5 - self.cam.pitch);
         let shoulder = self.magic.as_ref().map_or(0., |m| m.previous_shoulder + (m.shoulder - m.previous_shoulder) * alpha);
-        self.cam.pos = if self.body.third { live_magic::chase_eye(eye, &self.cam, shoulder) } else { player_body::first_eye(eye, self.cam.yaw, self.cam.pitch) };
+        self.cam.pos = if self.body.third { live_magic::chase_eye(&self.ground, eye, &self.cam, shoulder) } else { player_body::first_eye(eye, self.cam.yaw, self.cam.pitch) };
     }
 }
 

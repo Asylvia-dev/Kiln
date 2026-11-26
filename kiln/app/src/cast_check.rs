@@ -36,6 +36,58 @@ fn button(hand: usize, down: bool) -> Edge {
 }
 
 impl Scene<'_> {
+    fn upward_cast(&self) -> Result<(), Box<dyn Error>> {
+        let t = Tuning::default();
+        let mut b = fight_check::build(&self.arch, self.ground, self.feet, self.yaw, &t);
+        let cast = Casting::load(&self.records, self.feet)?;
+        let book = crate::spellmaker::Spellmaker::new(&cast)?;
+        let mut live = crate::live_magic::LiveMagic { cast, book, shoulder: 0., previous_shoulder: 0. };
+        let mut body = Body::at(self.ground, self.feet.x, self.feet.y, self.feet.z);
+        body.third = true;
+        let (mut swing, mut cut_aim, mut last, mut landed) = (Swing::new(), CutAim::default(), swing::guard(), false);
+        swing.tune = t.swing;
+        let cam = crate::Camera { pos: body.eye(1.), yaw: self.yaw, pitch: 60f32.to_radians(), fov_y: 70f32.to_radians() };
+        let d = cam.dir();
+        let gaze = V3::from_arr([d.x, -d.z, d.y]);
+        live.book.key(winit::keyboard::KeyCode::Digit2, &mut live.cast);
+        live.cast.queue(button(0, true));
+        let release = live.book.composed.charge_ticks() + 2;
+        for tick in 0..=release {
+            body.tick(self.ground, 0., 0., self.yaw, 0);
+            if tick == release {
+                let eye = body.eye(1.);
+                let right = Vec3::new(cam.yaw.cos(), 0., -cam.yaw.sin());
+                let raw = eye - d * 3.5 + Vec3::Y * 0.3 + right * live.shoulder;
+                let lens = crate::live_magic::chase_eye(self.ground, eye, &cam, live.shoulder);
+                let floor = self.ground.floor(raw.x, eye.y, raw.z);
+                assert!(raw.y < floor && lens.y > self.ground.floor(lens.x, eye.y, lens.z));
+                live.cast.queue(button(0, false));
+            }
+            let mut you = fight::You { body: &mut body, swing: &mut swing, cut_aim: &mut cut_aim, last_pose: &mut last,
+                landed: &mut landed, cam_yaw: self.yaw, cam_pitch: cam.pitch, sprint_held: false };
+            live.tick(Some(&mut b), None, &mut you, self.ground, &t, &cam);
+        }
+        let bolt = live.cast.bolts.first().ok_or("steep upward cast failed to leave the palm")?.body();
+        let rise = bolt.x.z - live.cast.palms[0].palm.z;
+        let alignment = bolt.v.norm_or(V3::ZERO).dot(gaze);
+        assert!(rise > 0.3 && alignment > 0.95, "upward cast rose {rise:.3} m with gaze alignment {alignment:.3}");
+
+        // Put a real target capsule between the lens and the palms. The same near clip
+        // must work even without terrain to shorten the arm, in either hand.
+        let chest = b.rd.phys.bodies[b.rd.com_body].x;
+        let centre = b.rd.origin + Vec3::new(chest.x, chest.z, -chest.y);
+        let lens = centre - d * 0.8;
+        for i in 0..2 {
+            live.cast.caster.hands[i].equip(Equipped::Spell(live.book.composed.clone()));
+            live.cast.palms[i].palm = to_local(live.cast.origin, centre + d * (1.2 + i as f32 * 0.1));
+            live.cast.palms[i].aim = gaze;
+        }
+        let aim = crate::live_magic::aim(&live.cast, Some(&b), self.ground, lens, &cam);
+        assert!(aim.iter().all(|a| a.dot(gaze) > 0.99), "a capsule behind the palms reversed aim");
+        println!("PASS looking up 60 degrees in Riverwood: the chase lens clears the ground, the released bolt rises {rise:.3} m on its first tick (gaze dot {alignment:.3}), and a fighter behind both palms cannot reverse aim.");
+        Ok(())
+    }
+
     fn trace(&self, trial: Trial, shots: Option<(&Path, (u32,u32))>) -> Result<Trace, Box<dyn Error>> {
         let t = Tuning::default();
         let mut b = fight_check::build(&self.arch, self.ground, self.feet, self.yaw, &t);
@@ -100,7 +152,7 @@ impl Scene<'_> {
                 else { ((-view.x).atan2(view.y), view.z.asin()) };
             let mut cam = crate::Camera { pos: body.eye(1.0), yaw, pitch, fov_y: 70f32.to_radians() };
             if trial == Trial::Splash {
-                cam.pos = crate::live_magic::chase_eye(cam.pos, &cam, crate::live_magic::shoulder_side(&casting));
+                cam.pos = crate::live_magic::chase_eye(self.ground, cam.pos, &cam, crate::live_magic::shoulder_side(&casting));
             }
             let mut aim = crate::live_magic::aim(&casting, Some(&b), self.ground, cam.pos, &cam);
             if trial == Trial::Splash && k == release {
@@ -121,7 +173,7 @@ impl Scene<'_> {
             let mut you = fight::You { body: &mut body, swing: &mut swing, cut_aim: &mut cut_aim, last_pose: &mut last,
                 landed: &mut landed, cam_yaw: yaw, cam_pitch: pitch, sprint_held: false };
             let events = casting.tick(&mut b, &mut you, self.ground, &t, aim);
-            if let Some(r) = &mut recorder { r.tick(&b, &body, &cut_aim, yaw, pitch, &casting)?; }
+            if let Some(r) = &mut recorder { r.tick(self.ground, &b, &body, &cut_aim, yaw, pitch, &casting)?; }
             if k == 0 {
                 assert!(casting.caster.hands[0].charge().is_none() && casting.bolts.is_empty());
                 assert_eq!(casting.caster.magicka.to_bits(), pool.to_bits());
@@ -314,6 +366,7 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3, shots
     scene.trace(Trial::Dual, None)?;
     scene.trace(Trial::Lethal, None)?;
     scene.trace(Trial::Splash, None)?;
+    scene.upward_cast()?;
     println!("PASS left composed spell and right sword: one impulse, {peak:.3} m forward versus the matched unstruck limb. {words} identical trace words.");
     println!("PASS living bandit's drawn bone moved {visible:.3} m against control within ten ticks. A lethal cast drops his sword and restarts one round.");
     println!("PASS both hands charge, aim and pay for independent bolts. Between-tick tap consumes no magicka.");
