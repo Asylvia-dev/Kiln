@@ -2,6 +2,12 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Keep each interior light's authored reach
+
+Skyrim supplies radius, RGB and fade in relative units. Kiln treats colour as sRGB and gives a white unit-fade source roughly unit diffuse radiance on a facing white surface at one quarter of its radius. Irradiance falls as inverse distance squared, softened over 12 cm, with a smooth cutoff at the effective radius. This keeps small candles local and lets hearths light nearby beams without changing the inherited room ambient. FormID-seeded flicker and pulse use the saved simulation clock. Fixed world-space clusters include the full movement envelope and have variable-length lists.
+
+Budget three 512² point-shadow cubes. Ranking uses unflickered linear luminance × fade × radius squared and the placed FormID breaks ties, so flame motion never trades one shadow for another. Three slots cover every authored omnidirectional caster in these rooms. In the isolated 4K sweep, raising the cap from two to three cost 0.07 ms of shadow time with the equipped avatar in the Trader. The inn uses two slots at either setting. Each active slot uses 12 MiB of depth textures. The installed fixtures use separate placed emitters and particle add-ons, so each authored source contributes once.
+
 ## 2026-11-26 — Cast from the hand that released the spell
 
 The window queues equipment and mouse edges in order. The fixed tick poses each hand, samples the palm and launches its equipped recipe on release. This keeps a short click distinct from a charged cast and preserves the physical sword in the other hand. The spellmaker pauses the encounter while the player compares cost and chooses equipment. Both camera views choose a target ahead of the casting palms. The collision sweep from shoulder to palm handles anything touching the arm at release.
