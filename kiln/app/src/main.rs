@@ -100,7 +100,7 @@ struct Args {
     trip: Option<interior_trip::Phase>,
     cell: (i32, i32),
     radius: i32,
-    spawn: (f32, f32),
+    spawn: Option<(f32, f32)>,
     shot: Option<String>,
     top: bool,
     cam: Option<[f32; 5]>,
@@ -133,7 +133,7 @@ struct Args {
 fn args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args {
-        cell: (5, -11), radius: 3, spawn: (328.0, 665.0),
+        cell: (5, -11), radius: 3, spawn: None,
         load: None, trip: None, data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
         world: None, check_textures: false,
         road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
@@ -153,7 +153,7 @@ fn args() -> Args {
             "--data" => { a.data = v.get(i + 1).cloned(); i += 1; }
             "--cell" => { a.cell = (num(i + 1) as i32, num(i + 2) as i32); i += 2; }
             "--radius" => { a.radius = num(i + 1) as i32; i += 1; }
-            "--spawn" => { a.spawn = (num(i + 1), num(i + 2)); i += 2; }
+            "--spawn" => { a.spawn = Some((num(i + 1), num(i + 2))); i += 2; }
             "--shot" => { a.shot = v.get(i + 1).cloned(); i += 1; }
             "--top" => a.top = true,
             "--cam" => { a.cam = Some([num(i + 1), num(i + 2), num(i + 3), num(i + 4), num(i + 5)]); i += 5; }
@@ -221,6 +221,12 @@ fn args() -> Args {
         i += 1;
     }
     if let Some(source) = a.world {
+        if a.load.is_some() || a.trip.is_some() || a.region.is_some() || a.road_bench || a.road_play ||
+            a.road_crossing || a.whiterun_play || a.whiterun_view || a.whiterun_check || a.road_trip_views ||
+            a.walk || a.body || a.player || a.magic || a.sound || a.exterior.is_some() {
+            eprintln!("Choose either a playable province or a separate scripted trip or Skyrim save.");
+            std::process::exit(2);
+        }
         if !v.iter().any(|s| s == "--cell") { a.cell = province::start_cell(source); }
         if a.shot.is_some() { a.frames.get_or_insert(2); a.live_shot = true; }
     } else if a.check_textures {
@@ -233,7 +239,7 @@ fn args() -> Args {
     else if a.road_play || a.road_bench { a.cell = (6,-9); a.radius = 1; }
     else if v.iter().any(|s| s == "--cell") && !v.iter().any(|s| s == "--spawn") {
         let unit = 4096.0 * kiln_formats::UNIT_M;
-        a.spawn = ((a.cell.0 as f32 + 0.5) * unit, -(a.cell.1 as f32 + 0.5) * unit);
+        a.spawn = Some(((a.cell.0 as f32 + 0.5) * unit, -(a.cell.1 as f32 + 0.5) * unit));
     }
     a
 }
@@ -604,16 +610,17 @@ fn main() {
         let wp = &road_trip::ROUTE[0];
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
     } else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
-    let mut body = if let Some(start) = &province_start {
-        Body::spawn(&ground, start.x, start.z)
-    } else if let Some(saved) = &loaded {
+    let mut body = if let Some(saved) = &loaded {
         interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
         let at = replay.as_ref().map(|r| r.spawn()).unwrap_or_else(road_crossing::road_spawn);
         Body::at(&ground, at.x, at.y, at.z)
     } else if let Some((feet, _)) = route_start {
         Body::at(&ground, feet.x, feet.y, feet.z)
-    } else { Body::spawn(&ground, a.spawn.0, a.spawn.1) };
+    } else {
+        let (x, z) = a.spawn.or_else(|| province_start.as_ref().map(|s| (s.x, s.z))).unwrap_or((328., 665.));
+        Body::spawn(&ground, x, z)
+    };
     if live && !body.interior && (ground.terrain(body.cur.x, body.cur.z).is_none() || !body.cur.y.is_finite()) {
         eprintln!("Kiln could not find playable Tamriel LAND near X/Z {:.2}/{:.2} in starting block {:?}. Use --region-play RX RY for a verified starting point.", body.cur.x, body.cur.z, a.cell);
         std::process::exit(1);

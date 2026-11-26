@@ -103,6 +103,10 @@ impl Assets {
         if let Some(path) = self.loose.get(key) {
             return Ok(fs::read(path)?);
         }
+        self.archived(key)
+    }
+
+    pub fn archived(&mut self, key: &str) -> Result<Vec<u8>> {
         let &(start, size) = self
             .members
             .get(key)

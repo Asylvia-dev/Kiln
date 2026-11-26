@@ -7,6 +7,64 @@ use crate::{
     exterior::Image,
 };
 
+fn luminance565(c: u16) -> f32 {
+    let r = (c >> 11) as f32 / 31.;
+    let g = ((c >> 5) & 63) as f32 / 63.;
+    let b = (c & 31) as f32 / 31.;
+    r * 0.2126 + g * 0.7152 + b * 0.0722
+}
+
+/// Sample the installed surface frame as scalar relief for water shading.
+pub fn water_heights(frame: &Image) -> Option<Vec<f32>> {
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    let src = frame.levels.first()?;
+    if width == 0 || height == 0 || !width.is_power_of_two() || !height.is_power_of_two() {
+        return None;
+    }
+    if src.len() != frame.format.level_size(frame.width, frame.height) {
+        return None;
+    }
+    if matches!(frame.format, Format::Rgba8 | Format::Bgra8) {
+        let (r, b) = if frame.format == Format::Rgba8 {
+            (0, 2)
+        } else {
+            (2, 0)
+        };
+        return Some(
+            src.chunks_exact(4)
+                .map(|p| {
+                    (0.2126 * p[r] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[b] as f32) / 255.
+                })
+                .collect(),
+        );
+    }
+    if !matches!(frame.format, Format::Bc1 | Format::Bc2 | Format::Bc3) {
+        return None;
+    }
+    let mut pixels = vec![0.; width * height];
+    let block_bytes = frame.format.block_bytes();
+    for (i, block) in src.chunks_exact(block_bytes).enumerate() {
+        let color = &block[block_bytes - 8..]; // BC2/3's alpha occupies the first eight bytes.
+        let c0 = u16::from_le_bytes([color[0], color[1]]);
+        let c1 = u16::from_le_bytes([color[2], color[3]]);
+        let (a, b) = (luminance565(c0), luminance565(c1));
+        let palette = if c0 > c1 || frame.format != Format::Bc1 {
+            [a, b, (2. * a + b) / 3., (a + 2. * b) / 3.]
+        } else {
+            [a, b, (a + b) * 0.5, 0.]
+        };
+        let bx = 4 * (i % width.div_ceil(4));
+        let by = 4 * (i / width.div_ceil(4));
+        for y in 0..4.min(height - by) {
+            for x in 0..4.min(width - bx) {
+                pixels[(by + y) * width + bx + x] =
+                    palette[((color[4 + y] >> (x * 2)) & 3) as usize];
+            }
+        }
+    }
+    Some(pixels)
+}
+
 pub(super) fn decode(path: &str, bytes: &[u8]) -> Result<Image> {
     if path.ends_with(".dds") {
         let mut header = Cur::at(bytes, 12);

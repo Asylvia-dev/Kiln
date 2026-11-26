@@ -23,6 +23,11 @@ fn installed_painted_regions() {
         };
         let span = region.cell_units as f32 * region.metres_per_unit;
         let unit = region.metres_per_unit;
+        let tree_count = region
+            .placements
+            .iter()
+            .filter(|p| p.model.starts_with(r"trees\"))
+            .count();
         let triangles: usize = region
             .lands
             .iter()
@@ -44,6 +49,7 @@ fn installed_painted_regions() {
         let mut discontinuities = 0;
         let mut shared = 0;
         let mut actual = 0;
+        let mut cards = 0;
         let mut classes = [BTreeSet::new(), BTreeSet::new()];
         for material in &world.land_textures {
             for (role, id) in [Some(material.diffuse), material.normal]
@@ -91,6 +97,7 @@ fn installed_painted_regions() {
                     }
                 }
             } else if p.surface.flags & surf::BILLBOARD != 0 {
+                cards += p.vertices.len() / 4;
                 assert_eq!(p.vertices.len() / 4 * 6, p.indices.len());
                 for card in p.vertices.chunks_exact(4) {
                     assert!(card.iter().all(|v| v.pos == card[0].pos));
@@ -107,6 +114,7 @@ fn installed_painted_regions() {
             }
         }
         assert_eq!(actual, triangles);
+        assert_eq!(cards, tree_count);
         assert!(shared > 1000);
         for &(x0, x1, z0, z1, level) in &world.water {
             let (x, z) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);

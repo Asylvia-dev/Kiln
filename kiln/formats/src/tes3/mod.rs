@@ -2,6 +2,7 @@
 mod animation;
 mod archive;
 mod image;
+pub use image::water_heights;
 mod mesh;
 mod records;
 
@@ -15,7 +16,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const MASTER: &str = "Morrowind.esm";
 const ARCHIVE: &str = "Morrowind.bsa";
-const WATER: &str = r"textures\water\water00.dds";
+pub const WATER_SURFACE: &str = r"textures\water\water00.dds";
 const METRES_PER_UNIT: f32 = 0.9144 / 64.0;
 
 pub fn exterior(data: &Path) -> Result<Exterior> {
@@ -34,7 +35,7 @@ pub fn exterior(data: &Path) -> Result<Exterior> {
         .ok_or("missing lighthouse STAT/MODL")?;
     let mut assets = archive::Assets::open(data)?;
     let model =
-        mesh::decode(&assets.read(path)?).map_err(|e| format!("{ARCHIVE} / {path}: {e}"))?;
+        mesh::decode(&assets.archived(path)?).map_err(|e| format!("{ARCHIVE} / {path}: {e}"))?;
     let mut visual = Vec::new();
     for s in model.shapes {
         visual.extend(s.indices.chunks_exact(3).map(|t| {
@@ -95,7 +96,7 @@ pub fn region(data: &Path, centre: (i32, i32), radius: i32) -> Result<Region> {
     let mut mesh_errors = BTreeMap::new();
     let mut textures = BTreeMap::<String, Image>::new();
     let mut texture_errors = BTreeMap::new();
-    let mut texture_keys = BTreeSet::from([WATER.to_owned()]);
+    let mut texture_keys = BTreeSet::from([WATER_SURFACE.to_owned()]);
     for land in &survey.lands {
         for patch in &land.patches {
             for layer in &patch.layers {
@@ -131,10 +132,10 @@ pub fn region(data: &Path, centre: (i32, i32), radius: i32) -> Result<Region> {
     }
 
     let mut issues = Vec::new();
-    if let Some(e) = texture_errors.get(WATER) {
+    if let Some(e) = texture_errors.get(WATER_SURFACE) {
         issues.push(Issue {
             cell: centre,
-            asset: WATER.into(),
+            asset: WATER_SURFACE.into(),
             reason: format!("Morrowind water surface: {e}"),
         });
     }
@@ -230,7 +231,7 @@ mod tests {
         let mesh = &r.models[&rock.model];
         assert_eq!(mesh.shapes[0].indices.len(), 70 * 3);
         assert_eq!(mesh.collision.len(), 70); // this NIF lacks a RootCollisionNode
-        let water = &r.textures[WATER];
+        let water = &r.textures[WATER_SURFACE];
         assert_eq!((water.width, water.height), (128, 128));
         Ok(())
     }

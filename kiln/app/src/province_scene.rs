@@ -206,7 +206,9 @@ pub(crate) fn build(region: Region) -> Result<WorldData> {
         ],
         textures: vec![
             Arc::new(pixel([255; 4])),
-            Arc::new(water::normal(region.textures.get(water::SURFACE))),
+            Arc::new(water::normal(
+                region.textures.get(kiln_formats::tes3::WATER_SURFACE),
+            )),
         ],
         land_textures: Vec::new(),
         terrain: HashMap::new(),
@@ -259,10 +261,14 @@ pub(crate) fn build(region: Region) -> Result<WorldData> {
         };
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        let billboard = path
+            .split('#')
+            .next()
+            .is_some_and(|file| file.ends_with(".spt"));
         let vegetation = path.contains(r"\flora_")
             || path.contains(r"\plants\")
             || path.contains(r"\trees\")
-            || path.ends_with(".spt");
+            || billboard;
         for (index, shape) in model.shapes.into_iter().enumerate() {
             if shape.indices.is_empty() {
                 continue;
@@ -272,7 +278,7 @@ pub(crate) fn build(region: Region) -> Result<WorldData> {
                 lo = lo.min(Vec3::from(v.pos));
                 hi = hi.max(Vec3::from(v.pos));
             }
-            if path.ends_with(".spt") {
+            if billboard {
                 tree_cards(&mut p, &placements);
             } else {
                 p.mesh_key = Some((format!("{:?}/{path}", region.source), index));
