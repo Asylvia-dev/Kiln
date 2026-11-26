@@ -37,6 +37,8 @@ E picks the nearest eligible visible triangle within two metres of the eye. Pick
 
 `--interior-trip --shot shots/interiors-trader.png` walks from Riverwood's road, takes the Trader's Iron Mace, returns to Tamriel and saves. The writer exits before a fresh reader starts with `--load`. The reader checks the outdoor pose and re-enters the room to check inventory and world geometry. Matched GPU captures check that the mace disappears from view. F5 and F9 exercise an isolated slot. A third process starts directly in the saved room, holds its footing and walks back outside. Passing gate runs clean up their own saves. The screenshot command retains the outdoor save for play.
 
+WhiterunWorld uses the same door transition. Its exterior source shares the plugin, archives, index and decoded textures with Tamriel. The stream holds its own worldspace's LAND ownership and persistent-reference groups. The city draws the parent's distant scenery and its own placed objects, inherits default water, and honors its local water heights and flags for grass and distant water. The avatar remains equipped as the scene changes. A cold v1 load selects the saved WRLD before constructing collision, the worker and the avatar.
+
 ## Installed TES3 and TES4 exterior checks
 
 The `tes3` and `tes4` modules in `kiln-formats` read the Steam base masters and matching mesh archives. The two probe examples print the edition, data directory, plugin, archive, placement, face counts and seam measurements. The full `tools/check.sh` uses `MORROWIND_DATA` and `OBLIVION_DATA` for alternate installs. Pass each probe its title's data directory.

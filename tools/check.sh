@@ -41,6 +41,9 @@ SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats installed_
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app installed_inn_approaches_use_the_doors_xndp_faces -- --ignored
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app installed_embry_body_tracks_his_walk -- --ignored
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --npc-day
+echo "== Whiterun gate to the market, cold city reload and return to Tamriel"
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app sparse_city_tiles_mark_only_their_own_cells_ready -- --ignored --nocapture
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --whiterun-trip
 echo "== road crossing"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --road-crossing
 echo "== the whole road: Riverwood to Honningbrew Meadery and back, three times, through the streaming worker"

@@ -5,6 +5,7 @@
 //!   kiln-app --npc-day [--shot shots/npc-day.png]                     Embry's full day and the Trader return
 //!   kiln-app --start-hour H [--clock]                                start the daily simulation at H (0..23)
 //!   kiln-app --interior-trip [--shot shots/trader.png]               Riverwood door, pickup and fresh-process reload
+//!   kiln-app --whiterun-trip [--shot shots/whiterun-plains.png]      walk the gate, market and cold-load return
 //!   kiln-app --load <file>                                          resume a Kiln save
 //!   kiln-app --walk [--shot out.png]                                scripted movement test
 //!   kiln-app --seyda-neen-walk | --imperial-sewer-walk [--data DIR]   installed TES3/TES4 walks
@@ -68,6 +69,7 @@ mod interiors;
 mod interior_trip;
 mod resident;
 mod resident_actor;
+mod whiterun_trip;
 mod ragdoll;
 mod sword;
 mod tuning;
@@ -162,6 +164,9 @@ fn args() -> Args {
                     .unwrap_or_else(|| { eprintln!("--start-hour requires an integer from 0 to 23"); std::process::exit(2) });
                 i += 1;
             }
+            "--whiterun-trip" => a.trip = Some(interior_trip::Phase::CityParent),
+            "--whiterun-trip-enter" => a.trip = Some(interior_trip::Phase::CityEnter),
+            "--whiterun-trip-return" => a.trip = Some(interior_trip::Phase::CityReturn),
             "--interior-trip" => a.trip = Some(interior_trip::Phase::Parent),
             "--interior-trip-write" => a.trip = Some(interior_trip::Phase::Write),
             "--interior-trip-read" => a.trip = Some(interior_trip::Phase::Read),
@@ -248,7 +253,9 @@ fn args() -> Args {
     } else if a.check_textures {
         eprintln!("--check-textures requires --world morrowind or oblivion");
         std::process::exit(2);
-    } else if a.trip.is_some() { a.cell = (5, -11); a.radius = 1; }
+    } else if a.trip == Some(interior_trip::Phase::CityEnter) { a.cell = whiterun_trip::START_CELL; a.radius = 1; }
+    // Cold city restore uses the player's ordinary --load radius.
+    else if a.trip.is_some_and(|p| p != interior_trip::Phase::CityReturn) { a.cell = (5, -11); a.radius = 1; }
     else if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
     else if a.whiterun_bench { a.cell = (6, -3); a.radius = 1; }
     else if a.road_trip { a.cell = (5, -11); a.radius = 3; }
@@ -558,6 +565,10 @@ fn main() {
         interior_trip::launch(&data, a.shot.as_deref()).unwrap_or_else(|e| { eprintln!("FAIL interior trip: {e}"); std::process::exit(1) });
         return;
     }
+    if a.trip == Some(interior_trip::Phase::CityParent) {
+        whiterun_trip::launch(&data, a.shot.as_deref()).unwrap_or_else(|e| interiors::start_error("finish Whiterun trip", e));
+        return;
+    }
     let loaded = a.load.as_deref().map(save::Save::read).transpose().unwrap_or_else(|e| {
         eprintln!("Could not read Kiln save: {e}"); std::process::exit(1)
     });
@@ -569,10 +580,12 @@ fn main() {
         let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
         match interiors::Visits::open(f, &data, save) {
             Ok(v) => Some(v),
-            Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required Riverwood stop", e),
-            Err(e) => { eprintln!("kiln: Riverwood interactions unavailable: {e}"); None }
+            Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required place", e),
+            Err(e) => { eprintln!("kiln: Skyrim interactions unavailable: {e}"); None }
         }
     } else { None };
+    let files = visits.as_ref().map(|v| v.files_for(v.save.place).clone()).or(files);
+    let unopposed = visits.as_ref().is_some_and(|v| v.unopposed(v.save.place));
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
         let (centre, feet, yaw) = region_routes::player_start(files.as_ref().unwrap(), region).unwrap_or_else(|e| {
             eprintln!("Could not start a crossing in region {region:?}: {e}");
@@ -625,7 +638,8 @@ fn main() {
     let route_start = if matches!(a.trip, Some(interior_trip::Phase::Write | interior_trip::Phase::Resident)) {
         let wp = &road_trip::ROUTE[0];
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
-    } else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
+    } else if a.trip == Some(interior_trip::Phase::CityEnter) { Some(whiterun_trip::player_start(&ground)) }
+    else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
     let mut body = if let Some(saved) = &loaded {
         interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
@@ -1426,8 +1440,8 @@ fn main() {
     tune.value.apply_to(&mut body.tune);
     if a.road_bench { body.tune = DEFAULTS; }
     let stationary = a.road_play || a.road_bench || route_start.is_some();
-    let bandit = files.as_ref().filter(|_| !body.interior).and_then(|f| Bandit::load(f.archives(), &ground, &body, &cam, &tune.value, stationary));
-    if a.world.is_none() && !body.interior && bandit.is_none() {
+    let bandit = files.as_ref().filter(|_| !unopposed).and_then(|f| Bandit::load(f.archives(), &ground, &body, &cam, &tune.value, stationary));
+    if a.world.is_none() && !unopposed && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
     }
     // Skyrim's navigation meshes for the cells around you, so he can walk round a fence to you.
@@ -1445,8 +1459,8 @@ fn main() {
         let (g, q) = b.sword.pose(&b.rd, 1.0);
         sword::unplace(to_local(b.rd.origin, body.eye(1.0)), sword::view_basis(cam.yaw, cam.pitch), g, q)
     });
-    let resident = visits.as_ref().zip(files.as_deref()).map(|(v, f)|
-        resident::ResidentPlay::open(f, v, a.start_hour, a.show_clock, &tune.value)
+    let resident = visits.as_ref().map(|v|
+        resident::ResidentPlay::open(&v.tamriel, v, a.start_hour, a.show_clock, &tune.value)
     ).transpose().unwrap_or_else(|e| interiors::start_error("load Riverwood resident", e));
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
@@ -2049,7 +2063,7 @@ impl App {
                 };
                 let events = if let Some(b) = &mut self.bandit {
                     fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
-                } else if let Some(avatar) = self.avatar.as_mut().filter(|_| you.body.interior || self.files.is_none()) {
+                } else if let Some(avatar) = self.avatar.as_mut() {
                     avatar.tick(&mut you, &self.ground, &self.tune.value, DT)
                 } else { Vec::new() };
                 for e in events { self.feedback(e); }
@@ -2110,6 +2124,9 @@ impl ApplicationHandler for App {
         } else {
             let w = self.world.take().expect("initial exterior");
             gpu.set_chunk(self.initial.centre, uploader.prepare(&w));
+            if self.visits.as_ref().is_some_and(|v| v.unopposed(v.save.place)) {
+                self.avatar = self.indoor_avatar(&mut gpu);
+            }
         }
         if self.static_bench {
             let files = files.expect("Skyrim replay needs exterior files");
@@ -2213,7 +2230,7 @@ impl ApplicationHandler for App {
                                         self.swing.tune = self.tune.value.swing;
                                         self.cut_aim = Default::default();
                                         self.last_pose = kiln_core::swing::guard();
-                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.body.interior || self.files.is_none()) {
+                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
                                             a.enter(&self.ground, &self.body, &self.cam);
                                         }
                                         if let Some(b) = &mut self.bandit {
@@ -2288,7 +2305,7 @@ impl ApplicationHandler for App {
                         player.draw(&s.gpu, &pose, feet, yaw, !self.body.third, self.body.fly);
                     }
                 }
-                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.body.interior || self.files.is_none()) {
+                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
                     let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
                     avatar.draw(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha);
                 }
