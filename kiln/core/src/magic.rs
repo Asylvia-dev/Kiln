@@ -146,7 +146,7 @@ pub struct MagicTune {
 
 impl Default for MagicTune {
     fn default() -> Self {
-        Self { mass_kg: 0.45, splash_impulse_ratio: 0.5, regen_fraction_s: 0.03, regen_delay_ticks: 60 }
+        Self { mass_kg: 2.24, splash_impulse_ratio: 0.5, regen_fraction_s: 0.03, regen_delay_ticks: 60 }
     }
 }
 

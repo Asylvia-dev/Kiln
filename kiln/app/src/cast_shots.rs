@@ -64,12 +64,12 @@ impl Recorder {
                 hud::stamp(&mut rgba,w,h,&panel.rects(w as f32,h as f32));
                 gpu::write_png(&self.path,w,h,&rgba)?;
             }
-            if first && stage == 2 {
+            if first {
                 if let Some(n) = std::env::var("KILN_BENCH").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0) {
-                    println!("kiln: identical impact pose, effects on");
+                    println!("kiln: identical {name} pose, effects on");
                     self.gpu.bench(&cam,w,h,n);
                     self.gpu.set_spell_frame(&gpu::SpellFrame::default());
-                    println!("kiln: identical impact pose, effects off");
+                    println!("kiln: identical {name} pose, effects off");
                     self.gpu.bench(&cam,w,h,n);
                     live_magic::present(&self.gpu,cast,b,Some(&drawn),alpha);
                 }

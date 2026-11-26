@@ -163,7 +163,7 @@ impl IndoorAvatar {
     }
 }
 
-fn third_person_camera(ground: &Collision, eye: Vec3, desired: Vec3) -> Vec3 {
+pub(crate) fn third_person_camera(ground: &Collision, eye: Vec3, desired: Vec3) -> Vec3 {
     let arm = desired - eye;
     let Some(dir) = arm.try_normalize() else { return eye };
     let Some(distance) = ground.raycast_distance(eye, dir, arm.length()) else { return desired };

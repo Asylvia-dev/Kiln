@@ -23,28 +23,21 @@ pub fn load_art(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, records: &M
 impl LiveMagic {
     pub fn tick(&mut self, bandit: Option<&mut Bandit>, avatar: Option<&mut crate::interiors::IndoorAvatar>,
         you: &mut fight::You, ground: &crate::Collision, tune: &crate::tuning::Tuning, cam: &Camera) -> Vec<fight::Event> {
-        let mut eye = you.body.eye(1.);
-        if you.body.third { eye = chase_eye(eye, cam, self.shoulder); }
+        let eye = you.body.eye(1.);
+        let eye = if you.body.third {
+            let desired = chase_eye(eye, cam, self.shoulder);
+            if you.body.interior { crate::interiors::third_person_camera(ground, eye, desired) } else { desired }
+        } else { crate::player_body::first_eye(eye, cam.yaw, cam.pitch) };
         let events = if let Some(b) = bandit {
-            let aim = aim(&self.cast, b, eye, cam);
+            let aim = aim(&self.cast, Some(b), ground, eye, cam);
             self.cast.tick(b, you, ground, tune, aim)
         } else if let Some(avatar) = avatar.filter(|_| you.body.interior) {
-            let d = cam.dir();
-            let gaze = V3::from_arr([d.x, -d.z, d.y]);
-            let aim = if self.cast.caster.hands.iter().any(|h| matches!(h.equipped(), Equipped::Spell(_))) {
-                let distance = ground.raycast_distance(eye, d, 16.).unwrap_or(16.);
-                self.aim_at(eye + d * distance, gaze)
-            } else { [gaze; 2] };
+            let aim = aim(&self.cast, None, ground, eye, cam);
             self.cast.tick_indoor(avatar, you, ground, tune, aim)
         } else { Vec::new() };
         self.previous_shoulder = self.shoulder;
         self.shoulder += (shoulder_side(&self.cast) - self.shoulder) * 0.18;
         events
-    }
-
-    fn aim_at(&self, at: Vec3, gaze: V3) -> [V3; 2] {
-        let target = to_local(self.cast.origin, at);
-        self.cast.palms.map(|p| if p.aim.len_sq() > 0. { (target - p.palm).norm_or(gaze) } else { gaze })
     }
 
     pub fn load(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
@@ -70,21 +63,34 @@ pub fn chase_eye(eye: Vec3, cam: &Camera, shoulder: f32) -> Vec3 {
 fn render_vec(v: V3) -> Vec3 { Vec3::new(v.x, v.z, -v.y) }
 
 /// Gaze selects a point, while the posed palms provide the real release directions and origins.
-pub fn aim(cast: &Casting, b: &Bandit, eye: Vec3, cam: &Camera) -> [V3; 2] {
+pub fn aim(cast: &Casting, bandit: Option<&Bandit>, ground: &crate::Collision, eye: Vec3, cam: &Camera) -> [V3; 2] {
     let d = cam.dir();
     let gaze = V3::from_arr([d.x, -d.z, d.y]);
-    let eye_local = to_local(b.rd.origin, eye);
     if cast.caster.hands.iter().all(|h| !matches!(h.equipped(), Equipped::Spell(_))) { return [gaze; 2]; }
-    // Converge at the depth of the capsule crossed by the sightline. The physical
-    // sweep from the shoulder still decides whether scenery intervenes.
-    let end = eye_local + gaze * 40.;
+    // A chase camera and a palm are metres apart. Both aim at the surface the
+    // player can see. The launch sweep can still hit something beside the hand.
     let mut depth = 40.0f32;
-    for (p, bone) in b.rd.phys.bodies.iter().zip(&b.rd.body_bone) {
-        if bone.is_none() { continue; }
-        let (ray, limb) = kiln_core::physics::closest_between_segments(eye_local, end, p.world_point(p.cap_a), p.world_point(p.cap_b));
-        if (ray - limb).len_sq() <= p.radius * p.radius {
-            depth = depth.min((ray - eye_local).dot(gaze).max(0.8));
+    if let Some(b) = bandit {
+        let from = to_local(b.rd.origin, eye);
+        let end = from + gaze * depth;
+        for (p, bone) in b.rd.phys.bodies.iter().zip(&b.rd.body_bone) {
+            if bone.is_none() { continue; }
+            let (ray, limb) = kiln_core::physics::closest_between_segments(from, end, p.world_point(p.cap_a), p.world_point(p.cap_b));
+            if (ray - limb).len_sq() <= p.radius * p.radius {
+                depth = depth.min((ray - from).dot(gaze));
+            }
         }
+    }
+    // Walk short ray segments through the triangle grid. A long diagonal
+    // bounding box would collect the intervening village for each aiming hand.
+    let mut from = 0.;
+    while from < depth {
+        let step = (depth - from).min(4.);
+        if let Some(hit) = ground.raycast_distance(eye + d * from, d, step) {
+            depth = from + hit;
+            break;
+        }
+        from += step;
     }
     let at = to_local(cast.origin, eye) + gaze * depth;
     cast.palms.map(|p| if p.aim.len_sq() > 0. { (at - p.palm).norm_or(gaze) } else { gaze })

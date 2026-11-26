@@ -39,8 +39,9 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         let t = kiln_core::tune::DEFAULTS;
+        let magic = kiln_core::magic::MagicTune::default();
         use kiln_core::tune::*;
-        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0, fight: Default::default(), projectile_mass_kg: 2.24, splash_impulse_ratio: 0.5, regen_fraction_s: 0.03, regen_delay_s: 1.0 }
+        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0, fight: Default::default(), projectile_mass_kg: magic.mass_kg, splash_impulse_ratio: magic.splash_impulse_ratio, regen_fraction_s: magic.regen_fraction_s, regen_delay_s: magic.regen_delay_ticks as f32 * crate::DT }
     }
 }
 

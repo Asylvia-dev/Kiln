@@ -8,7 +8,7 @@ use kiln_formats::{bsa::Archives, esm::Plugin, magic::MagicRecords};
 use std::{error::Error, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Trial { Cast, Hold, Dual, Lethal }
+enum Trial { Cast, Hold, Dual, Lethal, Splash }
 
 struct Frame {
     parts: Vec<(V3, V3)>, // position and linear momentum, measured after all impacts
@@ -73,6 +73,7 @@ impl Scene<'_> {
         let mut seeds = Vec::new();
         let mut deaths = 0;
         let mut restarts = 0;
+        let mut sight = None;
         let restart_wait = if trial == Trial::Lethal { (t.fight.restart * 60.0).ceil() as usize } else { 0 };
         for k in 0..release + 28 + restart_wait {
             if k == 0 {
@@ -95,10 +96,25 @@ impl Scene<'_> {
             let target_pos = to_local(casting.origin, b.rd.origin) + target.x;
             let eye = to_local(casting.origin, body.eye(1.0));
             let view = (target_pos - eye).norm_or(V3::Y);
-            let yaw = (-view.x).atan2(view.y);
-            let pitch = view.z.asin();
-            let cam = crate::Camera { pos: body.eye(1.0), yaw, pitch, fov_y: 70f32.to_radians() };
-            let mut aim = crate::live_magic::aim(&casting, &b, cam.pos, &cam);
+            let (yaw, pitch) = if trial == Trial::Splash { (self.yaw, -34f32.to_radians()) }
+                else { ((-view.x).atan2(view.y), view.z.asin()) };
+            let mut cam = crate::Camera { pos: body.eye(1.0), yaw, pitch, fov_y: 70f32.to_radians() };
+            if trial == Trial::Splash {
+                cam.pos = crate::live_magic::chase_eye(cam.pos, &cam, crate::live_magic::shoulder_side(&casting));
+            }
+            let mut aim = crate::live_magic::aim(&casting, Some(&b), self.ground, cam.pos, &cam);
+            if trial == Trial::Splash && k == release {
+                let d = cam.dir();
+                let distance = self.ground.raycast_distance(cam.pos, d, 40.0).expect("Riverwood ground under crosshair");
+                let point = to_local(casting.origin, cam.pos + d * distance);
+                let palm = casting.palms[0].palm;
+                let miss = (point - palm).cross(aim[0]).len();
+                let far = (to_local(casting.origin, cam.pos + d * 40.0) - palm).norm_or(V3::Y);
+                let far_miss = (point - palm).cross(far).len();
+                assert!(miss < 0.005 && far_miss > 0.25,
+                    "charged socket's ray misses crosshair by {miss:.3} m (40 m plane misses by {far_miss:.3} m)");
+                sight = Some((point, far_miss));
+            }
             if trial == Trial::Dual { aim[1] = V3::Z; }
             body.tick(self.ground, 0.0, 0.0, yaw, 0);
             let hp_before = b.fight.as_ref().unwrap().foe.health.hp;
@@ -115,7 +131,7 @@ impl Scene<'_> {
                 assert_eq!(casting.caster.magicka.to_bits(), pool.to_bits());
             }
             if k == release {
-                let n = match trial { Trial::Cast | Trial::Lethal => 1, Trial::Hold => 0, Trial::Dual => 2 };
+                let n = match trial { Trial::Cast | Trial::Lethal | Trial::Splash => 1, Trial::Hold => 0, Trial::Dual => 2 };
                 assert_eq!(casting.bolts.len(), n, "each successful release must begin in free flight");
                 assert!((casting.caster.magicka - (pool - n as f32 * spell.cost())).abs() < 0.001);
                 for (i, bolt) in casting.bolts.iter().enumerate() {
@@ -156,6 +172,34 @@ impl Scene<'_> {
                 bits.extend(bolt.body().v.arr().map(f32::to_bits));
             }
             for burst in casting.bursts.iter().filter(|burst| burst.age_ticks == 0) {
+                if trial == Trial::Splash {
+                    let (point, far_miss) = sight.expect("sight recorded on release");
+                    let contact = burst.impact.point;
+                    let position = casting.origin + Vec3::new(point.x, point.z, -point.y);
+                    let floor = |dx: f32, dz: f32| self.ground.floor(position.x + dx, position.y + 0.2, position.z + dz);
+                    let normal = kiln_core::m::v3(floor(-0.025, 0.0) - floor(0.025, 0.0),
+                        floor(0.0, 0.025) - floor(0.0, -0.025), 0.05).norm_or(V3::Z);
+                    let dir = burst.direction;
+                    let incidence = dir.dot(normal).abs();
+                    assert!(incidence > 0.3, "ground trial requires a non-grazing floor hit");
+                    // A finite sphere contacts a plane r*cot(theta) before the centreline hit.
+                    // Require the actual burst (including hand motion) to land within that
+                    // footprint, allowing 2 cm for local triangle slope changes.
+                    let radius = casting.catalog[0].ingredient.missile.radius;
+                    let sphere_offset = radius * (1.0 - incidence * incidence).max(0.0).sqrt() / incidence;
+                    let miss = (contact - point).len();
+                    assert!(miss <= sphere_offset + 0.02,
+                        "actual burst misses sighted floor by {miss:.3} m (sphere offset {sphere_offset:.3} m)");
+                    assert_eq!(burst.impact.hits.len(), 1);
+                    let hit = &burst.impact.hits[0];
+                    let fire = spell.effects()[0];
+                    assert!(!hit.direct && hit.amounts == [(fire.id, fire.kind, fire.magnitude)]);
+                    let loss = hp_before - b.fight.as_ref().unwrap().foe.health.hp;
+                    assert_eq!(loss, fire.magnitude);
+                    println!("PASS Riverwood floor splash: burst {miss:.3} m from shoulder-camera crosshair, sphere offset {sphere_offset:.3} m. Old 40 m ray misses the sighted point by {far_miss:.3} m. Fire alone took {loss:.0} HP.");
+                    hits += 1;
+                    continue;
+                }
                 for hit in &burst.impact.hits {
                     assert!(hit.direct, "expected the bolt to hit a limb directly at tick {k}: {hit:?}");
                     let name = &b.rd.names[hit.body];
@@ -187,11 +231,12 @@ impl Scene<'_> {
             trace.frames.push(Frame { parts, drawn, bits });
         }
         if let Some(r) = recorder { r.finish()?; }
-        assert_eq!(hits, usize::from(trial != Trial::Hold), "each directly aimed cast must hit exactly once");
+        assert_eq!(hits, usize::from(trial != Trial::Hold), "each aimed cast must affect the bandit exactly once");
         if trial != Trial::Hold { assert!(airborne >= 2, "must sweep through multiple flight ticks"); }
         if trial != Trial::Dual { assert!(sword_started, "right sword must strike while the left spell fires"); }
         if trial == Trial::Lethal { assert_eq!((deaths, restarts), (1, 1), "one death and normal round restart"); }
         if trial == Trial::Cast { assert_eq!(deaths, 0, "the stagger measurement requires a living fighter"); }
+        if trial == Trial::Splash { assert_eq!(b.fight.as_ref().unwrap().foe.health.hp, t.fight.damage.max - spell.effects()[0].magnitude); }
         if trial == Trial::Dual {
             fight::restart(&mut b, self.ground, &t);
             casting.reset();
@@ -268,6 +313,7 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3, shots
     assert!(visible >= 0.10, "drawn limb displaced {visible:.3} m within ten ticks");
     scene.trace(Trial::Dual, None)?;
     scene.trace(Trial::Lethal, None)?;
+    scene.trace(Trial::Splash, None)?;
     println!("PASS left composed spell and right sword: one impulse, {peak:.3} m forward versus the matched unstruck limb. {words} identical trace words.");
     println!("PASS living bandit's drawn bone moved {visible:.3} m against control within ten ticks. A lethal cast drops his sword and restarts one round.");
     println!("PASS both hands charge, aim and pay for independent bolts. Between-tick tap consumes no magicka.");

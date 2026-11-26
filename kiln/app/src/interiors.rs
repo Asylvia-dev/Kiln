@@ -2,7 +2,7 @@
 //! used owns the destination transform, in the other place's coordinate frame.
 mod play;
 mod avatar;
-pub(crate) use avatar::IndoorAvatar;
+pub(crate) use avatar::{third_person_camera, IndoorAvatar};
 pub(crate) use play::restored_body;
 
 use crate::save::{Place, Save};

@@ -6,7 +6,7 @@ Newest first. One entry per real choice, with the reason.
 
 The window queues equipment and mouse edges in order. The fixed tick poses each hand, samples the palm and launches its equipped recipe on release. This keeps a short click distinct from a charged cast and preserves the physical sword in the other hand. The spellmaker pauses the encounter while the player compares cost and chooses equipment.
 
-For the first playable trial Kiln assigns the fire carrier enough momentum to reproduce the existing ragdoll shove. The proof compares the same moving opponent and sword inputs with and without the bolt. Standing balance depends on the character's stance and velocity, so the acceptance distance is a game feel choice measured on Kiln's tracked body. [Hof, Gazendam and Sinke, The condition for dynamic stability](https://pubmed.ncbi.nlm.nih.gov/15519333/)
+For the first playable trial Kiln uses 2.24 kg as the effective carrier mass. At Fireball’s installed speed this transfers 80.01 N·s, reproducing the existing ragdoll shove. The torso moved 24.9 cm relative to the unstruck control within ten ticks. The proof compares the same moving opponent and sword inputs with and without the bolt. Standing balance depends on the character's stance and velocity, so the acceptance distance is a game feel choice measured on Kiln's tracked body. [Hof, Gazendam and Sinke, The condition for dynamic stability](https://pubmed.ncbi.nlm.nih.gov/15519333/)
 
 ## 2026-11-26 — Keep the placed reference when taking an item
 
