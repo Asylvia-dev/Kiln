@@ -53,11 +53,11 @@ const PARALLAX: f32 = 0.03;
 const GRASS_TILE: f32 = 16.0;
 pub const GRASS_FAR: f32 = GRASS_REACH;
 /// Timestamp marks per frame and frames profiled per bench.
-const PROF_MARKS: usize = 9;
+const PROF_MARKS: usize = 10;
 const PROF_FRAMES: usize = 64;
 /// Queries per profiled frame: resolves must start on 256-byte boundaries.
 const PROF_STRIDE: usize = 32;
-const PROF_NAMES: [&str; PROF_MARKS - 1] = ["sky + grass cull", "shadows", "g-buffer", "ao + lighting", "water", "spells", "taa", "bloom + tonemap"];
+const PROF_NAMES: [&str; PROF_MARKS - 1] = ["sky + grass cull", "shadows", "g-buffer", "ao", "lighting", "water", "spells", "taa", "bloom + tonemap"];
 
 struct Prof {
     set: wgpu::QuerySet,
@@ -2445,12 +2445,16 @@ impl Gpu {
             pass.set_pipeline(&self.blur);
             pass.set_bind_group(0, &t.blur_bg, &[]);
             pass.dispatch_workgroups(hw.div_ceil(8), hh.div_ceil(8), 1);
+        }
+        mark(&mut enc, 4);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.light);
             pass.set_bind_group(0, &t.light_bg, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
 
-        mark(&mut enc, 4);
+        mark(&mut enc, 5);
         if debug_bits() & 64 == 0 && (self.far_water.is_some() || self.chunks.values().any(|ch| ch.parts.iter().any(|p| p.water))) {
             enc.copy_texture_to_texture(t.hdr_tex.as_image_copy(), t.hdr_copy_tex.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2477,9 +2481,9 @@ impl Gpu {
             }
         }
 
-        mark(&mut enc, 5);
-        self.spells.draw(&mut enc, t);
         mark(&mut enc, 6);
+        self.spells.draw(&mut enc, t);
+        mark(&mut enc, 7);
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.taa);
@@ -2499,7 +2503,7 @@ impl Gpu {
             pass.set_bind_group(0, bg, &[]);
             pass.draw(0..3, 0..1);
         };
-        mark(&mut enc, 7);
+        mark(&mut enc, 8);
         for i in 0..BLOOM_LEVELS {
             full_pass(&mut enc, &t.bloom_mips[i], wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.down, &t.down_bg[cur][i]);
         }
@@ -2507,7 +2511,7 @@ impl Gpu {
             full_pass(&mut enc, &t.bloom_mips[i - 1], wgpu::LoadOp::Load, &self.up, &t.up_bg[i]);
         }
         full_pass(&mut enc, target, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.tonemap, &t.tone_bg[cur]);
-        mark(&mut enc, 8);
+        mark(&mut enc, 9);
         if let Some((p, base)) = prof {
             enc.resolve_query_set(&p.set, base as u32..(base + PROF_MARKS) as u32, &p.resolve, base as u64 * 8);
         }

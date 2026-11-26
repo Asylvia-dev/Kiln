@@ -72,6 +72,7 @@ mod hud;
 mod save;
 mod interiors;
 mod interior_trip;
+mod interior_lights;
 mod resident;
 mod resident_actor;
 mod whiterun_trip;
@@ -114,6 +115,7 @@ struct Args {
     start_hour: u8,
     show_clock: bool,
     trip: Option<interior_trip::Phase>,
+    interior_lights: bool,
     cell: (i32, i32),
     radius: i32,
     spawn: Option<(f32, f32)>,
@@ -151,7 +153,7 @@ fn args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args {
         cell: (5, -11), radius: 3, spawn: None,
-        start_hour: 12, show_clock: false, load: None, trip: None, data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
+        start_hour: 12, show_clock: false, load: None, trip: None, interior_lights: false, data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
         world: None, check_textures: false,
         road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
@@ -173,6 +175,7 @@ fn args() -> Args {
             "--whiterun-trip" => a.trip = Some(interior_trip::Phase::CityParent),
             "--whiterun-trip-enter" => a.trip = Some(interior_trip::Phase::CityEnter),
             "--whiterun-trip-return" => a.trip = Some(interior_trip::Phase::CityReturn),
+            "--interior-lights" => a.interior_lights = true,
             "--interior-trip" => a.trip = Some(interior_trip::Phase::Parent),
             "--interior-trip-write" => a.trip = Some(interior_trip::Phase::Write),
             "--interior-trip-read" => a.trip = Some(interior_trip::Phase::Read),
@@ -493,6 +496,11 @@ fn main() {
         None => world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA."),
     };
     println!("kiln: reading {}", data.display());
+    if a.interior_lights {
+        interior_lights::run(&data, a.shot.as_deref(), a.size.unwrap_or((1600, 900)))
+            .unwrap_or_else(|e| interiors::start_error("check placed interior lights", e));
+        return;
+    }
     if a.whiterun_view {
         let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-view.png"));
         if let Err(e) = whiterun::views(&data, out, a.size.unwrap_or((1600, 900))) {
