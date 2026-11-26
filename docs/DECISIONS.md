@@ -12,6 +12,22 @@ A player can stop on a steep bank before ever reaching a building. Load the nine
 
 Keep record layout, archive lookup and mesh decoding in each title's reader. The two readers share native height grids, object-local visual and collision triangles, and separate fields for the source game, world, plugin and local identity. The app places that data and converts it to metres before it enters Kiln's existing triangle collision. The full gate requires all three installs so a missing province cannot be reported as a passing walk. The quick gate remains install-free.
 
+## 2026-11-26 — Walking bodies move smoothly between ticks
+
+- **Cause, measured.** A smoothness check walked and sprinted a straight, open course on Riverwood's ground, drawn at an uneven 144 Hz. On master the chest, hands and held sword jumped 2–3 m/s from one frame to the next at every stride, the same amount in view and in the world. The hips took each tick's "lowest the legs need" as it came, so a trailing boot planting farther or lower than the last one dropped the whole rig in one tick. A spring on the torso alone smoothed the view, but the hips still snapped.
+- **Fix.** The hips settle toward what every boot needs through a critically damped spring (`body.hip_spring`, 16 rad/s).
+  - A swinging boot counts at the spot where it will plant: the usual stride ahead of where the body will then be, at that spot's ground height.
+  - The hips aim 5 cm lower than that landing needs (`body.landing_margin`), never more than a 0.2 m crouch, so they are already low when the boot plants.
+  - A planted boot still reaches its ground: if the spring is behind, the hips go straight to it. The planted-boot check stays at 0.0 mm.
+  - A first version counted the landing at the spot itself, not relative to where the body would be. It left both bodies walking 19 cm low; the stride ahead is what fixed that. Hips now ride 0.82 m above the feet against master's 0.88, and the bandit's 0.88 against 0.90.
+- **Turning the camera.** The physical sword is placed on the 60 Hz tick while the camera turns every frame, so the blade lagged and caught up on each tick when you looked around. The drawn sword (and the hand on it) is now carried through the aim's change since the tick, about the eye. Physics is unchanged.
+- **The bandit's facing** was drawn at the tick value while his feet were interpolated. It is now interpolated too, which removed a 1.3 m/s jolt in his walk.
+- **Result.** Measured in view and as the third-person camera sees you:
+  - Walking, sprinting and looking around on even ground: at most 0.33 m/s of frame-to-frame jolt, against 2.1–2.6 m/s on master.
+  - His approach: 0.10 m/s, against 1.34.
+  - The check fails above 0.4 m/s. It stops measuring if the ground blocks you, because a wall stopping the body is a real jolt.
+- **Not solved: a big step down.** On a 0.45 m step the jolt is 1.94 m/s, against 4.09 on master. The capsule drops in one tick and the eye eases after it. The boot that plants below then needs the hips at once, and they carry the hands with them. The check reports this course as NOTE, not PASS or FAIL. Easing the camera by what the legs can reach, or delaying the plant until the leg reaches, are the candidate fixes.
+
 ## 2026-11-26 — The bandit fights with the player's own sword system
 
 - **The same machinery, an AI on the inputs.** He has the core's movement for his feet, the installed clips through a second `PlayerBody` in the bandit's armour, the same `Swing` state machine and a second physical `Sword` in the same physics world. His mind (`core/src/ai.rs`) only presses, releases and blocks, as a mouse would. A separate enemy combat system would drift from the player's in feel and in physics.
@@ -29,7 +45,7 @@ Keep record layout, archive lookup and mesh decoding in each title's reader. The
 - **A powered ragdoll that tracks the clip, drawn from the clip while he is steady.** His physical body follows the animated pose through stiffer drives (`Ragdoll::track`), so blades meet the body he shows. A blow softens the drives as before. The drawn body blends to the physical one while he is soft, so a stagger reads through physics, and fully when he dies limp. Drawing the ragdoll at all times put 18 capsules' lag and foot slide on screen during every cut.
 - **The player's body is kinematic capsules.** Copies of his own capsules follow your drawn skeleton by velocity. That gives his blade something to land on without simulating the player's body. Your sword already lived in his world, so blade-on-blade contact is one more pair.
 - **One damage rule.** Damage is impulse above a floor, times a zone multiplier (head 1.7, torso 1, leg 0.7, arm 0.6, hand 0.35), capped at 45% of health per blow. Measured with both fighters standing still: your cuts on him reach 6–30 N·s and his on you 6–23 N·s. His blade stops dead on your kinematic capsules while yours meets a ragdoll that gives, and the two land on similar scales. It is latched per strike so a blade resting on a body counts once. A blow of 16 N·s or a heavy staggers either fighter. At zero health the fight restarts 4 s later.
-- **Measured:** at 1.45 m his cuts and overheads meet a raised guard. From 1.2 m in, a downward cut or overhead can pass it, and a thrust slips under a high guard. His strike distance is therefore 1.45 m and thrusts are 12% of his attacks.
+- **Measured:** at 1.45 m his cuts and overheads meet a raised guard. From 1.2 m in, a downward cut or overhead can pass it, and a thrust slips under a high guard. His strike distance is therefore 1.45 m and thrusts are 12% of his attacks. While guarding he watches your sword arm, 1.8 m up (`bandit.guard_height`), so his raised blade sits where your level cuts arrive. Watching your chest, as for his own cuts, left most of your cuts passing over his guard to his head: 6% met his blade, against 50% at 1.8 m.
 - **No pathfinding yet.** He walks straight at you, so a fence between you stops him. The scripted fights are staged along open ground. Beyond `bandit.aggro` (12 m) he lets you go and waits where he is, so the road out of Riverwood stays quiet.
 
 ## 2026-11-26 — Prove the whole road against one direct load, and time it separately

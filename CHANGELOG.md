@@ -4,6 +4,7 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- On even ground, walking, sprinting and looking around are smooth: your body and sword no longer jump with every stride or lag behind as you turn, and the bandit walks and turns without jerks. Stepping down a big ledge still jolts, though less than before.
 - Run `--magic` to see what a fire-and-frost spell costs, how hard it hits the Riverwood bandit and which effect reaches a second target.
 - Kiln can replay a walk up to Seyda Neen’s lighthouse and the Imperial Prison sewer exit using the terrain and walls from your installed games.
 - The bandit fights back. He closes in, circles at sword's length and attacks with the same cuts, thrust and overhead as you. Each attack has a wind-up you can read, and its direction and timing vary.

@@ -22,6 +22,10 @@ struct Input {
     hold: bool,
     /// Middle mouse: the jab.
     jab: bool,
+    /// Hold Shift.
+    sprint: bool,
+    /// Look this way instead of at him.
+    face: Option<f32>,
 }
 
 struct Player {
@@ -114,21 +118,37 @@ impl Arena<'_> {
         let you = p.body.feet(1.0);
         let d = his - you;
         if d.length() > 0.05 { p.yaw = (-d.x).atan2(-d.z); }
-        p.body.tick(self.ground, inp.mx, inp.mz, p.yaw, 0);
-        let mut you = You { body: &mut p.body, swing: &mut p.swing, cut_aim: &mut p.aim, last_pose: &mut p.last, landed: &mut p.landed, cam_yaw: p.yaw, cam_pitch: 0.0, sprint_held: false };
+        if let Some(yaw) = inp.face { p.yaw = yaw; }
+        p.body.tick(self.ground, inp.mx, inp.mz, p.yaw, if inp.sprint { kiln_core::player::FLAG_SPRINT } else { 0 });
+        let mut you = You { body: &mut p.body, swing: &mut p.swing, cut_aim: &mut p.aim, last_pose: &mut p.last, landed: &mut p.landed, cam_yaw: p.yaw, cam_pitch: 0.0, sprint_held: inp.sprint };
         fight::tick(&mut self.b, &mut you, self.ground, &self.tune, DT)
     }
 
     fn frame(&self, p: &Player) -> Frame {
+        self.frame_at(p, 1.0)
+    }
+
+    /// What the window would draw `alpha` of the way from the last tick toward the next.
+    fn frame_at(&self, p: &Player, alpha: f32) -> Frame {
         let b = &self.b;
-        let (g, q) = b.sword.pose(&b.rd, 1.0);
-        let feet = p.body.feet(1.0);
-        let yaw = player_body::heading(p.aim.render(sword::view_basis(p.yaw, 0.0), 1.0));
-        let (pose, _) = b.player.as_ref().unwrap().pose(feet, yaw, b.rd.origin, g, q, 1.0);
+        let d = fight::you_drawn(b, &p.body, &p.aim, p.yaw, 0.0, alpha, true).expect("player body");
         let f = self.fight();
-        let (his, his_feet, his_yaw) = f.draw_pose(&b.rd, 1.0);
-        let (hg, hq) = f.foe.sword.pose(&b.rd, 1.0);
-        Frame { you: (pose, feet, yaw, sword::mesh_model(b.rd.model(), g, q)), him: (his, his_feet, his_yaw, sword::mesh_model(b.rd.model(), hg, hq)) }
+        let (his, his_feet, his_yaw) = f.draw_pose(&b.rd, alpha);
+        let (hg, hq) = f.foe.sword.pose(&b.rd, alpha);
+        Frame { you: (d.pose, d.feet, d.yaw, sword::mesh_model(b.rd.model(), d.sword.0, d.sword.1)), him: (his, his_feet, his_yaw, sword::mesh_model(b.rd.model(), hg, hq)) }
+    }
+
+    /// Advances by one rendered frame of `dt` seconds exactly as the window does: whole 60 Hz
+    /// ticks as they fall due, then the fraction of the next tick that the frame draws at.
+    fn render_step(&mut self, p: &mut Player, inp: Input, dt: f32) -> f32 {
+        // The camera turns on every frame, between ticks as well.
+        if let Some(yaw) = inp.face { p.yaw = yaw; }
+        p.body.acc += dt;
+        while p.body.acc >= DT {
+            p.body.acc -= DT;
+            self.step(p, inp);
+        }
+        p.body.acc / DT
     }
 
     /// His body's centre of mass: height above his feet, and how far it strays from the pose
@@ -144,7 +164,7 @@ impl Arena<'_> {
 
 /// Films the fight from the side, tiled four across.
 /// `orbit` turns the camera from the side (0) toward your back; None films from your own eye.
-fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &str, orbit: Option<f32>) {
+fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &str, orbit: Option<f32>, focus: Option<bool>) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, force_fallback_adapter: false })).expect("no GPU adapter");
     let mut g = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
@@ -165,8 +185,14 @@ fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &
         for (k, id) in foe.sword_ids.iter().enumerate() { g.update_dynamic(*id, &mesh.parts[k].0, f.him.3); }
         let cam = match orbit {
             Some(orbit) => {
-                let mid = (f.you.1 + f.him.1) * 0.5;
-                let across = (f.him.1 - f.you.1).with_y(0.0).normalize_or(Vec3::X);
+                // Between the two of you, or beside one of you, square to the way he faces.
+                let (mid, across) = match focus {
+                    None => ((f.you.1 + f.him.1) * 0.5, (f.him.1 - f.you.1).with_y(0.0).normalize_or(Vec3::X)),
+                    Some(you) => {
+                        let (feet, yaw) = if you { (f.you.1, f.you.2) } else { (f.him.1, f.him.2) };
+                        (feet, Vec3::new(-yaw.sin(), 0.0, -yaw.cos()))
+                    }
+                };
                 let side = Vec3::new(across.z, 0.0, -across.x);
                 let eye = mid + (side * orbit.cos() - across * orbit.sin()) * 2.8 + Vec3::Y * 1.35;
                 let to = mid + Vec3::Y * 1.0 - eye;
@@ -186,6 +212,198 @@ fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &
 }
 
 fn verdict(pass: bool) -> &'static str { if pass { "PASS" } else { "FAIL" } }
+
+/// The largest change of velocity from one rendered frame to the next (m/s), and the frame where
+/// it happens. Smooth motion changes velocity a little each frame; a part that updates only on
+/// the 60 Hz tick, or snaps, jumps by its whole speed.
+fn jolt(series: &[(f32, Vec3)]) -> (f32, usize) {
+    let v: Vec<Vec3> = series.windows(2).map(|w| (w[1].1 - w[0].1) / w[1].0).collect();
+    v.windows(2).enumerate().map(|(i, w)| ((w[1] - w[0]).length(), i + 2)).fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+}
+
+/// Render frame lengths around 144 Hz with an uneven cadence, as a real window sees them.
+fn frame_dt(k: usize) -> f32 {
+    (5.5 + 3.0 * ((k as f32 * 0.618_034) % 1.0)) / 1000.0
+}
+
+/// Where the tracked parts are drawn: your hands and blade tip seen from your eye, your chest in
+/// the world, and his chest, sword hand and blade tip in the world.
+fn tracked(a: &Arena, p: &Player, alpha: f32) -> [Vec3; 11] {
+    let f = a.frame_at(p, alpha);
+    let ch = a.b.player.as_ref().unwrap().character();
+    let bone = |n: &str| ch.skel.find(n).unwrap();
+    let (rh, lh, chest, pelvis) = (bone("NPC R Hand [RHnd]"), bone("NPC L Hand [LHnd]"), bone("NPC Spine2 [Spn2]"), bone("NPC Pelvis [Pelv]"));
+    let at = |pose: &[Mat4], feet: Vec3, yaw: f32, i: usize| crate::char_model(feet, yaw).transform_point3(pose[i].w_axis.truncate());
+    let tip = |m: Mat4| m.transform_point3(Vec3::new(0.0, 0.88 / kiln_formats::UNIT_M, 0.0));
+    let avatar = a.b.player.as_ref().unwrap();
+    let eye = player_body::first_eye(p.body.eye(alpha), p.yaw, 0.0);
+    let eye = avatar.clear_collar(eye, p.yaw, &f.you.0, f.you.1, f.you.2);
+    let view = |w: Vec3| glam::Quat::from_rotation_y(-p.yaw) * (w - eye);
+    // The third-person camera rides 3.5 m behind your eye: your body as it sees it.
+    let back = p.body.eye(alpha) - Vec3::new(-p.yaw.sin(), 0.0, -p.yaw.cos()) * 3.5 + Vec3::Y * 0.3;
+    let third = |w: Vec3| w - back;
+    [
+        view(at(&f.you.0, f.you.1, f.you.2, rh)), view(at(&f.you.0, f.you.1, f.you.2, lh)), view(tip(f.you.3)),
+        third(at(&f.you.0, f.you.1, f.you.2, chest)),
+        at(&f.him.0, f.him.1, f.him.2, chest), at(&f.him.0, f.him.1, f.him.2, rh), tip(f.him.3),
+        third(at(&f.you.0, f.you.1, f.you.2, pelvis)), at(&f.him.0, f.him.1, f.him.2, pelvis),
+        third(at(&f.you.0, f.you.1, f.you.2, rh)), third(tip(f.you.3)),
+    ]
+}
+
+/// Walking and sprinting on Riverwood's ground, drawn at an uneven ~144 Hz: nothing you see of
+/// either body may jump from one frame to the next.
+fn smoothness(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>, step: Option<(f32, f32)>) -> bool {
+    const NAMES: [&str; 11] = ["your sword hand (in view)", "your free hand (in view)", "your blade tip (in view)", "your chest (3rd person)", "his chest", "his sword hand", "his blade tip", "your hips (3rd person)", "his hips", "your sword hand (3rd person)", "your blade tip (3rd person)"];
+    let mut ok = true;
+    let still = { let mut t = a.tune; t.fight.ai.aggro = 0.0; t };
+    // (label, forward, sprint, look-around rate (rad/s of the sweep), him, heading)
+    let mut runs = vec![("walking", 1.0, false, 0.0, false, a.yaw0), ("sprinting", 1.0, true, 0.0, false, a.yaw0), ("walking and looking around", 1.0, false, 4.2, false, a.yaw0)];
+    if let Some((yaw, _)) = step { runs.push(("walking down and up a step", 1.0, false, 0.0, false, yaw)); }
+    runs.push(("his approach", 0.0, false, 0.0, true, a.yaw0));
+    for (label, mz, sprint, turn, him, heading) in runs {
+        let mut p = a.stage(if him { 9.0 } else { 30.0 }, 31, if him { Tuning::default() } else { still });
+        let clamps0 = a.b.player.as_ref().unwrap().hips.clamps + a.fight().foe.anim.hips.clamps;
+        let mut hip_heights = Vec::new();
+        let (mut face, mut clock, yaw0) = (heading, 0.0f32, heading);
+        // The camera turns every rendered frame; each tick reads the yaw of the frame it runs in.
+        let mut input = |dt: f32| {
+            // Looking around: the view sweeps half a radian either side, up to 1.9 rad/s.
+            clock += dt;
+            if turn > 0.0 { face = yaw0 + 0.45 * (turn * clock).sin(); }
+            if him { Input::default() } else { Input { mz, sprint, face: Some(face), ..Input::default() } }
+        };
+        // Start moving first: the measurement is of steady walking, not of the first step.
+        for k in 0..60 { let dt = frame_dt(k); let inp = input(dt); a.render_step(&mut p, inp, dt); }
+        let mut series: Vec<Vec<(f32, Vec3)>> = vec![Vec::new(); 11];
+        let mut frames = Vec::new();
+        let mut blocked = false;
+        for k in 60..(if him { 260 } else if sprint { 230 } else { 330 }) {
+            let dt = frame_dt(k);
+            let inp = input(dt);
+            let alpha = a.render_step(&mut p, inp, dt);
+            // A wall or a rock in the way stops the body for real: measuring ends where the course does.
+            let moved = (p.body.feet(1.0) - p.body.feet(0.0)).with_y(0.0).length() / DT;
+            if !him && moved < 0.7 * Vec3::new(p.body.cur.vx, 0.0, p.body.cur.vz).length() { blocked = true; break; }
+            let t = tracked(a, &p, alpha);
+            let feet_y = if him { a.fight().foe.walker.feet(alpha).y } else { p.body.feet(alpha).y };
+            hip_heights.push(if him { t[8].y } else { t[7].y + p.body.eye(alpha).y + 0.3 } - feet_y);
+            for (s, x) in series.iter_mut().zip(t) { s.push((dt, x)); }
+            // Over a stride and more: a frame every ~45 ms.
+            if shot.is_some() && k % 6 == 0 && frames.len() < 12 { frames.push(a.frame_at(&p, alpha)); }
+            if him && a.dist(&p) < ai_stop(&a.tune) { break; }
+        }
+        let clamps = a.b.player.as_ref().unwrap().hips.clamps + a.fight().foe.anim.hips.clamps - clamps0;
+        let mean = hip_heights.iter().sum::<f32>() / hip_heights.len().max(1) as f32;
+        let (lo, hi) = hip_heights.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        let range: Vec<usize> = if him { vec![4, 5, 6, 8] } else { vec![0, 1, 2, 3, 7, 9, 10] };
+        // KILN_GAIT_TRACE lists each part's four largest jolts: frame and velocity change.
+        if std::env::var("KILN_GAIT_TRACE").is_ok() {
+            for &i in &range {
+                let s = &series[i];
+                let v: Vec<Vec3> = s.windows(2).map(|w| (w[1].1 - w[0].1) / w[1].0).collect();
+                let mut j: Vec<(f32, usize, Vec3)> = v.windows(2).enumerate().map(|(k, w)| ((w[1] - w[0]).length(), k + 2, w[1] - w[0])).collect();
+                j.sort_by(|a, b| b.0.total_cmp(&a.0));
+                println!("     {label} {}: {:?}", NAMES[i], &j[..4.min(j.len())]);
+            }
+        }
+        let worst = range.iter().map(|&i| (jolt(&series[i]), NAMES[i])).fold(((0.0, 0), ""), |a, b| if b.0 .0 > a.0 .0 { b } else { a });
+        let all: Vec<String> = range.iter().map(|&i| format!("{} {:.2}", NAMES[i], jolt(&series[i]).0)).collect();
+        let limit = 0.4;
+        let pass = worst.0 .0 < limit && series[0].len() > 100;
+        // A big step down still jolts while a planted boot drags the hips after the eased eye: reported,
+        // not yet held to the limit (see docs/DECISIONS.md).
+        let gentle = label.contains("step");
+        let drop = step.filter(|_| label.contains("step")).map(|(_, d)| format!(" (a {d:.2} m step)")).unwrap_or_default();
+        println!("{} {label}{drop} drawn at an uneven 144 Hz over {} frames{}: the largest frame-to-frame jolt is {:.2} m/s ({}, frame {}; limit {limit}); {}; hips {mean:.3} m above the feet, {:.3} m peak to peak; a planted boot pulled the hips down past their spring on {clamps} ticks", if gentle && !pass { "NOTE" } else { verdict(pass) }, series[0].len(), if blocked { " (until the ground stopped you)" } else { "" }, worst.0 .0, worst.1, worst.0 .1, all.join(", "), hi - lo);
+        ok &= pass || gentle;
+        if let Some(out) = shot {
+            let name = label.replace(' ', "-");
+            film(w, a, &frames, &out.replace(".png", &format!("-gait-{name}.png")), Some(0.0), Some(!him));
+            if !him { film(w, a, &frames[..frames.len().min(4)], &out.replace(".png", &format!("-gait-{name}-eye.png")), None, None); }
+            // Height of what you see against frame: your sword hand (red) and blade tip (blue)
+            // in your view, or his sword hand (red) and blade tip (blue) in the world.
+            let (hand, tip) = if him { (5, 6) } else { (0, 2) };
+            chart(&[(&series[hand], [200, 40, 30]), (&series[tip], [40, 70, 200])], &out.replace(".png", &format!("-gait-{}-height.png", label.replace(' ', "-"))));
+        }
+    }
+    ok
+}
+
+fn ai_stop(t: &Tuning) -> f32 { t.fight.ai.engage + 0.4 }
+
+/// A plain line chart of height against frame (one line per series, a cm grid), for looking at
+/// a body part's frame-to-frame motion. Each series is centred on its own mean.
+fn chart(series: &[(&[(f32, Vec3)], [u8; 3])], out: &str) {
+    let (w, h) = (1200usize, 360usize);
+    let mut img = vec![255u8; w * h * 4];
+    let mut put = |x: usize, y: usize, c: [u8; 3]| if x < w && y < h { let i = (y * w + x) * 4; img[i..i + 3].copy_from_slice(&c); };
+    let span = 0.12; // metres from top to bottom
+    for cm in 0..=12 {
+        let y = (cm as f32 / 12.0 * (h - 1) as f32) as usize;
+        for x in 0..w { put(x, y, if cm == 6 { [180; 3] } else { [228; 3] }); }
+    }
+    for (s, c) in series {
+        if s.is_empty() { continue; }
+        let mean = s.iter().map(|p| p.1.y).sum::<f32>() / s.len() as f32;
+        let mut prev: Option<(usize, usize)> = None;
+        for (i, p) in s.iter().enumerate() {
+            let x = i * (w - 1) / s.len().max(2).saturating_sub(1).max(1);
+            let y = (((0.5 - (p.1.y - mean) / span) * (h - 1) as f32).clamp(0.0, (h - 1) as f32)) as usize;
+            if let Some((px, py)) = prev {
+                let steps = px.abs_diff(x).max(py.abs_diff(y)).max(1);
+                for t in 0..=steps {
+                    let f = t as f32 / steps as f32;
+                    let (xx, yy) = ((px as f32 + (x as f32 - px as f32) * f) as usize, (py as f32 + (y as f32 - py as f32) * f) as usize);
+                    put(xx, yy, *c); put(xx, yy + 1, *c);
+                }
+            }
+            prev = Some((x, y));
+        }
+    }
+    gpu::write_png(std::path::Path::new(out), w as u32, h as u32, &img).expect("write chart");
+    println!("kiln: wrote {out}");
+}
+
+/// Only the walking smoothness check (`--gait`).
+pub fn run_smoothness(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
+    let base = Tuning::default();
+    // A course where sprinting straight ahead for two seconds meets nothing: a wall stopping you
+    // is a real jolt, not a drawing fault.
+    let open = |yaw: f32| {
+        let mut b = Body::at(ground, f0.x, f0.y, f0.z);
+        b.streaming = true;
+        let start = b.feet(1.0);
+        let mut slowest = f32::MAX;
+        for k in 0..120 {
+            let before = b.feet(1.0);
+            b.tick(ground, 0.0, 1.0, yaw, kiln_core::player::FLAG_SPRINT);
+            if k > 20 { slowest = slowest.min((b.feet(1.0) - before).with_y(0.0).length() / DT); }
+        }
+        slowest > 8.0 && (b.feet(1.0) - start).with_y(0.0).length() > 15.0
+    };
+    let yaw0 = (0..72).map(|k| yaw0 + if k % 2 == 0 { 1.0 } else { -1.0 } * ((k + 1) / 2) as f32 * 0.0873).find(|&a| open(a)).unwrap_or(yaw0);
+    println!("     smoothness course: heading {:.2} rad, open for a 2 s sprint: {}", yaw0, open(yaw0));
+    // A second course that walks over a step (a porch, a rock shelf) without being stopped:
+    // the largest single-tick change of floor height among the headings that stay open.
+    let stepped = |yaw: f32| -> Option<f32> {
+        let mut b = Body::at(ground, f0.x, f0.y, f0.z);
+        b.streaming = true;
+        let mut step = 0f32;
+        for k in 0..130 {
+            let before = b.feet(1.0);
+            b.tick(ground, 0.0, 1.0, yaw, 0);
+            let d = b.feet(1.0) - before;
+            if k > 15 && d.with_y(0.0).length() / DT < 0.7 * Vec3::new(b.cur.vx, 0.0, b.cur.vz).length() { return None; }
+            if k > 35 { step = step.max(d.y.abs()); }
+        }
+        (step > 0.12).then_some(step)
+    };
+    let step = (0..72).filter_map(|k| { let a = yaw0 + k as f32 * 0.0873; stepped(a).map(|s| (a, s)) }).fold(None, |best: Option<(f32, f32)>, c| if best.is_none_or(|b| c.1 > b.1) { Some(c) } else { best });
+    println!("     stepped course: {}", step.map(|(y, s)| format!("heading {y:.2} rad, a {s:.2} m step")).unwrap_or("none found near the start".into()));
+    let mut a = Arena { b: build(arch, ground, f0, yaw0, &base), ground, f0, yaw0, tune: base };
+    smoothness(&mut a, w, shot, step)
+}
 
 /// Both fighters loaded fresh from the install: nothing carried over from an earlier fight.
 fn build(arch: &kiln_formats::bsa::Archives, ground: &Collision, f0: Vec3, yaw0: f32, base: &Tuning) -> Bandit {
@@ -222,10 +440,11 @@ fn clear_heading(ground: &Collision, from: Vec3, yaw: f32, len: f32) -> f32 {
 pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
     let base = Tuning::default();
     let t0 = std::time::Instant::now();
+    // Both bodies walking and sprinting, drawn at render rate: nothing may jump between frames.
+    let mut ok = run_smoothness(arch, w, ground, f0, yaw0, shot);
     let yaw0 = clear_heading(ground, f0, yaw0, 7.0);
     let mut a = Arena { b: build(arch, ground, f0, yaw0, &base), ground, f0, yaw0, tune: base };
     println!("kiln: fight: bandit fighter loaded in {:.1} s", t0.elapsed().as_secs_f32());
-    let mut ok = true;
     if std::env::var("KILN_FIGHT_PROBE").is_ok() {
         use kiln_core::ai::Attack;
         let still = { let mut t = base; t.fight.walk = 0.0; t.fight.ai.rest_min = 99.0; t.fight.ai.rest_max = 99.0; t.fight.ai.block_chance = 0.0; t.fight.ai.evade_chance = 0.0; t };
@@ -264,7 +483,7 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
                     }
                     println!("     probe {attack:?} at {d:.1} m, guard {block}: tip {tip:.1} m/s, clash {clash:.1}, first blow {first:?}, health lost {:.1}, dist now {:.2}; {phases}", hp0 - a.fight().you.hp, a.dist(&p));
                     if let (Some(out), true) = (shot, d == 1.2) {
-                        film(w, &mut a, &frames, &out.replace(".png", &format!("-probe-{attack:?}-{block}.png").replace(['(', ')'], "")), Some(1.0));
+                        film(w, &mut a, &frames, &out.replace(".png", &format!("-probe-{attack:?}-{block}.png").replace(['(', ')'], "")), Some(1.0), None);
                     }
                 }
             }
@@ -512,9 +731,9 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
 
     if let Some(out) = shot {
         for (frames, name) in [(&guard_frames, "guard"), (&hit_frames, "hit"), (&stagger_frames, "stagger"), (&death_frames, "death")] {
-            if !frames.is_empty() { film(w, &mut a, frames, &out.replace(".png", &format!("-fight-{name}.png")), Some(0.0)); }
+            if !frames.is_empty() { film(w, &mut a, frames, &out.replace(".png", &format!("-fight-{name}.png")), Some(0.0), None); }
         }
-        if !guard_frames.is_empty() { film(w, &mut a, &guard_frames, &out.replace(".png", "-fight-guard-eye.png"), None);
+        if !guard_frames.is_empty() { film(w, &mut a, &guard_frames, &out.replace(".png", "-fight-guard-eye.png"), None, None);
         }
     }
     println!("kiln: fight checks took {:.1} s", t0.elapsed().as_secs_f32());

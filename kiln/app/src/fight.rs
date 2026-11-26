@@ -40,6 +40,13 @@ pub struct FightTune {
     pub knockback: f32,
     /// Seconds after a death before the fight starts over.
     pub restart: f32,
+    /// Height above your feet (m) he watches while guarding: where his raised blade goes.
+    pub guard_height: f32,
+    /// How quickly both bodies' hips settle to what their boots need (rad/s), and the deepest
+    /// crouch they start toward for a boot that has yet to land (m).
+    pub hip_spring: f32,
+    pub landing_crouch: f32,
+    pub landing_margin: f32,
 }
 
 impl Default for FightTune {
@@ -47,7 +54,7 @@ impl Default for FightTune {
         FightTune {
             ai: AiTune::default(), damage: DamageTune::default(), track: Track::default(), walk: 3.0,
             turn_rate: 5.0, stagger_blow: 16.0, stagger_time: 0.55, reel_soft: 0.25, knockback: 0.05,
-            restart: 4.0,
+            restart: 4.0, guard_height: 1.8, hip_spring: 16.0, landing_crouch: 0.2, landing_margin: 0.05,
         }
     }
 }
@@ -94,6 +101,8 @@ pub struct Foe {
     pub brain: Brain,
     pub health: Health,
     pub yaw: f32,
+    /// His facing at the previous tick, for drawing between ticks.
+    prev_yaw: f32,
     pitch: f32,
     carry: sword::Carry,
     last_pose: Pose,
@@ -200,7 +209,7 @@ impl Fight {
         let brain = Brain::new(seed, t.fight.ai);
         // The sword is attached by `install`; this placeholder is replaced there.
         let foe = Foe {
-            walker, anim, swing, sword: Sword::detached(), brain, health: Health::new(t.fight.damage.max), yaw, pitch: 0.0,
+            walker, anim, swing, sword: Sword::detached(), brain, health: Health::new(t.fight.damage.max), yaw, prev_yaw: yaw, pitch: 0.0,
             carry: Default::default(), last_pose: kiln_core::swing::guard(), holding: false, pose: Vec::new(),
             targets: Vec::new(), staggered: false, reel: 0.0, landed: false, act: Act::default(), sword_ids: Vec::new(),
         };
@@ -260,6 +269,7 @@ impl Fight {
         f.swing.tune = t.swing;
         f.brain = Brain::new(self.seed.wrapping_add(self.round.wrapping_mul(7919)), t.fight.ai);
         f.yaw = self.home.1;
+        f.prev_yaw = f.yaw;
         f.pitch = 0.0;
         f.carry = Default::default();
         f.holding = false;
@@ -297,12 +307,14 @@ impl Fight {
     pub fn draw_pose(&self, rd: &Ragdoll, alpha: f32) -> (Vec<Mat4>, Vec3, f32) {
         let f = &self.foe;
         let feet = f.walker.feet(alpha);
+        // He turns on the tick; draw him part of the way through that turn, as his feet are.
+        let yaw = f.prev_yaw + wrap(f.yaw - f.prev_yaw) * alpha;
         let (g, q) = f.sword.pose(rd, alpha);
-        let (anim, _) = f.anim.pose(feet, f.yaw, rd.origin, g, q, alpha);
+        let (anim, _) = f.anim.pose(feet, yaw, rd.origin, g, q, alpha);
         let w = self.physical_share(rd);
-        if w <= 0.0 { return (anim, feet, f.yaw); }
+        if w <= 0.0 { return (anim, feet, yaw); }
         let ch = f.anim.character();
-        let to_anim = crate::char_model(feet, f.yaw).inverse() * rd.model();
+        let to_anim = crate::char_model(feet, yaw).inverse() * rd.model();
         let mut driven = vec![None; anim.len()];
         for (bi, bone) in rd.body_bone.iter().enumerate() {
             if let Some(b) = bone { driven[*b] = Some(bi); }
@@ -324,7 +336,7 @@ impl Fight {
             };
         }
         let blended = anim.iter().zip(&physical).map(|(a, b)| interpolate(*a, *b, w)).collect();
-        (blended, feet, f.yaw)
+        (blended, feet, yaw)
     }
 
     pub fn upload(&mut self, gpu: &mut Gpu, prop: &crate::body::Prop) {
@@ -384,6 +396,7 @@ impl Fight {
             *time += dt;
         }
         let f = &mut self.foe;
+        f.prev_yaw = f.yaw;
         let me = f.walker.feet(1.0);
         let to_you = Vec3::new(you_feet.x - me.x, 0.0, you_feet.z - me.z);
         let dist = to_you.length();
@@ -446,9 +459,11 @@ impl Fight {
                 let step = ft.turn_rate * dt;
                 f.yaw = wrap(f.yaw + wrap(want - f.yaw).clamp(-step, step));
             }
-            // Look at your chest: a slight pitch that keeps his cuts at body height.
+            // Look at your chest: a slight pitch that keeps his cuts at body height. Guarding,
+            // he watches your sword arm instead, which carries his raised blade up to meet it.
             let eye_y = f.walker.eye(1.0).y;
-            f.pitch = ((you_feet.y + 1.25 - eye_y) / dist.max(0.5)).atan().clamp(-0.35, 0.35);
+            let watch = if act.block { ft.guard_height } else { 1.25 };
+            f.pitch = ((you_feet.y + watch - eye_y) / dist.max(0.5)).atan().clamp(-0.35, 0.5);
         }
         let mut tune = f.walker.tune;
         tune[kiln_core::tune::WALK_SPEED] = ft.walk;
@@ -624,6 +639,28 @@ impl Fight {
     }
 }
 
+/// What a rendered frame shows of you, `alpha` of the way from the last tick toward the next:
+/// your skeleton (character space at `feet` / `yaw`), and your sword's grip and frame (his local
+/// physics frame). The window and the smoothness check draw from this one function.
+pub struct YouDrawn {
+    pub pose: Vec<Mat4>,
+    pub feet: Vec3,
+    pub yaw: f32,
+    pub sword: (V3, Q),
+}
+
+/// `carry_aim` is off in flight, where ticks stop and the parked sword must not swing with the view.
+pub fn you_drawn(b: &Bandit, body: &Body, cut_aim: &CutAim, cam_yaw: f32, cam_pitch: f32, alpha: f32, carry_aim: bool) -> Option<YouDrawn> {
+    let player = b.player.as_ref()?;
+    let feet = body.feet(alpha);
+    let aim = cut_aim.render(sword::view_basis(cam_yaw, cam_pitch), alpha);
+    let yaw = player_body::heading(aim);
+    let physical = b.sword.pose(&b.rd, alpha);
+    let sword = if carry_aim { b.carry.drawn(physical, to_local(b.rd.origin, body.eye(alpha)), aim, alpha) } else { physical };
+    let (pose, _) = player.pose(feet, yaw, b.rd.origin, sword.0, sword.1, alpha);
+    Some(YouDrawn { pose, feet, yaw, sword })
+}
+
 /// Seconds since the fight ended in your death, for the falling camera.
 pub fn you_fell(b: &Bandit) -> Option<f32> {
     b.fight.as_ref().and_then(|f| f.over).and_then(|(t, you)| you.then_some(t))
@@ -645,6 +682,10 @@ pub fn restart(b: &mut Bandit, ground: &Collision, t: &Tuning) {
 pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f32) -> Vec<Event> {
     let mut events = Vec::new();
     let (stune, ctune) = (t.sword, t.combat);
+    // How both bodies' hips follow their legs, live from tune.txt.
+    for p in b.player.iter_mut().chain(b.fight.as_mut().map(|f| &mut f.foe.anim)) {
+        (p.hips.spring, p.hips.landing_crouch, p.hips.landing_margin) = (t.fight.hip_spring, t.fight.landing_crouch, t.fight.landing_margin);
+    }
     let st = t.stance;
     let down = b.fight.as_ref().is_some_and(|f| f.you_down());
     if down {
@@ -667,6 +708,7 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
     let o = b.rd.origin;
     let eye = to_local(o, you.body.eye(1.0));
     let basis = you.cut_aim.tick(you.swing, sword::view_basis(you.cam_yaw, you.cam_pitch), dt);
+    b.carry.aimed(basis);
     b.sword.set_force(&mut b.rd, &stune, Sword::force_for(you.swing, &ctune));
     let feet = you.body.feet(1.0);
     let yaw = player_body::heading(basis);
