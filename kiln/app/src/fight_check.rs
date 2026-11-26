@@ -43,6 +43,8 @@ struct Player {
 struct Frame {
     you: (Vec<Mat4>, Vec3, f32, Mat4),
     him: (Vec<Mat4>, Vec3, f32, Mat4),
+    /// Where the camera was, when the strip should show it (your falling head).
+    eye: Option<Vec3>,
 }
 
 struct Arena<'a> {
@@ -135,20 +137,31 @@ impl Arena<'_> {
         let f = self.fight();
         let (his, his_feet, his_yaw) = f.draw_pose(&b.rd, alpha);
         let (hg, hq) = f.foe.sword.pose(&b.rd, alpha);
-        Frame { you: (d.pose, d.feet, d.yaw, sword::mesh_model(b.rd.model(), d.sword.0, d.sword.1)), him: (his, his_feet, his_yaw, sword::mesh_model(b.rd.model(), hg, hq)) }
+        Frame { you: (d.pose, d.feet, d.yaw, sword::mesh_model(b.rd.model(), d.sword.0, d.sword.1)), him: (his, his_feet, his_yaw, sword::mesh_model(b.rd.model(), hg, hq)), eye: None }
     }
 
     /// Advances by one rendered frame of `dt` seconds exactly as the window does: whole 60 Hz
     /// ticks as they fall due, then the fraction of the next tick that the frame draws at.
     fn render_step(&mut self, p: &mut Player, inp: Input, dt: f32) -> f32 {
+        self.render_step_events(p, inp, dt).0
+    }
+
+    fn render_step_events(&mut self, p: &mut Player, inp: Input, dt: f32) -> (f32, Vec<Event>) {
         // The camera turns on every frame, between ticks as well.
         if let Some(yaw) = inp.face { p.yaw = yaw; }
         p.body.acc += dt;
+        let mut events = Vec::new();
         while p.body.acc >= DT {
             p.body.acc -= DT;
-            self.step(p, inp);
+            events.extend(self.step(p, inp));
         }
-        p.body.acc / DT
+        (p.body.acc / DT, events)
+    }
+
+    /// The first-person camera as the window places it this frame (on your head once you fall).
+    fn camera(&self, p: &Player, alpha: f32) -> Vec3 {
+        let eye = fight::fallen_eye(&self.b, alpha).unwrap_or_else(|| p.body.eye(alpha));
+        player_body::first_eye(eye, p.yaw, 0.0)
     }
 
     /// His body's centre of mass: height above his feet, and how far it strays from the pose
@@ -199,8 +212,8 @@ fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &
                 Camera { pos: eye, yaw: (-to.x).atan2(-to.z), pitch: (to.y / to.length()).asin(), fov_y: 55f32.to_radians() }
             }
             None => {
-                let eye = player_body::first_eye(f.you.1 + Vec3::Y * crate::EYE, f.you.2, -0.05);
-                let eye = avatar.clear_collar(eye, f.you.2, &f.you.0, f.you.1, f.you.2);
+                let eye = f.eye.unwrap_or_else(|| player_body::first_eye(f.you.1 + Vec3::Y * crate::EYE, f.you.2, -0.05));
+                let eye = if f.eye.is_some() { eye } else { avatar.clear_collar(eye, f.you.2, &f.you.0, f.you.1, f.you.2) };
                 Camera { pos: eye, yaw: f.you.2, pitch: -0.05, fov_y: 70f32.to_radians() }
             }
         };
@@ -647,6 +660,7 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
 
     // 6. Either fighter dies at zero health, falls through the body physics, and the fight restarts.
     let mut death_frames = Vec::new();
+    let mut you_fall_frames = Vec::new();
     {
         let t = tune_with(&|t| { t.fight.ai.block_chance = 0.0; t.fight.ai.evade_chance = 0.0; t.fight.ai.rest_min = 9.0; t.fight.ai.rest_max = 9.0; t.fight.ai.press_chance = 0.0; });
         let mut p = a.stage(1.3, 606, t);
@@ -675,18 +689,60 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
         println!("{} at zero health he dies: {}, his body falls to {low:.2} m, the fight restarts {} with both at full health and him standing ({h:.2} m)", verdict(pass), down.map(|k| format!("down at {:.2} s", k as f32 * DT)).unwrap_or("never down".into()), restart.zip(down).map(|(r, d)| format!("{:.1} s later", (r - d) as f32 * DT)).unwrap_or("never".into()));
         ok &= pass;
 
-        let mut p = a.stage(2.0, 607, base);
-        a.b.fight.as_mut().unwrap().you.hp = 5.0;
-        let (mut down, mut restart) = (None, None);
-        for k in 0..((base.fight.restart + 12.0) / DT) as usize {
-            let ev = a.step(&mut p, Input::default());
-            if ev.iter().any(|e| matches!(e, Event::YouDown)) { down = Some(k); }
-            if ev.iter().any(|e| matches!(e, Event::Restart)) { restart = Some(k); break; }
-        }
-        let f = a.fight();
-        let fresh = f.foe.health.hp == max && f.you.hp == max;
-        let pass = down.is_some() && restart.is_some() && fresh;
-        println!("{} at zero health you die: {}, the fight restarts {} with both at full health", verdict(pass), down.map(|k| format!("down at {:.2} s", k as f32 * DT)).unwrap_or("never down".into()), restart.zip(down).map(|(r, d)| format!("{:.1} s later", (r - d) as f32 * DT)).unwrap_or("never".into()));
+        // Your death, drawn at render rate: your body collapses through the same physics as his,
+        // the camera rides your head down, and the restart puts you back with sword in hand.
+        struct Death { down: Option<f32>, restart: Option<f32>, low: f32, finite: bool, sunk: f32, kick: f32, cam_jolt: f32, fresh: bool, gone: bool, grip: f32, hash: u32 }
+        let die = |a: &mut Arena, frames: &mut Vec<Frame>| -> Death {
+            let mut p = a.stage(2.0, 607, base);
+            a.b.fight.as_mut().unwrap().you.hp = 5.0;
+            let mut d = Death { down: None, restart: None, low: f32::MAX, finite: true, sunk: 0.0, kick: 0.0, cam_jolt: 0.0, fresh: false, gone: false, grip: f32::MAX, hash: 0 };
+            let (mut clock, mut cam, mut first_speed) = (0.0f32, Vec::new(), None);
+            for k in 0..((base.fight.restart + 12.0) / 0.007) as usize {
+                let dt = frame_dt(k);
+                let (alpha, ev) = a.render_step_events(&mut p, Input::default(), dt);
+                clock += dt;
+                if ev.iter().any(|e| matches!(e, Event::YouDown)) { d.down = Some(clock); }
+                let f = a.fight();
+                if let (Some(t0), Some(c)) = (d.down, f.collapse.as_ref().filter(|c| c.active)) {
+                    let since = clock - t0;
+                    // The camera around the moment you fall, and through the first 0.3 s of it.
+                    if since < 0.3 { cam.push((dt, a.camera(&p, alpha))); }
+                    let fastest = c.rd.phys.bodies.iter().enumerate().filter(|(i, _)| c.rd.body_bone[*i].is_some()).map(|(_, b)| b.v.len()).fold(0.0, f32::max);
+                    let start = *first_speed.get_or_insert(fastest);
+                    if since < 0.05 { d.kick = d.kick.max(fastest - start); }
+                    d.finite &= c.rd.phys.bodies.iter().all(|b| b.x.is_finite() && b.q.is_finite());
+                    let ground = p.body.feet(1.0).y;
+                    d.low = d.low.min(c.head_at(1.0).y - ground);
+                    // The lowest point of each capsule (its two end spheres) against the terrain.
+                    d.sunk = d.sunk.max(c.rd.phys.bodies.iter().enumerate().filter(|(i, _)| c.rd.body_bone[*i].is_some()).flat_map(|(_, b)| [b.cap_a, b.cap_b].map(|e| (b.world_point(e), b.radius))).map(|(w, r)| {
+                        let p = c.rd.origin + Vec3::new(w.x, w.z, -w.y);
+                        a.ground.terrain(p.x, p.z).map_or(0.0, |t| t - (p.y - r))
+                    }).fold(0.0, f32::max));
+                    if (1.0..1.0 + DT).contains(&since) { d.hash = f.hash(&a.b.rd); }
+                    if k % 12 == 0 && frames.len() < 12 { let mut fr = a.frame_at(&p, alpha); fr.eye = Some(a.camera(&p, alpha)); frames.push(fr); }
+                }
+                if d.down.is_none() { cam.push((dt, a.camera(&p, alpha))); if cam.len() > 40 { cam.remove(0); } }
+                if ev.iter().any(|e| matches!(e, Event::Restart)) { d.restart = Some(clock); break; }
+            }
+            d.cam_jolt = jolt(&cam).0;
+            // Two ticks into the new round: health, your animated body and the sword in hand.
+            for _ in 0..2 { a.step(&mut p, Input::default()); }
+            let f = a.fight();
+            d.fresh = f.foe.health.hp == max && f.you.hp == max;
+            d.gone = f.collapse.as_ref().is_none_or(|c| !c.active) && fight::fallen_eye(&a.b, 1.0).is_none();
+            let (g, _) = a.b.sword.pose(&a.b.rd, 1.0);
+            let eye = to_local(a.b.rd.origin, p.body.eye(1.0));
+            let hand = sword::place(eye, sword::view_basis(p.yaw, 0.0), kiln_core::swing::guard()).0;
+            d.grip = (g - hand).len();
+            d
+        };
+        // Both deaths start from fighters loaded fresh, so the comparison is of the collapse itself.
+        a.b = build(arch, ground, f0, yaw0, &base);
+        let d = die(&mut a, &mut you_fall_frames);
+        a.b = build(arch, ground, f0, yaw0, &base);
+        let again = die(&mut a, &mut Vec::new());
+        let pass = d.down.is_some() && d.restart.is_some() && d.fresh && d.low < 0.4 && d.finite && d.sunk < 0.05 && d.kick < 3.0 && d.cam_jolt < 1.0 && d.gone && d.grip < 0.4 && d.hash == again.hash;
+        println!("{} at zero health you die: {}; your body collapses with no first-tick kick (fastest body gains {:.2} m/s), its head comes to rest {:.2} m above the ground, nothing sinks ({:.3} m), the camera rides it down with a largest frame-to-frame jolt of {:.2} m/s; the fight restarts {} with both at full health, your body back on its feet and the sword in hand ({:.2} m from your guard); two deaths give the same bits ({:08x} / {:08x})", verdict(pass), d.down.map(|t| format!("down at {t:.2} s")).unwrap_or("never down".into()), d.kick, d.low, d.sunk, d.cam_jolt, d.restart.zip(d.down).map(|(r, t)| format!("{:.1} s later", r - t)).unwrap_or("never".into()), d.grip, d.hash, again.hash);
         ok &= pass;
     }
 
@@ -739,6 +795,10 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
     if let Some(out) = shot {
         for (frames, name) in [(&guard_frames, "guard"), (&hit_frames, "hit"), (&stagger_frames, "stagger"), (&death_frames, "death")] {
             if !frames.is_empty() { film(w, &mut a, frames, &out.replace(".png", &format!("-fight-{name}.png")), Some(0.0), None); }
+        }
+        if !you_fall_frames.is_empty() {
+            film(w, &mut a, &you_fall_frames, &out.replace(".png", "-fight-you-fall.png"), Some(0.0), Some(true));
+            film(w, &mut a, &you_fall_frames, &out.replace(".png", "-fight-you-fall-eye.png"), None, None);
         }
         if !guard_frames.is_empty() { film(w, &mut a, &guard_frames, &out.replace(".png", "-fight-guard-eye.png"), None, None);
         }

@@ -12,6 +12,13 @@ A player can stop on a steep bank before ever reaching a building. Load the nine
 
 Keep record layout, archive lookup and mesh decoding in each title's reader. The two readers share native height grids, object-local visual and collision triangles, and separate fields for the source game, world, plugin and local identity. The app places that data and converts it to metres before it enters Kiln's existing triangle collision. The full gate requires all three installs so a missing province cannot be reported as a passing walk. The quick gate remains install-free.
 
+## 2026-11-26 — You fall through your own body physics
+
+- **A second ragdoll of your skeleton** (`collapse.rs`), built at bind like his and dormant until you die. At death each of its bodies takes the place and motion of your hit capsule on the same bone in his physics world. So the fall carries on from the pose and speed you had, and the killing blow's push lands on the part it struck. It falls in his world, against the ground, and is what the window draws of you until the restart.
+- **Why not your hit capsules themselves.** They are kinematic and follow your animated pose every tick, and the hit test in both directions relies on that. A separate limp body leaves them alone; they are parked out of the way while you are down.
+- **The camera follows your head through a critically damped spring** (12 rad/s), starting at your eye with its speed. Pinned to the head, the blow's jerk snapped the view at 1.88 m/s. Through the spring the largest frame-to-frame jolt is 0.16 m/s. It rises to 0.3 m above the head over 0.6 s, so you watch him from the ground, not from inside your own collar. The mouse still aims the view.
+- **Measured** by `--fight`: the fastest body gains 0.39 m/s on the first tick, the head comes to rest 0.13 m above the ground, nothing sinks, the sword is back in your guard within 0.06 m after the restart, and two deaths give the same bits.
+
 ## 2026-11-26 — Walking bodies move smoothly between ticks
 
 - **Cause, measured.** A smoothness check walked and sprinted a straight, open course on Riverwood's ground, drawn at an uneven 144 Hz. On master the chest, hands and held sword jumped 2–3 m/s from one frame to the next at every stride, the same amount in view and in the world. The hips took each tick's "lowest the legs need" as it came, so a trailing boot planting farther or lower than the last one dropped the whole rig in one tick. A spring on the torso alone smoothed the view, but the hips still snapped.

@@ -4,6 +4,7 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- When you die, your body falls limp through the same physics as his, and the camera rides your head down so you see the fall and watch him from the ground.
 - On even ground, walking, sprinting and looking around are smooth: your body and sword no longer jump with every stride or lag behind as you turn, and the bandit walks and turns without jerks. Stepping down a big ledge still jolts, though less than before.
 - Run `--magic` to see what a fire-and-frost spell costs, how hard it hits the Riverwood bandit and which effect reaches a second target.
 - Kiln can replay a walk up to Seyda Neen’s lighthouse and the Imperial Prison sewer exit using the terrain and walls from your installed games.

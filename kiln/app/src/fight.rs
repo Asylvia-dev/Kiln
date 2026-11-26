@@ -137,6 +137,12 @@ pub struct Fight {
     /// A scripted attack for him to make next, and how long to hold it (checks).
     pub order: Option<(Attack, f32)>,
     order_hold: f32,
+    /// Your body once you fall (built on the first tick, dormant until then).
+    pub collapse: Option<crate::collapse::Collapse>,
+    /// Put your sword back in your hand on the next tick (after a round you fell in).
+    rearm: bool,
+    /// The blow that killed you: your capsule in his world, its impulse and where.
+    blow_on_you: Option<(usize, V3, V3)>,
     seed: u32,
     home: (Vec3, f32),
 }
@@ -163,6 +169,33 @@ fn body_frames(rd: &Ragdoll, pose: &[Mat4], feet: Vec3, yaw: f32, out: &mut Vec<
             None => (rd.phys.bodies[i].x, rd.phys.bodies[i].q),
         });
     }
+}
+
+/// A physical body's pose as a drawable skeleton in character space at `feet` / `yaw`: bones with
+/// a body take it, the rest (fingers, twist bones) keep their animated offset from their parent.
+pub fn physical_pose(rd: &Ragdoll, ch: &crate::body::Character, anim: &[Mat4], feet: Vec3, yaw: f32, alpha: f32) -> Vec<Mat4> {
+    let to_anim = crate::char_model(feet, yaw).inverse() * rd.model();
+    let mut driven = vec![None; anim.len()];
+    for (bi, bone) in rd.body_bone.iter().enumerate() {
+        if let Some(b) = bone { driven[*b] = Some(bi); }
+    }
+    let mut physical = anim.to_vec();
+    for i in 0..anim.len() {
+        physical[i] = match driven[i] {
+            Some(bi) => {
+                let (x, q) = rd.body_pose(bi, alpha);
+                let origin = x - q.rotate(rd.mid[bi]);
+                let mut m = Mat4::from_mat3(crate::ragdoll::q_to_mat3(q));
+                m.w_axis = (Vec3::new(origin.x, origin.y, origin.z) / UNIT_M).extend(1.0);
+                to_anim * m
+            }
+            None => match ch.skel.parent[i] {
+                Some(p) => physical[p] * (anim[p].inverse() * anim[i]),
+                None => anim[i],
+            },
+        };
+    }
+    physical
 }
 
 fn interpolate(a: Mat4, b: Mat4, t: f32) -> Mat4 {
@@ -213,7 +246,7 @@ impl Fight {
             carry: Default::default(), last_pose: kiln_core::swing::guard(), holding: false, pose: Vec::new(),
             targets: Vec::new(), staggered: false, reel: 0.0, landed: false, act: Act::default(), sword_ids: Vec::new(),
         };
-        Ok(Fight { foe, you: Health::new(t.fight.damage.max), hitbox: Vec::new(), clash: 0, over: None, your_reel: 0.0, round: 0, last_blow: None, order: None, order_hold: 0.0, seed, home: (home, yaw) })
+        Ok(Fight { foe, you: Health::new(t.fight.damage.max), hitbox: Vec::new(), clash: 0, over: None, your_reel: 0.0, round: 0, last_blow: None, order: None, order_hold: 0.0, collapse: None, rearm: false, blow_on_you: None, seed, home: (home, yaw) })
     }
 
     /// Puts his sword and your body capsules into a freshly built `rd` (at load, after R and on
@@ -261,6 +294,12 @@ impl Fight {
         self.last_blow = None;
         self.order = None;
         self.order_hold = 0.0;
+        self.blow_on_you = None;
+        if let Some(c) = &mut self.collapse {
+            // You fell last round: your sword goes back into your hand on the first tick.
+            self.rearm = c.active;
+            c.active = false;
+        }
         self.your_reel = 0.0;
         self.you = Health::new(t.fight.damage.max);
         let f = &mut self.foe;
@@ -313,28 +352,7 @@ impl Fight {
         let (anim, _) = f.anim.pose(feet, yaw, rd.origin, g, q, alpha);
         let w = self.physical_share(rd);
         if w <= 0.0 { return (anim, feet, yaw); }
-        let ch = f.anim.character();
-        let to_anim = crate::char_model(feet, yaw).inverse() * rd.model();
-        let mut driven = vec![None; anim.len()];
-        for (bi, bone) in rd.body_bone.iter().enumerate() {
-            if let Some(b) = bone { driven[*b] = Some(bi); }
-        }
-        let mut physical = anim.clone();
-        for i in 0..anim.len() {
-            physical[i] = match driven[i] {
-                Some(bi) => {
-                    let (x, q) = rd.body_pose(bi, alpha);
-                    let origin = x - q.rotate(rd.mid[bi]);
-                    let mut m = Mat4::from_mat3(crate::ragdoll::q_to_mat3(q));
-                    m.w_axis = (Vec3::new(origin.x, origin.y, origin.z) / UNIT_M).extend(1.0);
-                    to_anim * m
-                }
-                None => match ch.skel.parent[i] {
-                    Some(p) => physical[p] * (anim[p].inverse() * anim[i]),
-                    None => anim[i],
-                },
-            };
-        }
+        let physical = physical_pose(rd, f.anim.character(), &anim, feet, yaw, alpha);
         let blended = anim.iter().zip(&physical).map(|(a, b)| interpolate(*a, *b, w)).collect();
         (blended, feet, yaw)
     }
@@ -366,6 +384,9 @@ impl Fight {
         for v in [w.x, w.y, w.z, w.vx, w.vz, self.foe.yaw, self.your_reel, self.foe.reel] {
             h = h.rotate_left(3) ^ v.to_bits();
         }
+        if let Some(c) = self.collapse.as_ref().filter(|c| c.active) {
+            h = h.rotate_left(11) ^ c.rd.phys.hash();
+        }
         h
     }
 
@@ -374,7 +395,7 @@ impl Fight {
         let mut events = Vec::new();
         let ft = t.fight;
         // Your capsules follow your drawn body. Kinematic: moved by velocity across the substeps.
-        if let Some(pose) = your_pose {
+        if let (Some(pose), false) = (your_pose, self.you.dead()) {
             let mut frames = Vec::with_capacity(self.hitbox.len());
             let turn = Q::axis_angle(V3::Z, your_yaw);
             let base = to_local(rd.origin, you_feet);
@@ -390,6 +411,13 @@ impl Fight {
                     b.v = (x - b.x) / dt;
                     b.w = sword::rotation_vector(q * b.q.conj()) / dt;
                 }
+            }
+        } else if self.you.dead() {
+            // Fallen: your body is the collapse's now. The capsules park out of his blade's way.
+            for &(id, _, _) in &self.hitbox {
+                let b = &mut rd.phys.bodies[id];
+                b.x = v3(0.0, 0.0, -50.0);
+                (b.x_prev, b.v, b.w) = (b.x, V3::ZERO, V3::ZERO);
             }
         }
         if let Some((time, _)) = &mut self.over {
@@ -514,6 +542,19 @@ impl Fight {
         rd.track(&self.foe.targets, &t.fight.track, st, self.foe.health.dead(), dt);
     }
 
+    /// You fall: your collapse takes over from your capsules, and the killing blow throws it
+    /// the way his blows throw him. `eye` is the camera's position (render space) this tick.
+    fn fall(&mut self, rd: &Ragdoll, eye: Vec3, eye_rate: Vec3, c: &sword::CombatTune) {
+        let his_eye = to_local(rd.origin, self.foe.walker.eye(1.0));
+        let Some(col) = &mut self.collapse else { return };
+        col.fall(rd, &self.hitbox, rd.origin, eye, eye_rate);
+        if let Some((part, j, at)) = self.blow_on_you {
+            if let Some(body) = col.body_of(&self.hitbox, part) {
+                Sword::react(&mut col.rd, body, at, j, his_eye, c);
+            }
+        }
+    }
+
     /// Your blade landed on him: `part`, total impulse `j` at `at`, from your `eye`.
     fn struck(&mut self, rd: &mut Ragdoll, part: usize, j: V3, heavy: bool, eye: V3, t: &Tuning) -> bool {
         let ft = t.fight;
@@ -608,6 +649,7 @@ impl Fight {
                 }
                 if self.you.dead() {
                     events.push(Event::YouDown);
+                    self.blow_on_you = Some((part, j, at));
                     self.over = Some((0.0, true));
                     you.swing.cancel_input(*you.last_pose);
                 }
@@ -656,10 +698,20 @@ pub fn you_drawn(b: &Bandit, body: &Body, cut_aim: &CutAim, cam_yaw: f32, cam_pi
     let aim = cut_aim.render(sword::view_basis(cam_yaw, cam_pitch), alpha);
     let yaw = player_body::heading(aim);
     let physical = b.sword.pose(&b.rd, alpha);
-    // A blade held against a body, a guard or a wall stays where the contact holds it.
-    let sword = if carry_aim && !b.rd.phys.in_contact(b.sword.body) { b.carry.drawn(physical, to_local(b.rd.origin, body.eye(alpha)), aim, alpha) } else { physical };
-    let (pose, _) = player.pose(feet, yaw, b.rd.origin, sword.0, sword.1, alpha);
+    let fallen = b.fight.as_ref().and_then(|f| f.collapse.as_ref()).filter(|c| c.active);
+    // A blade held against a body, a guard or a wall stays where the contact holds it, and a
+    // dropped one where it lies.
+    let sword = if carry_aim && fallen.is_none() && !b.rd.phys.in_contact(b.sword.body) { b.carry.drawn(physical, to_local(b.rd.origin, body.eye(alpha)), aim, alpha) } else { physical };
+    let (mut pose, _) = player.pose(feet, yaw, b.rd.origin, sword.0, sword.1, alpha);
+    if let Some(c) = fallen {
+        pose = physical_pose(&c.rd, player.character(), &pose, feet, yaw, alpha);
+    }
     Some(YouDrawn { pose, feet, yaw, sword })
+}
+
+/// Where the camera rides while you are down: on your falling head.
+pub fn fallen_eye(b: &Bandit, alpha: f32) -> Option<Vec3> {
+    b.fight.as_ref().and_then(|f| f.collapse.as_ref()).filter(|c| c.active).map(|c| c.eye(alpha))
 }
 
 /// Seconds since the fight ended in your death, for the falling camera.
@@ -710,7 +762,8 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
     let eye = to_local(o, you.body.eye(1.0));
     let basis = you.cut_aim.tick(you.swing, sword::view_basis(you.cam_yaw, you.cam_pitch), dt);
     b.carry.aimed(basis);
-    b.sword.set_force(&mut b.rd, &stune, Sword::force_for(you.swing, &ctune));
+    // Fallen, your hand lets the sword go: it drops where it was.
+    b.sword.set_force(&mut b.rd, &stune, if down { 0.0 } else { Sword::force_for(you.swing, &ctune) });
     let feet = you.body.feet(1.0);
     let yaw = player_body::heading(basis);
     let target = if let Some(p) = &mut b.player {
@@ -718,10 +771,21 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
         p.motion_target(feet, o, eye, basis, you.swing, command, carried, dt)
     } else { sword::place(eye, basis, carried) };
     *you.last_pose = sword::unplace(eye, basis, target.0, target.1);
-    b.sword.drive_pose(&mut b.rd, you.swing, target, dt);
+    if b.fight.as_mut().is_some_and(|f| std::mem::take(&mut f.rearm)) {
+        // A new round after you fell: the sword is back in your hand, not dragged off the grass.
+        b.sword.teleport(&mut b.rd, target);
+    }
+    if !down {
+        b.sword.drive_pose(&mut b.rd, you.swing, target, dt);
+    }
 
     let mut fight = b.fight.take();
     if let Some(fight) = &mut fight {
+        if fight.collapse.is_none() {
+            if let Some(p) = &b.player {
+                fight.collapse = Some(crate::collapse::Collapse::build(p.character(), &b.rag, b.rd.origin));
+            }
+        }
         let your_pose = b.player.as_ref().map(|p| {
             let (g, q) = b.sword.pose(&b.rd, 1.0);
             p.pose(feet, yaw, o, g, q, 1.0).0
@@ -765,7 +829,18 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
         if home {
             let more = fight.after(&mut b.rd, you, basis, ground, t);
             restart_now = more.iter().any(|e| matches!(e, Event::Restart));
+            if more.iter().any(|e| matches!(e, Event::YouDown)) {
+                fight.fall(&b.rd, you.body.eye(1.0), (you.body.eye(1.0) - you.body.eye(0.0)) / dt, &ctune);
+            }
             events.extend(more);
+        }
+        if let Some(c) = fight.collapse.as_mut().filter(|c| c.active) {
+            c.step(dt, ground);
+            // Your feet follow where your body fell, as his do when he reels.
+            let centre = c.centre();
+            let k = (6.0 * dt).min(1.0);
+            you.body.cur.x += (centre.x - you.body.cur.x) * k;
+            you.body.cur.z += (centre.z - you.body.cur.z) * k;
         }
     }
     b.fight = fight;
