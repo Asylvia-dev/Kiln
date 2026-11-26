@@ -28,6 +28,7 @@ mod block_check;
 mod carry_check;
 mod jump_cut_check;
 mod road_crossing;
+mod road_trip;
 mod whiterun;
 mod regions;
 mod region_views;
