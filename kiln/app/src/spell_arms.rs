@@ -101,12 +101,33 @@ impl SpellArms {
                     arm.launch = i as f32 / (arm.release.frames.len() - 1) as f32;
                 }
             }
+            // Fit a forward cast once. Later, a single rotation at the clavicle carries
+            // this entire articulated arm (and its socket normal) to either hand's aim.
+            let mut frames = std::mem::take(&mut arm.release.frames);
+            let last = (frames.len() - 1) as f32;
+            for (i, frame) in frames.iter_mut().enumerate() {
+                arm.apply(nif, &mut world, frame, frame, 1.);
+                let wrist = world[arm.wrist].w_axis.truncate();
+                let [index, little] = arm.fingers.map(|j| world[j].w_axis.truncate() - wrist);
+                let normal = palm_normal(usize::from(side == "R"), index, little);
+                let time = i as f32 / last;
+                let strength = if time < arm.launch {
+                    time / arm.launch
+                } else {
+                    1. - (time - arm.launch) / (1. - arm.launch).max(f32::EPSILON)
+                };
+                let turn = Quat::IDENTITY.slerp(Quat::from_rotation_arc(normal, Vec3::Y), strength);
+                let shoulder = Quat::IDENTITY.slerp(turn, 0.4);
+                arm.turn_joint(nif, &world, frame, arm.shoulder, shoulder);
+                arm.turn_joint(nif, &world, frame, arm.wrist, shoulder.inverse() * turn);
+            }
+            arm.release.frames = frames;
             Ok(arm)
         };
         Ok(Self { arms: [load("L", "mlh")?, load("R", "mrh")?] })
     }
 
-    pub(crate) fn advance(&mut self, poses: [HandPose; 2], aims: [Vec3; 2], dt: f32, nif: &Skeleton) {
+    pub(crate) fn advance(&mut self, poses: [HandPose; 2], aims: [Vec3; 2], dt: f32) {
         for (side, arm) in self.arms.iter_mut().enumerate() {
             if dt == 0.0 { arm.clock = 0.0; }
             arm.clock += dt;
@@ -120,21 +141,22 @@ impl SpellArms {
             };
             std::mem::swap(&mut arm.current, &mut arm.prev);
             clip.sample(at, &mut arm.current);
+            // Take up part of the authored throwing stroke as the charge fills.
+            // On release the remainder reaches the launch frame in one fixed tick.
+            if let HandPose::SpellCharge(f) = pose {
+                let u = ((f - 0.65) / 0.35).clamp(0., 1.);
+                if u > 0. {
+                    let at = u * arm.launch * (arm.release.frames.len() - 1) as f32;
+                    let (a, b) = (at.floor() as usize, at.ceil() as usize);
+                    let weight = 0.58 * u * u * (3. - 2. * u);
+                    for (slot, joint) in arm.current.iter_mut().enumerate() {
+                        let take = arm.release.frames[a][slot].between(arm.release.frames[b][slot], at.fract());
+                        *joint = joint.between(take, weight);
+                    }
+                }
+            }
             let aim = aims[side].normalize_or(Vec3::Y);
             arm.current[0].rotation = Quat::from_rotation_arc(Vec3::Y, aim) * arm.current[0].rotation;
-            if let HandPose::SpellRelease(f) = pose {
-                let mut world = vec![Mat4::IDENTITY; nif.names.len()];
-                arm.apply(nif, &mut world, &arm.current, &arm.current, 1.);
-                let wrist = world[arm.wrist].w_axis.truncate();
-                let [index, little] = arm.fingers.map(|i| world[i].w_axis.truncate() - wrist);
-                let normal = palm_normal(side, index, little);
-                // Keep the release's elbow bend and wrist roll. Share the aim correction
-                // across the shoulder and wrist, fading it as the arm returns to idle.
-                let turn = Quat::IDENTITY.slerp(Quat::from_rotation_arc(normal, aim), (1.-f).clamp(0., 1.));
-                let shoulder_turn = Quat::IDENTITY.slerp(turn, 0.4);
-                arm.turn_joint(nif, &world, arm.shoulder, shoulder_turn);
-                arm.turn_joint(nif, &world, arm.wrist, shoulder_turn.inverse() * turn);
-            }
             if !arm.active || dt == 0.0 { arm.prev.clone_from(&arm.current); }
             arm.active = true;
         }
@@ -165,9 +187,9 @@ impl Arm {
         }
     }
 
-    fn turn_joint(&mut self, nif: &Skeleton, world: &[Mat4], bone: usize, turn: Quat) {
+    fn turn_joint(&self, nif: &Skeleton, world: &[Mat4], frame: &mut [Joint], bone: usize, turn: Quat) {
         let basis = super::rotation(world[nif.parent[bone].unwrap()]);
         let slot = self.joints.iter().position(|&j| j == bone).unwrap();
-        self.current[slot].rotation = basis.inverse() * turn * basis * self.current[slot].rotation;
+        frame[slot].rotation = basis.inverse() * turn * basis * frame[slot].rotation;
     }
 }

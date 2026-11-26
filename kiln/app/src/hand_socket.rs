@@ -157,7 +157,13 @@ mod tests {
             let now = player.hand_inputs(&bones, feet, yaw, origin).map(|h| h.palm);
             if let Some(previous) = last {
                 let step = [0,1].map(|i| (now[i] - previous[i]).len());
-                if step.into_iter().any(|s| s > 0.13) { println!("tick {tick}, hand {hand:?}: palm step {step:?}"); }
+                assert!(step.into_iter().all(|s| s < 0.15), "tick {tick}, {hand:?}: palm step {step:?}");
+                let (bones, _) = player.pose(feet, yaw, origin, g, q, 0.5);
+                let mid = player.hand_inputs(&bones, feet, yaw, origin);
+                for i in 0..2 {
+                    let drift = (mid[i].palm - (now[i] + previous[i]) * 0.5).len();
+                    assert!(drift < 0.015, "interpolated palm {i}, tick {tick}: {drift:.3} m");
+                }
             }
             last = Some(now);
         }

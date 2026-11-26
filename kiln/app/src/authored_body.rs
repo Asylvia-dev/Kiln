@@ -105,7 +105,7 @@ impl PlayerBody {
         let feet_q = Q::axis_angle(V3::Z, yaw);
         if let Some(arms) = &mut state.clips.hands {
             let aims = self.hands.aim.map(|a| Vec3::from(feet_q.conj().rotate(a).arr()));
-            arms.advance(self.hands.pose, aims, dt, &self.ch.skel);
+            arms.advance(self.hands.pose, aims, dt);
         }
         // The free hand, sternum, sword shoulder and wrist rise together. Raising the
         // blade independently of its elbow folds the forearm into the cuirass when
