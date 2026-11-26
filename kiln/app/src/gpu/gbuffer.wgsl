@@ -99,7 +99,8 @@ fn detail_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, ng: vec3<f32>,
     out.ao = select(1.0, mix(1.0, o.r, fade), (mat.flags & F_ORM_AO) != 0u);
     return out;
 }
-const GRASS_FAR: f32 = 80.0;
+// Matches GRASS_FAR in gpu.rs and the dense blades' reach, so tufts and blades end together.
+const GRASS_FAR: f32 = 110.0;
 
 // Grass in the wind: tips sway on slow gusts, with a per-tuft phase, and the tuft shrinks
 // away as it nears the end of the grass range.
@@ -273,7 +274,7 @@ fn vs(v: VIn) -> VOut {
         let root = w.xyz;
         let dist = distance(root.xz, g.cam_pos.xz);
         let near = surface_detail(root.xz, 8u);
-        let keep = (1.0 - near * (1.0 - smoothstep(46.0, 76.0, dist))) *
+        let keep = (1.0 - near * (1.0 - smoothstep(GRASS_FAR * 0.63, GRASS_FAR * 0.95, dist))) *
                    (1.0 - smoothstep(310.0, 480.0, dist));
         let fine = select(0.0, near, g.near_origin.z != 0);
         let base = root + vec3<f32>(0.0, fine * v.normal.z, 0.0);
@@ -421,14 +422,31 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> GOut {
         // Beyond the transition the province costs a single sample of the original horizon.
         let horizon = textureSampleGrad(t_diff, samp, i.uv, dpdx(i.uv), dpdy(i.uv)).rgb;
         var colour = horizon;
+        // The block's LOD normal map is in model space: red east, green up, blue north (settled by
+        // comparing the normal buffer with the LOD mesh's own). It replaces the coarse mesh's
+        // normal as the relief under the painted tiles.
+        var relief = ng;
+        if ((mat.flags & F_NORMAL_MAP) != 0u && (g.debug.x & 2u) == 0u) {
+            let m = textureSampleGrad(t_norm, samp, i.uv, dpdx(i.uv), dpdy(i.uv)).rgb * 2.0 - 1.0;
+            relief = normalize(vec3<f32>(m.r, m.g, -m.b));
+            n = relief;
+        }
         let blend = 1.0 - smoothstep(390.0, 560.0, distance(i.world.xz, g.cam_pos.xz));
         if (blend > 0.0) {
-            let ground = painted_ground(i.world, wdx, wdy, ng, horizon);
+            let ground = painted_ground(i.world, wdx, wdy, relief, horizon);
             colour = mix(horizon, ground.albedo, blend);
-            if ((g.debug.x & 2u) == 0u) { n = normalize(mix(ng,ground.normal,blend)); }
+            if ((g.debug.x & 2u) == 0u) { n = normalize(mix(relief,ground.normal,blend)); }
         }
+        // The control texture's alpha holds the LAND paint's grass cover, interpolated in one sample.
+        let dims = vec2<f32>(textureDimensions(t_orm));
+        let grid = clamp((vec2<f32>(i.world.x, -i.world.z) - mat.detail.yz) * mat.detail.x, vec2<f32>(0.0), vec2<f32>(dims.y - 1.0));
+        let grass = textureSampleLevel(t_orm, samp, (grid + 0.5) / dims, 0.0).a;
+        let canopy = grass_canopy(colour, grass * smoothstep(0.75, 0.9, ng.y), i.world, true);
+        colour = mix(colour, canopy.colour, canopy.cover);
+        n = normalize(mix(n, relief, canopy.cover * 0.7));
         let velocity = (i.cur.xy / i.cur.w - i.prev.xy / i.prev.w) * vec2<f32>(0.5,-0.5);
-        return GOut(vec4<f32>(colour,0.0), vec4<f32>(oct_encode(n),0.85,0.0), vec4<f32>(0.375,1.0,0.0,0.0), velocity);
+        let f0 = mix(0.03, 0.0045, canopy.cover);
+        return GOut(vec4<f32>(colour,0.0), vec4<f32>(oct_encode(n),mix(0.85, 0.9, canopy.cover),0.0), vec4<f32>(f0 * 12.5,1.0,0.0,0.0), velocity);
     }
     let replace = (mat.flags & F_DETAIL) == 0u;
     let tt = normalize(tg - n * dot(n, tg));

@@ -46,6 +46,8 @@ mod stream;
 mod stream_stress;
 #[cfg(test)]
 mod stream_edges;
+#[cfg(test)]
+mod texture_return;
 mod body;
 mod collision;
 mod fight;
