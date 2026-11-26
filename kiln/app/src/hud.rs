@@ -1,7 +1,7 @@
-//! The fight's health display: two thin bars and nothing else. Yours sits low in the centre, his
-//! high in the centre, and both fade in only while you are fighting. A pale trail shows the health a
-//! blow just took before it drains away. Drawn as a small pass over the finished frame, so the
-//! renderer itself is untouched; `stamp` draws the same rectangles into a captured image.
+//! Health bars and brief interaction notices share the pass over the finished frame.
+//! `stamp` blends the same rectangles into a captured image.
+
+mod notice;
 
 /// One filled rectangle in pixels, with a linear RGBA colour.
 #[derive(Clone, Copy, Debug)]
@@ -79,14 +79,13 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) colour: vec4<f32> }
 @fragment fn fs(i: Out) -> @location(0) vec4<f32> { return i.colour; }
 ";
 
-/// The pass that draws the bars onto the window's frame.
+/// The pass that draws the HUD onto the window's frame.
 pub struct Hud {
     pipeline: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
     pub bars: Bars,
+    notice: notice::Notice,
 }
-
-const MAX_RECTS: u64 = 16;
 
 impl Hud {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Hud {
@@ -110,18 +109,37 @@ impl Hud {
             multiview: None,
             cache: None,
         });
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("hud rects"), size: MAX_RECTS * 32, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Hud { pipeline, buffer, bars: Bars::default() }
+        Hud { pipeline, buffer: Self::buffer(device, 16), bars: Bars::default(), notice: Default::default() }
     }
 
-    /// Draws the bars over `view` (a `w` × `h` frame that is already rendered).
-    pub fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, w: u32, h: u32) {
-        let rects = self.bars.rects(w as f32, h as f32);
+    fn buffer(device: &wgpu::Device, rectangles: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("hud rects"), size: rectangles as u64 * 32, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+    }
+
+    pub fn notice(&mut self, text: &str) {
+        self.notice.show(text);
+    }
+
+    pub fn advance(&mut self, dt: f32) {
+        self.notice.advance(dt);
+    }
+
+    pub fn rects(&self, w: f32, h: f32) -> Vec<Rect> {
+        let mut rects = self.bars.rects(w, h);
+        self.notice.append(&mut rects, w, h);
+        rects
+    }
+
+    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, w: u32, h: u32) {
+        let rects = self.rects(w as f32, h as f32);
         if rects.is_empty() { return; }
-        let n = rects.len().min(MAX_RECTS as usize);
+        let n = rects.len();
+        if n as u64 * 32 > self.buffer.size() {
+            self.buffer = Self::buffer(device, n.next_power_of_two());
+        }
         let ndc = |x: f32, y: f32| [x / w as f32 * 2.0 - 1.0, 1.0 - y / h as f32 * 2.0];
         let mut data: Vec<f32> = Vec::with_capacity(n * 8);
-        for r in &rects[..n] {
+        for r in &rects {
             let (a, b) = (ndc(r.x0, r.y0), ndc(r.x1, r.y1));
             data.extend_from_slice(&[a[0], a[1], b[0], b[1]]);
             data.extend_from_slice(&r.rgba);
