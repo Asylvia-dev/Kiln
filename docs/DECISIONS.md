@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Resolve a Skyrim record in the file that supplies it
+
+Keep the source game, owning plugin and local object number as the durable identity. Assign a global FormID only within the active order. Each override retains its contributing plugin so NAME links, group labels and later localized strings can be interpreted in that file. Dawnguard's Dimhollow lamp and an unrelated Dragonborn CELL both store 02014E70 on disk. Only their MAST tables distinguish them. The reader proof uses the installed profile and reports broken dependencies. Switching world loading waits for tests of merged cell children, asset precedence and streaming residency.
+
 ## 2026-11-26 — Keep the placed reference when taking an item
 
 The first stop uses the Trader's ground-floor door and Iron Mace. Its other door and the Sleeping Giant Inn share the same reciprocal XTEL path. On a place change, retire the exterior blocks and keep the install index. A room has its own collision and authored lighting. Doors and loose items get first claim on E within two metres on a clear sightline. Otherwise E keeps its shove. I cycles through carried stacks.
