@@ -36,6 +36,11 @@ bash kiln/build.sh run --release -p kiln-formats --example interior_survey -- "$
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app interiors::avatar:: -- --ignored --test-threads=1
 echo "== enter the Trader, take an item, return and reload in a fresh process"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --interior-trip
+echo "== Riverwood resident packages, civilian body and full scheduled day"
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats installed_embry -- --ignored
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app installed_inn_approaches_use_the_doors_xndp_faces -- --ignored
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app installed_embry_body_tracks_his_walk -- --ignored
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --npc-day
 echo "== road crossing"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --road-crossing
 echo "== the whole road: Riverwood to Honningbrew Meadery and back, three times, through the streaming worker"

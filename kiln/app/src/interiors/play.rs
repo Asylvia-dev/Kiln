@@ -26,6 +26,7 @@ impl App {
         let mut save = self.visits.as_ref().expect("playable visits").save.clone();
         save.position = self.body.feet(1.0).into();
         save.yaw = self.cam.yaw;
+        save.resident = self.resident.as_ref().map(|r| r.snapshot());
         save
     }
 
@@ -81,8 +82,15 @@ impl App {
         let eye = if self.body.third {
             player_body::first_eye(self.body.eye(1.0), self.cam.yaw, self.cam.pitch)
         } else { self.cam.pos };
-        let Some(form) = visits.meshes.pick_from_camera(self.cam.pos, self.cam.dir(), eye, REACH, &self.ground) else { return Ok(false) };
-        let (next, message) = visits.use_target(form, self.body.feet(1.0), self.cam.yaw)?;
+        let Some(form) = visits.meshes.pick_from_camera(self.cam.pos, self.cam.dir(), eye, REACH, &self.ground) else {
+            if let Some(name) = self.resident.as_ref().and_then(|r| r.identify(self.cam.pos, self.cam.dir(), eye, REACH, &self.ground)) {
+                self.notice(&name.to_owned());
+                return Ok(true);
+            }
+            return Ok(false)
+        };
+        let (mut next, message) = visits.use_target(form, self.body.feet(1.0), self.cam.yaw)?;
+        next.resident = self.resident.as_ref().map(|r| r.snapshot());
         if let Some(line) = message {
             let w = self.world.as_mut().ok_or("item has no resident room")?;
             let changed = w.remove_interior_reference(form);
@@ -111,6 +119,7 @@ impl App {
         let visits = self.visits.as_ref().ok_or("no active place")?;
         let files = self.files.as_ref().ok_or("no Skyrim world loaded")?;
         visits.validate(&next)?;
+        let tick = self.resident.as_ref().map(|r| r.restore_tick(next.resident)).transpose()?;
         let w = scene(files, &next, self.initial.radius, true)?;
         let ground = Collision::build(&w);
         let mut body = restored_body(&ground, &next)?;
@@ -169,6 +178,9 @@ impl App {
         self.body = body;
         self.cam = cam;
         self.ground = ground;
+        if let Some((r, tick)) = self.resident.as_mut().zip(tick) {
+            r.restore(tick, next.place, self.body.feet(1.0));
+        }
         self.hit_queued = None;
         self.jump_queued = false;
         self.reset_queued = false;

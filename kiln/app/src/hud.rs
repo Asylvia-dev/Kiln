@@ -85,6 +85,7 @@ pub struct Hud {
     buffer: wgpu::Buffer,
     pub bars: Bars,
     notice: notice::Notice,
+    clock: Option<((u8, u8), notice::Notice)>,
 }
 
 impl Hud {
@@ -109,7 +110,7 @@ impl Hud {
             multiview: None,
             cache: None,
         });
-        Hud { pipeline, buffer: Self::buffer(device, 16), bars: Bars::default(), notice: Default::default() }
+        Hud { pipeline, buffer: Self::buffer(device, 16), bars: Bars::default(), notice: Default::default(), clock: None }
     }
 
     fn buffer(device: &wgpu::Device, rectangles: usize) -> wgpu::Buffer {
@@ -120,12 +121,24 @@ impl Hud {
         self.notice.show(text);
     }
 
+    pub fn clock(&mut self, time: (u8, u8)) {
+        if self.clock.as_ref().is_some_and(|(old, _)| *old == time) { return; }
+        let mut line = notice::Notice::default();
+        line.show(&format!("{:02}:{:02}", time.0, time.1));
+        self.clock = Some((time, line));
+    }
+
     pub fn advance(&mut self, dt: f32) {
         self.notice.advance(dt);
     }
 
     pub fn rects(&self, w: f32, h: f32) -> Vec<Rect> {
         let mut rects = self.bars.rects(w, h);
+        if let Some((_, line)) = &self.clock {
+            let start = rects.len();
+            line.append(&mut rects, w, h);
+            for r in &mut rects[start..] { r.y0 -= h * 0.05; r.y1 -= h * 0.05; }
+        }
         self.notice.append(&mut rects, w, h);
         rects
     }
