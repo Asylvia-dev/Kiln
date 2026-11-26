@@ -26,6 +26,7 @@ mod combat_motion;
 mod audio;
 mod block_check;
 mod carry_check;
+mod fight_check;
 mod jump_cut_check;
 mod road_crossing;
 mod whiterun;
@@ -39,6 +40,7 @@ mod stream_stress;
 mod stream_edges;
 mod body;
 mod collision;
+mod fight;
 mod gpu;
 mod ragdoll;
 mod sword;
@@ -95,6 +97,7 @@ struct Args {
     body: bool,
     player: bool,
     sound: bool,
+    fight: bool,
     frames: Option<u32>,
 }
 
@@ -106,7 +109,7 @@ fn args() -> Args {
         road_crossing: false, road_play: false, road_bench: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
-        body: false, player: false, sound: false, frames: None,
+        body: false, player: false, sound: false, fight: false, frames: None,
     };
     let num = |i: usize| -> f32 { v.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0) };
     let mut i = 0;
@@ -158,6 +161,7 @@ fn args() -> Args {
             "--body" => a.body = true,
             "--player" => a.player = true,
             "--sound" => a.sound = true,
+            "--fight" => { a.fight = true; a.body = true; }
             "--frames" => { a.frames = Some(num(i + 1) as u32); i += 1; }
             other => eprintln!("kiln: unknown argument {other}"),
         }
@@ -499,6 +503,11 @@ fn main() {
 
     if a.body || a.player {
         let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
+        if a.fight {
+            let f0 = body.feet(1.0);
+            let ok = fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+            std::process::exit(if ok { 0 } else { 1 });
+        }
         let ch = body::Character::load(&arch, SKELETON, &BANDIT).expect("load bandit");
         println!("kiln: bandit: {} skinned parts, {} skeleton bones", ch.parts.len(), ch.skel.names.len());
         let mut ok = true;
@@ -1219,6 +1228,9 @@ fn main() {
             let bent = ch.skel.world(&local);
             shot_with(&w, &cam, &out.replace(".png", "-elbow.png"), &[(&ch, bent, model)]);
         }
+        // He fights back: scripted fights through the same tick the window runs.
+        let f0 = body.feet(1.0);
+        ok &= fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -1274,7 +1286,13 @@ fn main() {
             p.motion_target(feet, rd.origin, eye, basis, &kiln_core::swing::Swing::new(), ready, ready, 0.0)
         } else { sword::place(eye, basis, ready) };
         let sword = sword::Sword::attach(&mut rd, hand, &tune.value.sword);
-        Some(Bandit { ch, rag, rd, ids: Vec::new(), home, yaw, sword, carry: sword::Carry::default(), sword_mesh, sword_ids: Vec::new(), player })
+        // In Riverwood he fights. On the road and route timings he stays a still bystander.
+        let fights = !(a.road_play || a.road_bench || route_start.is_some());
+        let fight = fights.then(|| fight::Fight::load(&arch, &ground, home, yaw, &tune.value, 1)).and_then(|f| f.map_err(|e| eprintln!("kiln: the bandit can't fight: {e}")).ok()).map(|mut f| {
+            f.install(&mut rd, &ground, sword.body, &tune.value);
+            f
+        });
+        Some(Bandit { ch, rag, rd, ids: Vec::new(), home, yaw, sword, carry: sword::Carry::default(), sword_mesh, sword_ids: Vec::new(), player, fight })
     })();
     if bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
@@ -1636,6 +1654,8 @@ struct Bandit {
     sword_mesh: body::Prop,
     sword_ids: Vec<usize>,
     player: Option<player_body::PlayerBody>,
+    /// He fights back: his mind, moves, sword and both fighters' health (`fight.rs`).
+    fight: Option<fight::Fight>,
 }
 
 impl Bandit {
@@ -1714,6 +1734,40 @@ impl App {
         self.grabbed = on;
     }
 
+    /// One of the fight's sounds: 0 swing, 1 heavy swing, 2 flesh, 3 leather and steel.
+    fn sound(&mut self, which: u8, gain: f32, pitch: (f32, f32), pan: f32) {
+        if let (Some(out), Some(snd)) = (&self.audio, &self.sounds) {
+            self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
+            let set = match which { 0 => &snd.swing, 1 => &snd.swing_heavy, 2 => &snd.flesh, _ => &snd.armor };
+            if !set.is_empty() {
+                out.play(&set[(self.noise >> 16) as usize % set.len()], gain, pitch.0 + ((self.noise >> 8) & 255) as f32 / pitch.1, pan);
+            }
+        }
+    }
+
+    /// Sound, hit-stop and camera kick for what happened in the fight this tick.
+    fn feedback(&mut self, e: fight::Event) {
+        use kiln_core::swing::Dir;
+        match e {
+            fight::Event::Swing { yours, dir, heavy, pan } => {
+                let gain = if dir == Dir::Thrust { 0.45 } else if heavy { 0.9 } else { 0.7 };
+                self.sound(heavy as u8, if yours { gain } else { gain * 0.85 }, (0.95, 2550.0), pan);
+            }
+            fight::Event::Landed { strength: s, leather, pan, kick, .. } => {
+                self.hitstop = (0.035 + 0.05 * s) * self.tune.value.hitstop;
+                let k = self.tune.value.kick;
+                self.kick_v = (self.kick_v.0 + kick.0 * k, self.kick_v.1 + kick.1 * k);
+                // What the blade met: bracers and boots are leather, the rest is flesh.
+                self.sound(if leather { 3 } else { 2 }, (0.35 + 0.65 * s / 1.5).min(1.0), (0.94, 2100.0), pan);
+            }
+            fight::Event::Clash { strength: s, pan } => {
+                self.hitstop = (0.02 + 0.03 * s) * self.tune.value.hitstop;
+                self.sound(3, (0.45 + 0.55 * s / 1.5).min(1.0), (1.05, 1800.0), pan);
+            }
+            _ => {}
+        }
+    }
+
     fn update(&mut self, dt: f32) {
         self.tune_poll -= dt;
         if self.tune_poll <= 0.0 {
@@ -1730,11 +1784,9 @@ impl App {
         if self.reset_queued {
             self.reset_queued = false;
             if let Some(b) = &mut self.bandit {
-                // Reset the opponent in the same local world. Preserve the player's real hilt
-                // even when the camera has turned away from a committed cut.
-                let hand = b.sword.pose(&b.rd, 1.0);
-                b.rd = Bandit::stand_up(&b.ch, &b.rag, b.home, b.yaw, &st);
-                b.sword = sword::Sword::attach(&mut b.rd, hand, &self.tune.value.sword);
+                // Reset the opponent (and the fight) in the same local world. Preserve the
+                // player's real hilt even when the camera has turned away from a committed cut.
+                fight::restart(b, &self.ground, &self.tune.value);
             }
         }
         if let (Some(imp), Some(b)) = (self.hit_queued.take(), &mut self.bandit) {
@@ -1748,6 +1800,7 @@ impl App {
         let k = |c| self.keys.contains(&c);
         let axis = |pos: KeyCode, neg: KeyCode| (k(pos) as i32 - k(neg) as i32) as f32;
         let (mx, mz) = (axis(KeyCode::KeyD, KeyCode::KeyA), axis(KeyCode::KeyW, KeyCode::KeyS));
+        let (shift_held, space_held) = (k(KeyCode::ShiftLeft), k(KeyCode::Space));
         if self.body.fly {
             let f = self.cam.dir();
             let right = f.cross(Vec3::Y).normalize_or_zero();
@@ -1777,102 +1830,41 @@ impl App {
                     self.cam.yaw = yaw;
                     (0.0, 1.0)
                 } else { (mx, mz) };
+                // A fallen player stays down until the fight restarts.
+                let fallen = self.bandit.as_ref().and_then(fight::you_fell).is_some();
+                let (mx, mz) = if fallen { (0.0, 0.0) } else { (mx, mz) };
                 let mut flags = 0;
                 // Let the feet settle toward walking speed as the player sets up and delivers a cut.
                 use kiln_core::swing::Phase;
                 let attacking = matches!(self.swing.phase, Phase::Prepare | Phase::Windup { .. } | Phase::Strike { .. } | Phase::Rebound);
-                if k(KeyCode::ShiftLeft) && !attacking { flags |= FLAG_SPRINT; }
-                if self.jump_queued || k(KeyCode::Space) { flags |= FLAG_JUMP; self.jump_queued = false; }
+                if shift_held && !attacking && !fallen { flags |= FLAG_SPRINT; }
+                if (self.jump_queued || space_held) && !fallen { flags |= FLAG_JUMP; }
+                self.jump_queued = false;
                 let advanced = self.body.tick(&self.ground, mx, mz, self.cam.yaw, if replay_yaw.is_some() { 0 } else { flags });
                 if !advanced {
                     if let Some(r) = &mut self.replay { r.blocked(); }
                     continue;
                 }
-                if let Some(b) = &mut self.bandit {
-                    let (stune, ctune) = (self.tune.value.sword, self.tune.value.combat);
-                    let took_off = self.body.jumping && self.body.prev.on_ground > 0.5;
-                    let rising = self.body.cur.on_ground < 0.5 && self.body.cur.vy > 0.0;
-                    let command = self.swing.tick_with_jump(DT, took_off.then_some(self.last_pose), rising);
-                    let ready = self.swing.phase == kiln_core::swing::Phase::Guard;
-                    let feet_delta = self.body.feet(1.0) - self.body.feet(0.0);
-                    let speed = feet_delta.with_y(0.0).length() / DT;
-                    let sprint = flags & FLAG_SPRINT != 0 && self.body.cur.on_ground > 0.5 && speed > self.tune.value.walk_speed;
-                    let carried = b.carry.pose(ready, sprint, speed, DT, command, &stune);
-                    if let Some((dir, heavy)) = self.swing.started {
-                        self.landed = false;
-                        if let (Some(out), Some(snd)) = (&self.audio, &self.sounds) {
-                            self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
-                            let set = if heavy { &snd.swing_heavy } else { &snd.swing };
-                            if !set.is_empty() {
-                                let pan = match dir { kiln_core::swing::Dir::Cut(r, _) => 0.3 * r, _ => 0.0 };
-                                let gain = if dir == kiln_core::swing::Dir::Thrust { 0.45 } else if heavy { 0.9 } else { 0.7 };
-                                out.play(&set[(self.noise >> 16) as usize % set.len()], gain, 0.95 + ((self.noise >> 8) & 255) as f32 / 2550.0, pan);
-                            }
-                        }
-                    }
-                    let o = b.rd.origin;
-                    let eye = to_local(o, self.body.eye(1.0));
-                    let basis = self.cut_aim.tick(&self.swing, sword::view_basis(self.cam.yaw, self.cam.pitch), DT);
-                    b.sword.set_force(&mut b.rd, &stune, sword::Sword::force_for(&self.swing, &ctune));
-                    let feet = self.body.feet(1.0);
-                    let yaw = player_body::heading(basis);
-                    let target = if let Some(p) = &mut b.player {
-                        p.tick(&self.ground, feet, yaw, self.body.cur.on_ground > 0.5, DT);
-                        p.motion_target(feet, o, eye, basis, &self.swing, command, carried, DT)
-                    } else { sword::place(eye, basis, carried) };
-                    self.last_pose = sword::unplace(eye, basis, target.0, target.1);
-                    b.sword.drive_pose(&mut b.rd, &self.swing, target, DT);
-                    b.sword.step_world(&mut b.rd, &self.ground, &st, DT);
-                    if let Some((part, j, at)) = b.sword.contact(&b.rd) {
-                        if self.swing.striking() && j.len() > ctune.impact_min {
-                            let (g, q) = b.sword.pose(&b.rd, 1.0);
-                            self.swing.impact(sword::unplace(eye, basis, g, q));
-                            b.rd.soften(j.len() / ctune.flinch_reference);
-                            sword::Sword::react(&mut b.rd, part, at, j, eye, &ctune);
-                            if !self.landed {
-                                self.landed = true;
-                                let s = (j.len() / 20.0).min(1.5);
-                                self.hitstop = (0.035 + 0.05 * s) * self.tune.value.hitstop;
-                                // The camera jolts against the swing, harder the harder it landed.
-                                let (r, u) = match self.swing.dir { kiln_core::swing::Dir::Cut(r, u) => (r, u), kiln_core::swing::Dir::Thrust => (0.0, -0.5) };
-                                let k = 0.6 * s * self.tune.value.kick;
-                                self.kick_v = (self.kick_v.0 + r * k, self.kick_v.1 - u * k);
-                                // The sound of what the blade met: his bracers and boots are leather, the rest is him.
-                                if let (Some(out), Some(snd)) = (&self.audio, &self.sounds) {
-                                    self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
-                                    let name = &b.rd.names[part];
-                                    let set = if ["Forearm", "Hand", "Calf", "Foot"].iter().any(|n| name.contains(n)) { &snd.armor } else { &snd.flesh };
-                                    if !set.is_empty() {
-                                        let pan = (basis.conj().rotate(at - eye).x * 2.0).clamp(-1.0, 1.0);
-                                        out.play(&set[(self.noise >> 16) as usize % set.len()], (0.35 + 0.65 * s / 1.5).min(1.0), 0.94 + ((self.noise >> 8) & 255) as f32 / 2100.0, pan);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if self.swing.striking() && b.sword.scenery_impact(&b.rd) {
-                        let (grip, q) = b.sword.pose(&b.rd, 1.0);
-                        self.swing.hit_scenery(sword::unplace(eye, basis, grip, q));
-                    }
-                    // You and he can't overlap: you get pushed out, he gets nudged.
-                    let o = b.rd.origin;
-                    let c = self.body.cur;
-                    let push = b.rd.push_out(to_local(o, Vec3::new(c.x, c.y, c.z)), 0.4, 1.8, self.tune.value.push_nudge);
-                    self.body.cur.x += push.x;
-                    self.body.cur.z -= push.y;
-                    if let Some(p) = &mut b.player {
-                        let feet = self.body.feet(1.0);
-                        let (grip, q) = b.sword.pose(&b.rd, 1.0);
-                        p.advance_arm(feet, yaw, b.rd.origin, grip, q, DT);
-                    }
-                }
+                let events = if let Some(b) = &mut self.bandit {
+                    let mut you = fight::You {
+                        body: &mut self.body, swing: &mut self.swing, cut_aim: &mut self.cut_aim, last_pose: &mut self.last_pose,
+                        landed: &mut self.landed, cam_yaw: self.cam.yaw, cam_pitch: self.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
+                    };
+                    fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
+                } else { Vec::new() };
+                for e in events { self.feedback(e); }
                 if let Some(r) = &mut self.replay {
                     if let Err(e) = r.validate(&self.ground, &self.body.cur) { self.failure = Some(e); return; }
                 }
             }
         }
         let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
-        let eye = self.body.eye(alpha);
+        let mut eye = self.body.eye(alpha);
+        // Fallen in the fight: the view sinks to the ground until the restart.
+        if let Some(t) = self.bandit.as_ref().and_then(fight::you_fell) {
+            let u = (t / 0.9).min(1.0);
+            eye.y -= 1.3 * u * u * (3.0 - 2.0 * u);
+        }
         // Camera kick: a stiff, critically damped spring back to centre, stepped in 4 ms slices so
         // it stays stable at any frame rate.
         let w = 22.0f32;
@@ -1943,8 +1935,12 @@ impl ApplicationHandler for App {
                 adapter.get_info().name, config.width, config.height, config.present_mode, self.static_bench);
         }
         if let Some(b) = &mut self.bandit {
-            let pose = b.rd.bone_world(&b.ch, 1.0);
-            b.ids = b.ch.parts.iter().enumerate().map(|(pi, part)| gpu.add_dynamic(&b.ch.skin(pi, &pose), &part.indices, &part.texture, part.alpha_test, part.two_sided)).collect();
+            if let Some(f) = &mut b.fight {
+                f.upload(&mut gpu, &b.sword_mesh);
+            } else {
+                let pose = b.rd.bone_world(&b.ch, 1.0);
+                b.ids = b.ch.parts.iter().enumerate().map(|(pi, part)| gpu.add_dynamic(&b.ch.skin(pi, &pose), &part.indices, &part.texture, part.alpha_test, part.two_sided)).collect();
+            }
             b.sword_ids = b.sword_mesh.parts.iter().map(|(v, i, t, a, two)| gpu.add_dynamic(v, i, t, *a, *two)).collect();
             if let Some(p) = &mut b.player { p.upload(&mut gpu); }
         }
@@ -2066,6 +2062,7 @@ impl ApplicationHandler for App {
                 let view = frame.texture.create_view(&Default::default());
                 if let Some(b) = &self.bandit {
                     let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
+                    if let Some(f) = &b.fight { f.draw(&b.rd, &s.gpu, &b.sword_mesh, alpha); }
                     let pose = b.rd.bone_world(&b.ch, alpha);
                     let model = b.rd.model();
                     for (pi, id) in b.ids.iter().enumerate() {

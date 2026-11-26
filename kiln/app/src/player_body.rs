@@ -94,6 +94,10 @@ fn on_floor(ground: &impl Ground, feet: Vec3, mut at: Vec3) -> Vec3 {
 }
 
 impl Gait {
+    fn new() -> Gait {
+        Gait { last: None, flight_weight: 0.0, feet: [Vec3::ZERO; 2], prev: [Vec3::ZERO; 2], phase: 0.0, stance: [true; 2], takeoff: [Vec3::ZERO; 2] }
+    }
+
     fn tick(&mut self, ground: &impl Ground, at: Vec3, yaw: f32, grounded: bool, dt: f32) {
         let nominal = [nominal(at, yaw, 0), nominal(at, yaw, 1)];
         let last = self.last.replace(at);
@@ -218,10 +222,15 @@ impl PlayerBody {
             }
         }
         let first_visible = ch.parts.iter().map(|p| !p.name.starts_with(kit[3]) && !p.name.starts_with(kit[4])).collect();
-        let gait =
-            Gait { last: None, flight_weight: 0.0, feet: [Vec3::ZERO; 2], prev: [Vec3::ZERO; 2], phase: 0.0, stance: [true; 2], takeoff: [Vec3::ZERO; 2] };
         let authored = authored_body::AuthoredBody::load(archives, &ch, local[weapon]).map_err(|e| eprintln!("kiln: native combat motion unavailable: {e}")).ok();
-        Ok(Self { kit, ch, authored, bind, local, spine, clavicle, palm_axis, weapon, neck, arms, fore_twist, elbow: None, legs, ids: Vec::new(), first_visible, gait })
+        Ok(Self { kit, ch, authored, bind, local, spine, clavicle, palm_axis, weapon, neck, arms, fore_twist, elbow: None, legs, ids: Vec::new(), first_visible, gait: Gait::new() })
+    }
+
+    /// Forget the feet and elbow carried from earlier ticks, as if just loaded. The clips reset
+    /// on the next `motion_target` with a zero step. A replayed fight starts from the same bits.
+    pub fn reset(&mut self) {
+        self.gait = Gait::new();
+        self.elbow = None;
     }
 
     pub fn tick(&mut self, ground: &impl Ground, feet: Vec3, yaw: f32, grounded: bool, dt: f32) {

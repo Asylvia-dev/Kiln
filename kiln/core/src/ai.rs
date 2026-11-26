@@ -132,10 +132,10 @@ pub struct AiTune {
 impl Default for AiTune {
     fn default() -> Self {
         AiTune {
-            engage: 1.9, reach: 1.3, too_close: 0.9, defend_range: 2.6, reaction: 0.22,
+            engage: 2.0, reach: 1.45, too_close: 1.0, defend_range: 2.6, reaction: 0.22,
             block_chance: 0.5, evade_chance: 0.2, guard_hold: 0.35, evade_time: 0.4,
             telegraph: 0.42, telegraph_spread: 0.12, press_telegraph: 0.3, press_chance: 0.7,
-            heavy_chance: 0.2, thrust_chance: 0.2, heavy_hold: 0.25, rest_min: 0.9, rest_max: 2.0,
+            heavy_chance: 0.2, thrust_chance: 0.12, heavy_hold: 0.25, rest_min: 0.9, rest_max: 2.0,
             recover_step: 0.35, strafe: 0.35,
         }
     }

@@ -218,7 +218,7 @@ pub fn mesh_model(local_to_render: glam::Mat4, grip: V3, q: Q) -> glam::Mat4 {
         * glam::Mat4::from_rotation_x(core::f32::consts::FRAC_PI_2)
 }
 
-fn rotation_vector(q: Q) -> V3 {
+pub fn rotation_vector(q: Q) -> V3 {
     let q = if q.w < 0.0 { Q::new(-q.x, -q.y, -q.z, -q.w) } else { q };
     let s = q.xyz().len();
     if s < 1e-6 {
@@ -228,6 +228,11 @@ fn rotation_vector(q: Q) -> V3 {
 }
 
 impl Sword {
+    /// A sword in no world yet: the fighter that owns it attaches the real one before its first tick.
+    pub fn detached() -> Sword {
+        Sword { anchor: 0, body: 0, joint: 0, pairs: 0..0, grip: V3::ZERO, away: Physics::new() }
+    }
+
     /// Puts the sword in his physics world, held at `at` (grip position and sword frame, local).
     pub fn attach(rd: &mut Ragdoll, at: (V3, Q), t: &SwordTune) -> Sword {
         let his: Vec<usize> = (0..rd.phys.bodies.len()).filter(|&i| rd.body_bone[i].is_some()).collect();
