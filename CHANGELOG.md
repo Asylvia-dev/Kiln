@@ -7,6 +7,7 @@ What changed for someone playing, newest first. One line per change, in a player
 - Walk through the doors of the Riverwood Trader and Sleeping Giant Inn and return where Skyrim places you outside.
 - Press E to take a loose item in reach. Its name appears on screen and I browses what you carry. E still shoves when there is nothing to activate.
 - F5 saves your place and inventory. F9 or `--load <file>` brings you back with the same items in your pack and their old spots empty.
+- On even ground, walking, sprinting and looking around are smooth: your body and sword no longer jump with every stride or lag behind as you turn, and the bandit walks and turns without jerks. Stepping down a big ledge still jolts, though less than before.
 - Run `--magic` to see what a fire-and-frost spell costs, how hard it hits the Riverwood bandit and which effect reaches a second target.
 - Kiln can replay a walk up to Seyda Neen’s lighthouse and the Imperial Prison sewer exit using the terrain and walls from your installed games.
 - The bandit fights back. He closes in, circles at sword's length and attacks with the same cuts, thrust and overhead as you. Each attack has a wind-up you can read, and its direction and timing vary.
@@ -17,6 +18,11 @@ What changed for someone playing, newest first. One line per change, in a player
 - Two thin health bars, yours at the bottom and his at the top, appear only while you fight.
 - New fight settings in `tune.txt`: the bandit's reactions, guard and wind-up times, health and damage.
 - Launch with `--road-trip-bench` to watch three round trips from Riverwood over the bridge to the steps of Honningbrew Meadery's door and home, walking and sprinting, on ground that streams in as you go.
+- Riverwood's textures are as sharp after a trip to Honningbrew and back as when you started, instead of getting blurrier with every return.
+
+- The grassland around Whiterun stays grassy into the distance instead of turning to bare brown ground past the nearby fields, and distant hills show more of their shape.
+
+- High wispy cloud fades out softly at its edges instead of ending in a straight wall of cloud.
 
 ## 2026-11-25
 

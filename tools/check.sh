@@ -38,6 +38,7 @@ echo "== all Tamriel exterior regions"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app stream_edges:: -- --ignored
 echo "== installed exterior art and placement checks"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app world:: -- --ignored --test-threads=1
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app texture_return:: -- --ignored
 echo "== magic: spell records, two-hand casting and physical missiles"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --magic
 echo "== body and combat checks"

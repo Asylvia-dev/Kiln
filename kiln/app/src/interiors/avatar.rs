@@ -46,6 +46,7 @@ impl IndoorAvatar {
         self.player.tick(ground, feet, cam.yaw, body.cur.on_ground > 0.5, DT);
         let eye = to_local(feet, body.eye(1.0));
         let basis = sword::view_basis(cam.yaw, cam.pitch);
+        self.carry.aimed(basis);
         let hand = self.player.motion_target(feet, feet, eye, basis, &Swing::new(), guard(), guard(), 0.0);
         self.blade.teleport(&mut self.rig, hand);
         // A saved player may be looking straight into a wall. Start the blade on
@@ -97,6 +98,7 @@ impl IndoorAvatar {
         let sprint = you.sprint_held && grounded && speed > tune.walk_speed;
         let carried = self.carry.pose(you.swing.phase == Phase::Guard, sprint, speed, dt, command, &tune.sword);
         let basis = you.cut_aim.tick(you.swing, sword::view_basis(you.cam_yaw, you.cam_pitch), dt);
+        self.carry.aimed(basis);
         let yaw = player_body::heading(basis);
         let origin = self.rig.origin;
         let eye = to_local(origin, body.eye(1.0));
@@ -121,14 +123,16 @@ impl IndoorAvatar {
     }
 
     pub(crate) fn draw(&self, gpu: &Gpu, ground: &Collision, body: &Body, cam: &mut Camera, aim: &CutAim, alpha: f32) {
-        let (grip, q) = self.blade.pose(&self.rig, alpha);
+        let basis = aim.render(sword::view_basis(cam.yaw, cam.pitch), alpha);
+        let physical = self.blade.pose(&self.rig, alpha);
+        let (grip, q) = if body.fly { physical } else { self.carry.drawn(physical, to_local(self.rig.origin, body.eye(alpha)), basis, alpha) };
         let model = sword::mesh_model(self.rig.model(), grip, q);
         for (part, &id) in self.prop.parts.iter().zip(&self.prop_ids) {
             gpu.set_dynamic_visible(id, !body.fly);
             if !body.fly { gpu.update_dynamic(id, &part.0, model); }
         }
         let feet = body.feet(alpha);
-        let yaw = player_body::heading(aim.render(sword::view_basis(cam.yaw, cam.pitch), alpha));
+        let yaw = player_body::heading(basis);
         let (pose, _) = self.player.pose(feet, yaw, self.rig.origin, grip, q, alpha);
         if !body.fly {
             cam.pos = if body.third { third_person_camera(ground, body.eye(alpha), cam.pos) }

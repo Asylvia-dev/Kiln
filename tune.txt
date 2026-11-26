@@ -258,3 +258,15 @@ bandit.recover_step = 0.35
 # Muscle softness above which a staggered fighter is still reeling (0..1.5)
 fight.reel_soft = 0.25
 
+# Height above your feet he watches while guarding, where his raised blade goes (m)
+bandit.guard_height = 1.8
+
+# How quickly your hips and his settle to what the boots need while walking (rad/s)
+body.hip_spring = 16
+
+# Deepest crouch the hips start toward for a boot that has yet to land (m)
+body.landing_crouch = 0.2
+
+# How much lower than a landing needs the hips go, so a deeper plant finds them ready (m)
+body.landing_margin = 0.05
+

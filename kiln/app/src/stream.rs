@@ -111,6 +111,8 @@ impl Tile {
 
 enum Job {
     Load(Tile),
+    /// Re-prepare a shown tile whose textures arrived reduced (see `Gpu::texture_upgrade`).
+    Upgrade(Tile),
     Retire(Option<GpuChunk>, Option<Collision>),
     /// Answers once every earlier job, including retirements, has finished.
     Fence(mpsc::SyncSender<()>),
@@ -156,13 +158,16 @@ impl Stream {
                             let _ = done.send(());
                         }
                         Job::Retire(graphics, ground) => drop((graphics, ground)),
-                        Job::Load(tile) => {
+                        Job::Load(tile) | Job::Upgrade(tile) => {
+                            let upgrade = matches!(job, Job::Upgrade(_));
                             let start = Instant::now();
                             let cpu = files.load_chunk(tile.centre.0, tile.centre.1, tile.radius);
                             let read = start.elapsed();
                             let upload = Instant::now();
                             let data = cpu.map_err(|e| e.to_string()).map(|chunk| {
-                                chunk.map(|(scene, ground)| (uploader.prepare(&scene), ground))
+                                chunk.map(|(scene, ground)| {
+                                    (if upgrade { uploader.prepare_upgrade(&scene) } else { uploader.prepare(&scene) }, ground)
+                                })
                             });
                             if worker_tx
                                 .send(Prepared {
@@ -233,6 +238,14 @@ impl Stream {
                 self.loading = None;
                 let tile = ready.tile;
                 match ready.data {
+                    // A texture upgrade of a tile already shown: the geometry is the same.
+                    Ok(Some((chunk, collision))) if self.resident.contains(&tile) => {
+                        let edge = chunk.texture_edge();
+                        let spare = gpu.upgrade_chunk(tile.centre, chunk);
+                        println!("kiln: exterior {:?} textures re-prepared at {edge} px, {}", tile.centre,
+                            if spare.as_ref().is_some_and(|s| s.texture_edge() == edge) { "kept the live copy" } else { "swapped in" });
+                        self.send(Job::Retire(spare, Some(collision)))?
+                    }
                     Ok(Some((chunk, collision))) if tile.distance(pos) <= KEEP_M => {
                         let bytes = chunk.upload_bytes();
                         let start = Instant::now();
@@ -285,6 +298,17 @@ impl Stream {
         }
         self.unavailable.retain(|t| t.distance(pos) <= KEEP_M);
         self.prefetch(pos, velocity)?;
+        // With nothing else to load and the player standing still, bring back a tile whose
+        // textures arrived reduced. An upgrade occupies the worker for seconds, so never while
+        // travelling, when the next tile must not wait behind it.
+        if self.loading.is_none() && !self.retiring && velocity.length() < 0.5 {
+            let tile = gpu.texture_upgrade(self.resident.iter().map(|t| t.centre))
+                .and_then(|c| self.resident.iter().copied().find(|t| t.centre == c));
+            if let Some(tile) = tile {
+                self.send(Job::Upgrade(tile))?;
+                self.loading = Some(tile);
+            }
+        }
         Ok(published)
     }
 
