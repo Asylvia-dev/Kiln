@@ -6,9 +6,12 @@ pub mod bin;
 pub mod bsa;
 pub mod dds;
 pub mod esm;
+pub mod exterior;
 pub mod hkx;
 pub mod lod;
 pub mod nif;
+pub mod tes3;
+pub mod tes4;
 
 /// One game unit in metres.
 pub const UNIT_M: f32 = 0.014_287_5;
