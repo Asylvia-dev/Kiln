@@ -4,6 +4,8 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- The bandit finds his way to you: he walks round fences, rocks and houses on Skyrim's own navigation paths, and once he has taken you on he chases you through Riverwood.
+- When you die, your body falls limp through the same physics as his, and the camera rides your head down so you see the fall and watch him from the ground.
 - Walk past the textured lighthouse, boardwalks and houses of Seyda Neen with `--world morrowind`.
 - Explore the wooded shore at the Imperial Prison sewer exit with `--world oblivion`. Both worlds accept `--cell X Y` and use your usual movement controls.
 - Walk through the doors of the Riverwood Trader and Sleeping Giant Inn and return where Skyrim places you outside.

@@ -6,6 +6,7 @@ pub mod ffi;
 pub mod health;
 pub mod m;
 pub mod magic;
+pub mod nav;
 pub mod physics;
 pub mod player;
 pub mod rng;
