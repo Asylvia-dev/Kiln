@@ -21,6 +21,32 @@ pub fn load_art(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, records: &M
 }
 
 impl LiveMagic {
+    pub fn tick(&mut self, bandit: Option<&mut Bandit>, avatar: Option<&mut crate::interiors::IndoorAvatar>,
+        you: &mut fight::You, ground: &crate::Collision, tune: &crate::tuning::Tuning, cam: &Camera) -> Vec<fight::Event> {
+        let mut eye = you.body.eye(1.);
+        if you.body.third { eye = chase_eye(eye, cam, self.shoulder); }
+        let events = if let Some(b) = bandit {
+            let aim = aim(&self.cast, b, eye, cam);
+            self.cast.tick(b, you, ground, tune, aim)
+        } else if let Some(avatar) = avatar.filter(|_| you.body.interior) {
+            let d = cam.dir();
+            let gaze = V3::from_arr([d.x, -d.z, d.y]);
+            let aim = if self.cast.caster.hands.iter().any(|h| matches!(h.equipped(), Equipped::Spell(_))) {
+                let distance = ground.raycast_distance(eye, d, 16.).unwrap_or(16.);
+                self.aim_at(eye + d * distance, gaze)
+            } else { [gaze; 2] };
+            self.cast.tick_indoor(avatar, you, ground, tune, aim)
+        } else { Vec::new() };
+        self.previous_shoulder = self.shoulder;
+        self.shoulder += (shoulder_side(&self.cast) - self.shoulder) * 0.18;
+        events
+    }
+
+    fn aim_at(&self, at: Vec3, gaze: V3) -> [V3; 2] {
+        let target = to_local(self.cast.origin, at);
+        self.cast.palms.map(|p| if p.aim.len_sq() > 0. { (target - p.palm).norm_or(gaze) } else { gaze })
+    }
+
     pub fn load(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
         let records = MagicRecords::read(plugin)?;
         let cast = Casting::load(&records, origin)?;

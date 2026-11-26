@@ -129,6 +129,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let depth = textureLoad(t_depth, px, 0);
     let sun_l = g.sun_dir.xyz;
     if (depth <= 0.0) {
+        if (g.interior_ambient.w > 0.0) {
+            textureStore(out_hdr, px, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+            return;
+        }
         let d = view_dir_from_uv(uv);
         var c = sky_radiance(d);
         let cd = dot(d, sun_l);
@@ -167,6 +171,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let ndl_raw = dot(n, sun_l);
     let ndl = max(ndl_raw, 0.0);
     let nv = max(dot(n, v), 1e-3);
+    if (g.interior_ambient.w > 0.0) {
+        let ao = textureSampleLevel(t_ao, lin_samp, uv, 0.0).r * baked_ao;
+        let fill = g.interior_ambient.rgb * ao + g.sun_illum.rgb * ndl;
+        textureStore(out_hdr, px, vec4<f32>(alb.rgb * (fill + mt.z * 0.5), 1.0));
+        return;
+    }
     let r_here = R_BOTTOM + max(g.cam_pos.w + p.y * 0.001, 0.005);
     let sun = g.sun_illum.rgb * trans_at(r_here, sun_l.y);
     var shadow = sun_shadow(p, n, ndl, shadow_rotation);

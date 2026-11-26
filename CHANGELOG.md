@@ -7,6 +7,9 @@ What changed for someone playing, newest first. One line per change, in a player
 - Equip a sword or a charged spell in either hand. Aim and release a bolt from your palm while the other hand keeps its own pose and action.
 - Open the spellmaker with M to combine two installed damage effects, choose their carrier, compare the cost with your magicka and equip the result.
 - Spell hits take health and can stagger the bandit. The charge, flying missile and impact illuminate nearby surfaces.
+- Walk through the doors of the Riverwood Trader and Sleeping Giant Inn and return where Skyrim places you outside.
+- Press E to take a loose item in reach. Its name appears on screen and I browses what you carry. E still shoves when there is nothing to activate.
+- F5 saves your place and inventory. F9 or `--load <file>` brings you back with the same items in your pack and their old spots empty.
 - On even ground, walking, sprinting and looking around are smooth: your body and sword no longer jump with every stride or lag behind as you turn, and the bandit walks and turns without jerks. Stepping down a big ledge still jolts, though less than before.
 - Run `--magic` to see what a fire-and-frost spell costs, how hard it hits the Riverwood bandit and which effect reaches a second target.
 - Kiln can replay a walk up to Seyda Neen’s lighthouse and the Imperial Prison sewer exit using the terrain and walls from your installed games.

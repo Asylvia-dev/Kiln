@@ -8,6 +8,12 @@ The window queues equipment and mouse edges in order. The fixed tick poses each 
 
 For the first playable trial Kiln assigns the fire carrier enough momentum to reproduce the existing ragdoll shove. The proof compares the same moving opponent and sword inputs with and without the bolt. Standing balance depends on the character's stance and velocity, so the acceptance distance is a game feel choice measured on Kiln's tracked body. [Hof, Gazendam and Sinke, The condition for dynamic stability](https://pubmed.ncbi.nlm.nih.gov/15519333/)
 
+## 2026-11-26 — Keep the placed reference when taking an item
+
+The first stop uses the Trader's ground-floor door and Iron Mace. Its other door and the Sleeping Giant Inn share the same reciprocal XTEL path. On a place change, retire the exterior blocks and keep the install index. A room has its own collision and authored lighting. Doors and loose items get first claim on E within two metres on a clear sightline. Otherwise E keeps its shove. I cycles through carried stacks.
+
+F5 and F9 share one quicksave in the player's Kiln-data saves folder. Version 1 stores the source game, defining plugin, worldspace or interior CELL, and local placed reference. The inventory entry also suppresses that placement on reload, so taking one copy leaves the others in place. Door checks write their own slots and run the writer and reader in separate processes.
+
 ## 2026-11-26 — Price the ingredients and give the spell one physical carrier
 
 The spellmaker selects individual instant damage effects from installed spells. Each retains its authored magnitude and area. The crafter chooses one missile to carry them, and pays the sum of their effect costs with one school-skill adjustment. This lets one impact deliver frost to the struck limb and fire to everyone within the fire radius. A fully absorbed missile transfers its momentum at contact. The event records that impulse so combat can soften the body and apply damage exactly once.

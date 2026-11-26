@@ -70,6 +70,8 @@ pub(super) fn render(path: &Path, mut lands: Vec<Part>, mut visual: Part, source
     lands.push(visual);
     // The shared uploader binds a water normal and flow texture even for wholly dry geometry.
     let world = WorldData {
+        interior_light: None,
+        interior_instances: Vec::new(),
         centre: (0, 0),
         water: vec![],
         placed: vec![],

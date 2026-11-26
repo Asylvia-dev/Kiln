@@ -19,6 +19,16 @@ play.ps1     checks the incremental release build, then runs it from the project
 tools/tripwires.sh
 ```
 
+## Riverwood interiors and saves
+
+The Trader has two reciprocal exterior doors and the Sleeping Giant Inn has one. The app resolves each pair from Skyrim.esm. Each source REFR's XTEL supplies the other door, the arrival position in the destination cell, and a clockwise heading in radians. Interior scenes draw the CELL's enabled references and build collision from the same placed meshes. Entering joins the exterior worker and retires its draw and collision blocks. Returning starts a new block at the authored exit and reuses the open install index.
+
+The deferred light pass takes the resolved XCLL/LTMP ambient RGB, directional RGB, direction and fade. Both rooms inherit colours from FarmLightingTemplate, with a local directional fade of zero. Placed light sources, animated fire and lighting quality are still open work.
+
+E picks the nearest eligible visible triangle within two metres of the eye. Pickup removes the exact instance from the draw batches, collision and activation targets. English FULL strings name the item. I browses the carried stacks. F5 and F9 write and restore `%USERPROFILE%\Kiln-data\saves\quicksave.kiln`. `--load <file>` also restores a save at launch. Each v1 stack records its original placement, base and quantity. The app verifies these against the installed master before applying a load. Pose uses render-space metres and camera yaw in radians.
+
+`--interior-trip --shot shots/interiors-trader.png` walks from Riverwood's road, takes the Trader's Iron Mace, returns to Tamriel and saves. The writer exits before a fresh reader starts with `--load`. The reader checks the outdoor pose and re-enters the room to check inventory and world geometry. Matched GPU captures check that the mace disappears from view. F5 and F9 exercise an isolated slot. A third process starts directly in the saved room, holds its footing and walks back outside. Passing gate runs clean up their own saves. The screenshot command retains the outdoor save for play.
+
 ## Installed TES3 and TES4 exterior checks
 
 The `tes3` and `tes4` modules in `kiln-formats` read the Steam base masters and matching mesh archives. The two probe examples print the edition, data directory, plugin, archive, placement, face counts and seam measurements. The full `tools/check.sh` uses `MORROWIND_DATA` and `OBLIVION_DATA` for alternate installs. Pass each probe its title's data directory.
@@ -144,7 +154,7 @@ The original offscreen renderer took 3.8–8.9 ms per frame at 3840×2160 on an 
 
 `kiln_core::magic::Caster::tick` resolves both hands at 60 Hz against shared magicka, left first on a simultaneous release. A released missile is a spherical `physics::Body` with the installed speed, gravity multiplier, collision radius and range. `Bolt::tick` checks the path from shoulder to palm on release, then sweeps each flight segment against scenery triangles and the target poses supplied for that tick. It excludes the caster. A wall blocks splash. Each affected actor receives one `MagicHit` containing the limb, contact, applied impulse and individual effect amounts. Damage stays at authored magnitude within each effect's radius. Radial impulse falls linearly to zero at its edge. In the Riverwood fight, direct contacts feed the same body-zone and death rules as a blade. Splash uses its ingredient magnitudes. Flight deposits the momentum once. Combat softens the ragdoll and initiates the stagger.
 
-The window latches equipment, presses, releases and sword gestures until the next fixed tick. The animation layer samples the installed one-handed spell takes independently on each arm. Both cameras draw the same simulated hands. The spell renderer loads linked ARTO and EXPL meshes and PROJ models, draws depth-tested emission and local light into the HDR scene after water, then runs temporal antialiasing and bloom. The spellmaker keeps its previewed recipe through equip and launch.
+The window latches equipment, presses, releases and sword gestures until the next fixed tick. The animation layer samples the installed one-handed spell takes independently on each arm. Both cameras draw the same simulated hands. The spell renderer loads linked ARTO and EXPL meshes and PROJ models, draws depth-tested emission and local light into the HDR scene after water, then runs temporal antialiasing and bloom. The spellmaker keeps its previewed recipe through equip and launch. The indoor avatar uses the same input and flight tick against room geometry. Doors carry equipment and magicka forward and retire effects in the previous coordinate frame.
 
 ## Checks
 

@@ -35,6 +35,8 @@ pub struct Burst {
     pub age_ticks: u32,
 }
 
+enum Scene<'a> { Outdoors(&'a mut Bandit), Indoors(&'a mut crate::interiors::IndoorAvatar) }
+
 pub struct Casting {
     pub catalog: Vec<Choice>,
     pub caster: Caster,
@@ -139,10 +141,20 @@ impl Casting {
     }
 
     pub fn tick(&mut self, b: &mut Bandit, you: &mut fight::You, ground: &Collision, tune: &Tuning, aim: [V3; 2]) -> Vec<fight::Event> {
+        self.tick_scene(Scene::Outdoors(b), you, ground, tune, aim)
+    }
+
+    pub fn tick_indoor(&mut self, avatar: &mut crate::interiors::IndoorAvatar, you: &mut fight::You,
+        ground: &Collision, tune: &Tuning, aim: [V3; 2]) -> Vec<fight::Event> {
+        self.tick_scene(Scene::Indoors(avatar), you, ground, tune, aim)
+    }
+
+    fn tick_scene(&mut self, mut scene: Scene<'_>, you: &mut fight::You, ground: &Collision, tune: &Tuning,
+        aim: [V3; 2]) -> Vec<fight::Event> {
         let sword_hand = |c: &Caster| c.hands.iter().position(|h| matches!(h.equipped(), Equipped::Sword));
         let before = sword_hand(&self.caster);
         let pending = self.edges(you);
-        let dead = b.fight.as_ref().is_some_and(|f| f.you_down());
+        let dead = matches!(&scene, Scene::Outdoors(b) if b.fight.as_ref().is_some_and(|f| f.you_down()));
         if dead { self.cancel(you); }
         let mut mana = self.caster.magicka;
         let poses = std::array::from_fn(|i| {
@@ -164,14 +176,22 @@ impl Casting {
                 },
             }
         });
-        if let Some(p) = &mut b.player { p.set_hands(poses, aim); }
         let equipped = self.has_sword();
-        // The arm rig keeps its reference frame for the installed animations. With the blade
-        // unequipped its capsule has no static contact and all of its actor pairs are disabled.
-        b.rd.phys.bodies[b.sword.body].radius = if equipped { tune.sword.radius } else { 0.0 };
-        for k in b.sword.pairs.clone() { b.rd.phys.self_pairs[k].2 = if equipped { 0.0 } else { 1e3 }; }
-        if let Some(f) = &b.fight { f.enable_clash(&mut b.rd, equipped); }
-        let mut events = fight::tick_with_equip(b, you, ground, tune, DT, equipped && before != sword_hand(&self.caster));
+        let regrip = equipped && before != sword_hand(&self.caster);
+        let mut events = match &mut scene {
+            Scene::Outdoors(b) => {
+                if let Some(p) = &mut b.player { p.set_hands(poses, aim); }
+                b.rd.phys.bodies[b.sword.body].radius = if equipped { tune.sword.radius } else { 0.0 };
+                for k in b.sword.pairs.clone() { b.rd.phys.self_pairs[k].2 = if equipped { 0.0 } else { 1e3 }; }
+                if let Some(f) = &b.fight { f.enable_clash(&mut b.rd, equipped); }
+                fight::tick_with_equip(b, you, ground, tune, DT, regrip)
+            }
+            Scene::Indoors(a) => {
+                a.player.set_hands(poses, aim);
+                a.rig.phys.bodies[a.blade.body].radius = if equipped { tune.sword.radius } else { 0.0 };
+                a.tick_with_equip(you, ground, tune, DT, regrip)
+            }
+        };
         if events.iter().any(|e| matches!(e, fight::Event::Restart)) {
             self.reset();
             return events;
@@ -183,12 +203,16 @@ impl Casting {
         let mut spent = false;
         let need_palms = self.caster.hands.iter().any(|h| matches!(h.equipped(), Equipped::Spell(_)))
             || pending.iter().any(|v| !v.is_empty());
-        if let Some(p) = b.player.as_ref().filter(|_| need_palms) {
+        let (player, rig, blade) = match &scene {
+            Scene::Outdoors(b) => (b.player.as_ref(), &b.rd, &b.sword),
+            Scene::Indoors(a) => (Some(&a.player), &a.rig, &a.blade),
+        };
+        if let Some(p) = player.filter(|_| need_palms) {
             let basis = you.cut_aim.render(crate::sword::view_basis(you.cam_yaw, you.cam_pitch), 1.0);
             let yaw = crate::player_body::heading(basis);
             let feet = you.body.feet(1.0);
-            let (g, q) = b.sword.pose(&b.rd, 1.0);
-            let pose = p.pose(feet, yaw, b.rd.origin, g, q, 1.0).0;
+            let (g, q) = blade.pose(rig, 1.0);
+            let pose = p.pose(feet, yaw, rig.origin, g, q, 1.0).0;
             self.palms = p.hand_inputs(&pose, feet, yaw, self.origin);
             if !dead {
                 for (i, spells) in pending.into_iter().enumerate() {
@@ -206,16 +230,26 @@ impl Casting {
         self.bursts.retain(|burst| (burst.age_ticks as f32) * DT < crate::gpu::IMPACT_LIFETIME);
         if !self.bolts.is_empty() {
             self.parts.clear();
-            self.parts.extend(b.rd.body_bone.iter().enumerate().filter_map(|(i, bone)| bone.map(|_| i)));
+            if let Scene::Outdoors(b) = &scene {
+                self.parts.extend(b.rd.body_bone.iter().enumerate().filter_map(|(i, bone)| bone.map(|_| i)));
+            }
             let world = ragdoll::Ground { coll: ground, origin: self.origin };
             for bolt in &mut self.bolts {
-                let mut actors = [Actor { id: BANDIT_ACTOR, parts: &self.parts, physics: &mut b.rd.phys,
-                    offset: to_local(self.origin, b.rd.origin) }];
-                if let Some(impact) = bolt.tick(&world, &mut actors, tune_magic.splash_impulse_ratio) {
-                    for hit in &impact.hits {
-                        if let Some(f) = &mut b.fight {
-                            if f.apply_magic_hit(&mut b.rd, hit, tune) { events.push(fight::Event::FoeDown); }
-                        } else { b.rd.soften(hit.impulse.len() / tune.stance.hit_reference); }
+                let impact = match &mut scene {
+                    Scene::Outdoors(b) => {
+                        let mut actors = [Actor { id: BANDIT_ACTOR, parts: &self.parts, physics: &mut b.rd.phys,
+                            offset: to_local(self.origin, b.rd.origin) }];
+                        bolt.tick(&world, &mut actors, tune_magic.splash_impulse_ratio)
+                    }
+                    Scene::Indoors(_) => bolt.tick(&world, &mut [], tune_magic.splash_impulse_ratio),
+                };
+                if let Some(impact) = impact {
+                    if let Scene::Outdoors(b) = &mut scene {
+                        for hit in &impact.hits {
+                            if let Some(f) = &mut b.fight {
+                                if f.apply_magic_hit(&mut b.rd, hit, tune) { events.push(fight::Event::FoeDown); }
+                            } else { b.rd.soften(hit.impulse.len() / tune.stance.hit_reference); }
+                        }
                     }
                     self.bursts.push(Burst { impact, direction: bolt.body().v.norm_or(V3::Y), spell: bolt.spell().clone(),
                         seed: bolt.visual_seed, age_ticks: 0 });
@@ -224,6 +258,18 @@ impl Casting {
             self.bolts.retain(Bolt::active);
         }
         events
+    }
+
+    /// Crossing a door carries equipment, mana and regeneration delay into a new local frame.
+    pub fn enter_scene(&mut self, origin: Vec3) {
+        self.origin = origin;
+        for hand in &mut self.caster.hands { hand.cancel(); }
+        // Keep pending equipment choices across a door, discard old-space attack commands.
+        self.edges.retain(|edge| matches!(edge, Edge::Equip(..)));
+        self.bolts.clear();
+        self.bursts.clear();
+        self.release = [None; 2];
+        self.palms = [Input::default(); 2];
     }
 
     /// Effects and resources belong to this round. The player's chosen kit survives a restart.
