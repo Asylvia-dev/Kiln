@@ -87,7 +87,7 @@ pub fn region(data: &Path, centre: (i32, i32), radius: i32) -> Result<Region> {
     let mut particles = BTreeMap::new();
     let mut textures = BTreeMap::new();
     let mut requests = BTreeSet::new();
-    let mut issues = Vec::new();
+    let mut issues = site.issues;
     for l in &site.lands {
         for patch in &l.patches {
             for layer in &patch.layers {
@@ -204,10 +204,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the installed Oblivion Remastered classic Data directory"]
     fn installed_sewer_materials() {
-        let Some(path) = std::env::var_os("OBLIVION_DATA") else {
-            return;
-        };
+        let path = std::env::var_os("OBLIVION_DATA")
+            .expect("set OBLIVION_DATA to the installed classic Data directory");
         let centre = (11, 20);
         let region = region(Path::new(&path), centre, 2).unwrap();
         assert_eq!(region.lands.len(), 25);

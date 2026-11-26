@@ -1,7 +1,7 @@
 //! Read the base master's Tamriel exterior. TES4 records and groups have 20-byte headers.
 
 use crate::bin::{latin1, Cur};
-use crate::exterior::{Land, PaintedLand, Placement};
+use crate::exterior::{Issue, Land, PaintedLand, Placement};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
@@ -100,6 +100,7 @@ pub(super) struct Reference {
 pub(super) struct RegionRecords {
     pub lands: Vec<PaintedLand>,
     pub placements: Vec<Placement>,
+    pub issues: Vec<Issue>,
     pub trees: HashMap<String, (String, [f32; 2])>,
     pub count: usize,
     pub world: String,
@@ -112,19 +113,79 @@ enum EnableState {
     Parent(u32, bool),
 }
 
-fn enabled(states: &HashMap<u32, EnableState>, mut id: u32) -> Result<bool> {
-    let mut opposite = false;
-    for _ in 0..64 {
-        match states.get(&id) {
-            Some(EnableState::Initial(on)) => return Ok(*on != opposite),
-            Some(EnableState::Parent(parent, invert)) => {
-                id = *parent;
-                opposite ^= *invert;
+fn enable_state(flags: u32, data: &[u8]) -> Result<EnableState> {
+    if flags & 0x20 != 0 {
+        return Ok(EnableState::Initial(false));
+    }
+    if let Some(bytes) = field(data, b"XESP")? {
+        let mut parent = Cur::new(bytes);
+        Ok(EnableState::Parent(parent.u32()?, parent.u8()? & 1 != 0))
+    } else {
+        Ok(EnableState::Initial(flags & 0x800 == 0))
+    }
+}
+
+// A persistent parent can live in another worldspace or an interior. Scan the
+// master's group headers only when a local chain first crosses the survey.
+fn index_references<'a>(bytes: &'a [u8], depth: usize, index: &mut HashMap<u32, Item<'a>>) -> Result<()> {
+    if depth > 10 {
+        return Err("excessive TES4 group nesting".into());
+    }
+    let mut c = Cur::new(bytes);
+    while c.left() != 0 {
+        let r = next(&mut c)?;
+        if &r.tag == b"GRUP" {
+            if depth != 0 || matches!(&r.flags.to_le_bytes(), b"WRLD" | b"CELL") {
+                index_references(r.body, depth + 1, index)?;
             }
-            None => return Err(format!("unresolved TES4 enable parent {id:08X}").into()),
+        } else if matches!(&r.tag, b"REFR" | b"ACHR" | b"ACRE") {
+            index.insert(r.id, r);
         }
     }
-    Err("cyclic or excessively deep TES4 enable parent chain".into())
+    Ok(())
+}
+
+fn enabled(mut state: impl FnMut(u32) -> Result<EnableState>, mut id: u32) -> Result<bool> {
+    let mut opposite = false;
+    let mut chain = Vec::new();
+    loop {
+        match state(id)? {
+            EnableState::Initial(on) => return Ok(on != opposite),
+            EnableState::Parent(parent, invert) => {
+                if chain.contains(&id) {
+                    return Err(format!("cyclic TES4 enable parent {id:08X} -> {parent:08X}").into());
+                }
+                chain.push(id);
+                id = parent;
+                opposite ^= invert;
+            }
+        }
+    }
+}
+
+impl Reference {
+    fn initially_visible(
+        &self,
+        name: &str,
+        model: &str,
+        state: impl FnMut(u32) -> Result<EnableState>,
+        issues: &mut Vec<Issue>,
+    ) -> bool {
+        match enabled(state, self.reference) {
+            Ok(visible) => visible,
+            Err(error) => {
+                issues.push(Issue {
+                    cell: self.cell,
+                    asset: model.to_owned(),
+                    reason: format!(
+                        "REFR {:08X} base {:08X} {name}: {error}",
+                        self.reference, self.base
+                    ),
+                });
+                false
+            }
+        }
+    }
 }
 
 struct Survey {
@@ -191,13 +252,7 @@ impl Survey {
                     )?);
                 } else if matches!(&r.tag, b"REFR" | b"ACHR" | b"ACRE") {
                     let data = r.data()?;
-                    let state = if let Some(bytes) = field(&data, b"XESP")? {
-                        let mut parent = Cur::new(bytes);
-                        EnableState::Parent(parent.u32()?, parent.u8()? & 1 != 0)
-                    } else {
-                        EnableState::Initial(r.flags & 0x800 == 0)
-                    };
-                    self.states.insert(r.id, state);
+                    self.states.insert(r.id, enable_state(r.flags, &data)?);
                     if &r.tag != b"REFR" {
                         continue;
                     }
@@ -384,9 +439,29 @@ pub(super) fn survey(path: &Path, centre: (i32, i32), radius: i32) -> Result<Reg
     let (_, world) = world.ok_or("Tamriel missing")?;
     let mut landmark_name = None;
     let mut placements = Vec::new();
+    let mut issues = Vec::new();
+    let mut outside = None;
+    let mut state = |id| -> Result<EnableState> {
+        if let Some(&known) = region.states.get(&id) {
+            return Ok(known);
+        }
+        if outside.is_none() {
+            let mut index = HashMap::new();
+            index_references(&esm, 0, &mut index)?;
+            outside = Some(index);
+        }
+        let record = outside
+            .as_ref()
+            .and_then(|entries| entries.get(&id))
+            .ok_or_else(|| format!("enable parent {id:08X} absent from Oblivion.esm"))?;
+        let known = enable_state(record.flags, &record.data()?)
+            .map_err(|e| format!("invalid enable parent {id:08X}: {e}"))?;
+        region.states.insert(id, known);
+        Ok(known)
+    };
     for r in region.references {
         if let Some((name, model)) = bases.get(&r.base) {
-            if !enabled(&region.states, r.reference)? {
+            if !r.initially_visible(name, model, &mut state, &mut issues) {
                 continue;
             }
             if r.reference == LANDMARK {
@@ -405,11 +480,53 @@ pub(super) fn survey(path: &Path, centre: (i32, i32), radius: i32) -> Result<Reg
     Ok(RegionRecords {
         lands: region.lands,
         placements,
+        issues,
         count: region.count,
         world,
         landmark_name,
         trees,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_enable_parent_only_skips_its_placement() {
+        let mut issues = Vec::new();
+        let state = |id| -> Result<EnableState> {
+            Ok(match id {
+                1 => EnableState::Parent(8, false),
+                2 => EnableState::Parent(2, false),
+                3 => EnableState::Initial(true),
+                _ => return Err(format!("enable parent {id:08X} absent from Oblivion.esm").into()),
+            })
+        };
+        let visible: Vec<_> = (1..=3)
+            .filter(|&reference| {
+                let r = Reference {
+                    reference,
+                    base: 10,
+                    cell: (9, 20),
+                    position: [0.; 3],
+                    rotation: [0.; 3],
+                    scale: 1.,
+                };
+                r.initially_visible("Rock", "meshes\\rock.nif", state, &mut issues)
+            })
+            .collect();
+        assert_eq!(visible, [3]);
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].cell, (9, 20));
+        assert_eq!(issues[0].asset, "meshes\\rock.nif");
+        assert!(issues[0]
+            .reason
+            .contains("REFR 00000001 base 0000000A Rock: enable parent 00000008 absent"));
+        assert!(issues[1]
+            .reason
+            .contains("cyclic TES4 enable parent 00000002 -> 00000002"));
+    }
 }
 
 pub(super) fn landmark(path: &Path) -> Result<(RegionRecords, usize)> {

@@ -2319,7 +2319,8 @@ impl ApplicationHandler for App {
                 if self.fps_t > 0.5 {
                     let p = self.body.cur;
                     let mode = if self.body.fly { "fly" } else if self.body.third { "walk, 3rd person" } else { "walk" };
-                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  RMB: hold to block  WASD  Shift: sprint  Space: jump  V: camera  F: fly  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
+                    let interactions = if self.files.is_some() { "  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit" } else { "" };
+                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  RMB: hold to block  WASD  Shift: sprint  Space: jump  V: camera  F: fly{interactions}  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
                     self.fps_frames = 0;
                     self.fps_t = 0.0;
                 }
