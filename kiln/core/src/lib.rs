@@ -10,6 +10,7 @@ pub mod nav;
 pub mod physics;
 pub mod player;
 pub mod rng;
+pub mod schedule;
 pub mod sim;
 pub mod swing;
 pub mod tune;
