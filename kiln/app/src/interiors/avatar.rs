@@ -4,7 +4,7 @@ use crate::{body::Prop, collision::Collision, fight::{Event, You}, gpu::{Camera,
     player_body::{self, PlayerBody}, ragdoll::Ragdoll, sword::{self, Carry, Sword},
     to_local, tuning::Tuning, world::WorldFiles, Body, DT, SWORD};
 use glam::Vec3;
-use kiln_core::swing::{guard, CutAim, Dir, Phase, Swing};
+use kiln_core::{m::V3, physics::segment_triangle, swing::{guard, CutAim, Dir, Phase, Swing}};
 
 pub(crate) struct IndoorAvatar {
     player: PlayerBody,
@@ -17,16 +17,25 @@ pub(crate) struct IndoorAvatar {
 
 impl IndoorAvatar {
     pub(crate) fn new(files: &WorldFiles, gpu: &mut Gpu, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
-        let mut player = PlayerBody::load(files.archives())?;
+        let mut avatar = Self::load(files, ground, body, cam, tune)?;
+        avatar.upload(gpu);
+        Ok(avatar)
+    }
+
+    pub(crate) fn load(files: &WorldFiles, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
+        let player = PlayerBody::load(files.archives())?;
         let prop = Prop::load(files.archives(), SWORD, &["Scb"])?;
         let mut rig = Ragdoll::build(player.character(), &Default::default(), body.feet(1.0), cam.yaw);
         let hand = sword::place(to_local(rig.origin, body.eye(1.0)), sword::view_basis(cam.yaw, cam.pitch), guard());
         let blade = Sword::attach_against(&mut rig, hand, &tune.sword, &[]);
-        player.upload(gpu);
-        let prop_ids = prop.parts.iter().map(|(v, i, tex, alpha, two)| gpu.add_dynamic(v, i, tex, *alpha, *two)).collect();
-        let mut avatar = Self { player, rig, blade, carry: Carry::default(), prop, prop_ids };
+        let mut avatar = Self { player, rig, blade, carry: Carry::default(), prop, prop_ids: Vec::new() };
         avatar.enter(ground, body, cam);
         Ok(avatar)
+    }
+
+    pub(crate) fn upload(&mut self, gpu: &mut Gpu) {
+        self.player.upload(gpu);
+        self.prop_ids = self.prop.parts.iter().map(|(v, i, tex, alpha, two)| gpu.add_dynamic(v, i, tex, *alpha, *two)).collect();
     }
 
     pub(crate) fn enter(&mut self, ground: &Collision, body: &Body, cam: &Camera) {
@@ -39,9 +48,42 @@ impl IndoorAvatar {
         let basis = sword::view_basis(cam.yaw, cam.pitch);
         let hand = self.player.motion_target(feet, feet, eye, basis, &Swing::new(), guard(), guard(), 0.0);
         self.blade.teleport(&mut self.rig, hand);
+        // A saved player may be looking straight into a wall. Start the blade on
+        // the player's side of the wall, then let the physical grip meet it normally.
+        let blade = self.rig.phys.bodies[self.blade.body];
+        let render = |p: V3| feet + Vec3::new(p.x, p.z, -p.y);
+        let a = render(blade.world_point(blade.cap_a));
+        let b = render(blade.world_point(blade.cap_b));
+        let back = Vec3::new(cam.yaw.sin(), 0.0, cam.yaw.cos());
+        let radius = blade.radius + 0.003;
+        let pad = Vec3::splat(radius);
+        let clear = |shift: Vec3| {
+            let (a, b) = (a + shift, b + shift);
+            let to_hilt = a - body.eye(1.0);
+            if ground.raycast_distance(body.eye(1.0), to_hilt, to_hilt.length()).is_some() { return false; }
+            let spine = [a, b].map(|v| V3::from_arr(v.to_array()));
+            let mut overlaps = false;
+            ground.tris_in_box(a.min(b) - pad, a.max(b) + pad, |tri| {
+                let tri = tri.map(|v| V3::from_arr(v.to_array()));
+                let (p, q) = segment_triangle(spine[0], spine[1], &tri);
+                overlaps |= (p - q).len_sq() < radius * radius;
+            });
+            !overlaps
+        };
+        if !clear(Vec3::ZERO) {
+            let step = blade.radius.max(0.01);
+            let max = (hand.0.x.hypot(hand.0.y) + blade.radius) / step;
+            if let Some(clear_step) = (1..=max.ceil() as usize).find(|&i| clear(back * (i as f32 * step))) {
+                let shift = back * (clear_step as f32 * step);
+                let body = &mut self.rig.phys.bodies[self.blade.body];
+                body.x += V3::from_arr([shift.x, -shift.z, shift.y]);
+                body.x_prev = body.x;
+            }
+        }
         self.rig.phys.surface_hits.clear();
         self.rig.save_pose();
-        self.player.advance_arm(feet, cam.yaw, feet, hand.0, hand.1, DT);
+        let (grip, q) = self.blade.pose(&self.rig, 1.0);
+        self.player.advance_arm(feet, cam.yaw, feet, grip, q, DT);
     }
 
     pub(crate) fn tick(&mut self, you: &mut You, ground: &Collision, tune: &Tuning, dt: f32) -> Vec<Event> {
@@ -134,6 +176,62 @@ mod tests {
             println!("door {door:06X}: first solid {wall:.3} m behind player, camera {distance:.3} m behind player");
             assert!(distance > 0.15 && distance + 0.079 < wall, "unexpected camera clearance for {door:06X}");
             assert!(ground.raycast_distance(eye, dir, distance).is_none(), "third-person view is behind the door");
+        }
+    }
+
+    #[test]
+    #[ignore = "installed Skyrim SE"]
+    fn carried_blade_follows_the_hand_inside_each_stop() {
+        let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
+        let exterior = files.references_at((5, -11), 1).unwrap();
+        let tune = Tuning::default();
+        for (cell, door) in [(0x133c9, 0x1341f), (0x133c6, 0x13424)] {
+            let entry = exterior.iter().find(|r| r.form == door).unwrap().teleport.unwrap();
+            let room = files.load_interior(cell, &Default::default()).unwrap();
+            let ground = Collision::build(&room);
+            let feet = game_to_render().transform_point3(entry.pos.into());
+            let mut body = Body::at(&ground, feet.x, feet.y, feet.z);
+            body.interior = true;
+            let mut cam = Camera { pos: body.eye(1.0), yaw: -entry.rot[2], pitch: 0.0, fov_y: 70f32.to_radians() };
+            let mut avatar = IndoorAvatar::load(&files, &ground, &body, &cam, &tune).unwrap();
+            let elbow = avatar.player.character().skel.find("NPC R Forearm [RLar]").unwrap();
+            for face_door in [false, true] {
+                if face_door {
+                    body.set(feet);
+                    cam.yaw += std::f32::consts::PI;
+                    avatar.enter(&ground, &body, &cam);
+                }
+                let (mut swing, mut aim, mut last_pose, mut landed) = (Swing::new(), CutAim::default(), guard(), false);
+                let (mut grip_miss, mut elbow_step, mut tip_speed) = (0.0f32, 0.0f32, 0.0f32);
+                let mut previous_elbow: Option<Vec3> = None;
+                for i in 0..90 {
+                    if i == 20 && !face_door { swing.primary_press(last_pose); swing.release_primary(); }
+                    let forward = if !face_door && i < 12 { 1.0 } else { 0.0 };
+                    assert!(body.tick(&ground, 0.0, forward, cam.yaw, 0));
+                    let mut you = You { body: &mut body, swing: &mut swing, cut_aim: &mut aim, last_pose: &mut last_pose,
+                        landed: &mut landed, cam_yaw: cam.yaw, cam_pitch: cam.pitch, sprint_held: false };
+                    avatar.tick(&mut you, &ground, &tune, DT);
+                    tip_speed = tip_speed.max(avatar.blade.tip_speed(&avatar.rig));
+                    for alpha in [0.25, 0.5, 0.75, 1.0] {
+                        let (grip, q) = avatar.blade.pose(&avatar.rig, alpha);
+                        let yaw = player_body::heading(aim.render(sword::view_basis(cam.yaw, cam.pitch), alpha));
+                        let at = body.feet(alpha);
+                        let (bones, error) = avatar.player.pose(at, yaw, avatar.rig.origin, grip, q, alpha);
+                        assert!(error.is_finite() && bones.iter().all(|m| m.is_finite()), "non-finite pose at {cell:06X} tick {i}");
+                        grip_miss = grip_miss.max(error);
+                        if alpha == 1.0 {
+                            let offset = crate::char_model(at, yaw).transform_point3(bones[elbow].w_axis.truncate()) - body.eye(alpha);
+                            if let Some(previous) = previous_elbow { elbow_step = elbow_step.max(offset.distance(previous)); }
+                            previous_elbow = Some(offset);
+                        }
+                    }
+                }
+                let (grip, _) = avatar.blade.pose(&avatar.rig, 1.0);
+                let settled_gap = (grip - avatar.rig.phys.bodies[avatar.blade.anchor].x).len();
+                println!("CELL {cell:06X}, facing door {face_door}: max grip error {grip_miss:.5} m, elbow step {elbow_step:.3} m, peak tip {tip_speed:.2} m/s, settled gap {settled_gap:.3} m");
+                assert!(grip_miss < 0.005 && elbow_step < 0.15);
+                assert!(settled_gap < 0.04 && (!face_door || tip_speed < 2.0));
+            }
         }
     }
 }
