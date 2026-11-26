@@ -421,11 +421,20 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> GOut {
         // Beyond the transition the province costs a single sample of the original horizon.
         let horizon = textureSampleGrad(t_diff, samp, i.uv, dpdx(i.uv), dpdy(i.uv)).rgb;
         var colour = horizon;
+        // The block's LOD normal map is in model space: red east, green up, blue north (settled by
+        // comparing the normal buffer with the LOD mesh's own). It replaces the coarse mesh's
+        // normal as the relief under the painted tiles.
+        var relief = ng;
+        if ((mat.flags & F_NORMAL_MAP) != 0u && (g.debug.x & 2u) == 0u) {
+            let m = textureSampleGrad(t_norm, samp, i.uv, dpdx(i.uv), dpdy(i.uv)).rgb * 2.0 - 1.0;
+            relief = normalize(vec3<f32>(m.r, m.g, -m.b));
+            n = relief;
+        }
         let blend = 1.0 - smoothstep(390.0, 560.0, distance(i.world.xz, g.cam_pos.xz));
         if (blend > 0.0) {
-            let ground = painted_ground(i.world, wdx, wdy, ng, horizon);
+            let ground = painted_ground(i.world, wdx, wdy, relief, horizon);
             colour = mix(horizon, ground.albedo, blend);
-            if ((g.debug.x & 2u) == 0u) { n = normalize(mix(ng,ground.normal,blend)); }
+            if ((g.debug.x & 2u) == 0u) { n = normalize(mix(relief,ground.normal,blend)); }
         }
         // The control texture's alpha holds the LAND paint's grass cover, interpolated in one sample.
         let dims = vec2<f32>(textureDimensions(t_orm));
