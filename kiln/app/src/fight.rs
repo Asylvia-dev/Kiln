@@ -642,9 +642,10 @@ pub struct YouDrawn {
 
 pub fn you_drawn(b: &Bandit, body: &Body, cut_aim: &CutAim, cam_yaw: f32, cam_pitch: f32, alpha: f32) -> Option<YouDrawn> {
     let player = b.player.as_ref()?;
-    let sword = b.sword.pose(&b.rd, alpha);
     let feet = body.feet(alpha);
-    let yaw = player_body::heading(cut_aim.render(sword::view_basis(cam_yaw, cam_pitch), alpha));
+    let aim = cut_aim.render(sword::view_basis(cam_yaw, cam_pitch), alpha);
+    let yaw = player_body::heading(aim);
+    let sword = b.carry.drawn(b.sword.pose(&b.rd, alpha), to_local(b.rd.origin, body.eye(alpha)), aim, alpha);
     let (pose, _) = player.pose(feet, yaw, b.rd.origin, sword.0, sword.1, alpha);
     Some(YouDrawn { pose, feet, yaw, sword })
 }
@@ -692,6 +693,7 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
     let o = b.rd.origin;
     let eye = to_local(o, you.body.eye(1.0));
     let basis = you.cut_aim.tick(you.swing, sword::view_basis(you.cam_yaw, you.cam_pitch), dt);
+    b.carry.aimed(basis);
     b.sword.set_force(&mut b.rd, &stune, Sword::force_for(you.swing, &ctune));
     let feet = you.body.feet(1.0);
     let yaw = player_body::heading(basis);

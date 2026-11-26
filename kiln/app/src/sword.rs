@@ -187,9 +187,26 @@ pub fn unplace(eye: V3, basis: Q, grip: V3, q: Q) -> Pose {
 pub struct Carry {
     stride: f32,
     weight: f32,
+    /// The aiming frame the sword was placed with on the last two ticks.
+    aim: Option<(Q, Q)>,
 }
 
 impl Carry {
+    /// Record the aiming frame this tick placed the sword with.
+    pub fn aimed(&mut self, basis: Q) {
+        self.aim = Some((self.aim.map_or(basis, |a| a.1), basis));
+    }
+
+    /// The sword as drawn in a frame between ticks. The physical blade was placed for the aim of
+    /// the last two ticks while the camera has turned on every frame since: carry it through the
+    /// difference about the eye, so a turn of the mouse moves sword and view together instead of
+    /// the blade lagging and catching up on each tick.
+    pub fn drawn(&self, sword: (V3, Q), eye: V3, frame_aim: Q, alpha: f32) -> (V3, Q) {
+        let Some((prev, cur)) = self.aim else { return sword };
+        let turn = (frame_aim * prev.slerp(cur, alpha).conj()).norm();
+        (eye + turn.rotate(sword.0 - eye), turn * sword.1)
+    }
+
     pub fn pose(&mut self, ready: bool, sprint: bool, speed: f32, dt: f32, mut pose: Pose, tune: &SwordTune) -> Pose {
         if !ready {
             self.weight = 0.0;

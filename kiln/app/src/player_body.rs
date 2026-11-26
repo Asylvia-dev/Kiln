@@ -66,6 +66,8 @@ struct Gait {
     phase: f32,
     stance: [bool; 2],
     takeoff: [Vec3; 2],
+    /// Where each boot will plant: a swinging boot's landing spot, a planted boot's own.
+    land: [Vec3; 2],
 }
 
 /// The eye tips over the collar as the head bows, within the player's collision radius.
@@ -95,7 +97,7 @@ fn on_floor(ground: &impl Ground, feet: Vec3, mut at: Vec3) -> Vec3 {
 
 impl Gait {
     fn new() -> Gait {
-        Gait { last: None, flight_weight: 0.0, feet: [Vec3::ZERO; 2], prev: [Vec3::ZERO; 2], phase: 0.0, stance: [true; 2], takeoff: [Vec3::ZERO; 2] }
+        Gait { last: None, flight_weight: 0.0, feet: [Vec3::ZERO; 2], prev: [Vec3::ZERO; 2], phase: 0.0, stance: [true; 2], takeoff: [Vec3::ZERO; 2], land: [Vec3::ZERO; 2] }
     }
 
     fn tick(&mut self, ground: &impl Ground, at: Vec3, yaw: f32, grounded: bool, dt: f32) {
@@ -116,6 +118,7 @@ impl Gait {
             }
             self.stance = [true; 2];
             self.phase = 0.0;
+            self.land = self.feet;
             return;
         }
         let velocity = ((at - last.unwrap()) / dt).with_y(0.0);
@@ -123,6 +126,7 @@ impl Gait {
         if speed < 0.05 && (0..2).all(|i| (self.feet[i] - on_floor(ground, at, nominal[i])).length() < 0.018) {
             self.feet = nominal.map(|f| on_floor(ground, at, f));
             self.stance = [true; 2];
+            self.land = self.feet;
             return;
         }
         // A sprint has an airborne interval between support feet. Keeping one foot nailed down
@@ -148,7 +152,12 @@ impl Gait {
                 let travel = self.takeoff[i].lerp(lead, t * t * (3.0 - 2.0 * t));
                 let lift = (0.035 + 0.014 * speed).min(0.16);
                 self.feet[i] = on_floor(ground, at, nominal[i] + travel) + Vec3::Y * (arc * arc * lift);
+                // Where this boot will plant: the body keeps moving for the rest of the swing.
+                let remaining = (1.0 - t) * (1.0 - duty) * period;
+                self.land[i] = on_floor(ground, at, nominal[i] + lead + velocity * remaining);
+                continue;
             }
+            self.land[i] = self.feet[i];
         }
     }
 }
@@ -334,12 +343,23 @@ impl PlayerBody {
     }
 
     fn ankles(&self, feet: Vec3, yaw: f32, alpha: f32) -> [Vec3; 2] {
-        let quat = Quat::from_rotation_z(-yaw);
         [0, 1].map(|i| {
             let at = if self.gait.last.is_some() { self.gait.prev[i].lerp(self.gait.feet[i], alpha) } else { nominal(feet, yaw, i) };
-            let d = to_local(feet, at);
-            quat * Vec3::new(d.x, d.y, d.z) / UNIT_M + Vec3::Z * pos(self.bind[self.legs[i].end]).z
+            self.ankle_at(feet, yaw, i, at)
         })
+    }
+
+    /// Each ankle where its boot will plant (character space), for the hips to prepare.
+    fn landing_ankles(&self, feet: Vec3, yaw: f32) -> [Vec3; 2] {
+        [0, 1].map(|i| {
+            let at = if self.gait.last.is_some() { self.gait.land[i] } else { nominal(feet, yaw, i) };
+            self.ankle_at(feet, yaw, i, at)
+        })
+    }
+
+    fn ankle_at(&self, feet: Vec3, yaw: f32, i: usize, at: Vec3) -> Vec3 {
+        let d = to_local(feet, at);
+        Quat::from_rotation_z(-yaw) * Vec3::new(d.x, d.y, d.z) / UNIT_M + Vec3::Z * pos(self.bind[self.legs[i].end]).z
     }
 
     /// The returned hand error is the distance from the held sword socket, in metres.

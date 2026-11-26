@@ -2102,12 +2102,13 @@ impl ApplicationHandler for App {
                     for (pi, id) in b.ids.iter().enumerate() {
                         s.gpu.update_dynamic(*id, &b.ch.skin(pi, &pose), model);
                     }
-                    let (g, q) = b.sword.pose(&b.rd, alpha);
+                    let drawn = fight::you_drawn(b, &self.body, &self.cut_aim, self.cam.yaw, self.cam.pitch, alpha);
+                    let (g, q) = drawn.as_ref().map_or_else(|| b.sword.pose(&b.rd, alpha), |d| d.sword);
                     let sm = sword::mesh_model(model, g, q);
                     for (k, id) in b.sword_ids.iter().enumerate() {
                         s.gpu.update_dynamic(*id, &b.sword_mesh.parts[k].0, sm);
                     }
-                    if let (Some(player), Some(fight::YouDrawn { pose, feet, yaw, .. })) = (&b.player, fight::you_drawn(b, &self.body, &self.cut_aim, self.cam.yaw, self.cam.pitch, alpha)) {
+                    if let (Some(player), Some(fight::YouDrawn { pose, feet, yaw, .. })) = (&b.player, drawn) {
                         if !self.body.third && !self.body.fly {
                             self.cam.pos = player.clear_collar(self.cam.pos, self.cam.yaw, &pose, feet, yaw);
                         }

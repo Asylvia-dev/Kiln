@@ -12,6 +12,14 @@ A player can stop on a steep bank before ever reaching a building. Load the nine
 
 Keep record layout, archive lookup and mesh decoding in each title's reader. The two readers share native height grids, object-local visual and collision triangles, and separate fields for the source game, world, plugin and local identity. The app places that data and converts it to metres before it enters Kiln's existing triangle collision. The full gate requires all three installs so a missing province cannot be reported as a passing walk. The quick gate remains install-free.
 
+## 2026-11-26 — Walking bodies move smoothly between ticks
+
+- **Cause, measured.** A smoothness check walked and sprinted a straight, open course on Riverwood's ground, drawn at an uneven 144 Hz. On master the chest, hands and held sword jumped 2–3 m/s from one frame to the next at every stride, the same amount in view and in the world. The hips took each tick's "lowest the legs need" as it came, so a trailing boot planting farther or lower than the last one dropped the whole rig in one tick. A spring on the torso alone smoothed the view, but the hips still snapped.
+- **Fix.** The hips settle toward what every boot needs through a critically damped spring (16 rad/s). A swinging boot counts at the spot where it will plant, which is predicted from the body's speed and capped at a 0.2 m crouch, so the hips are already low when it lands. A planted boot still reaches its ground: if the spring is behind, the hips go straight to it, and the planted-boot check keeps its 0 mm.
+- **Turning the camera.** The physical sword is placed on the 60 Hz tick while the camera turns every frame, so the blade lagged and caught up on each tick when you looked around. The drawn sword (and the hand on it) is now carried through the aim's change since the tick, about the eye. Physics is unchanged.
+- **The bandit's facing** was drawn at the tick value while his feet were interpolated. It is now interpolated too, which removed a 1.3 m/s jolt in his walk.
+- **Result:** frame-to-frame jolts of at most 0.25 m/s while walking, sprinting, looking around and in his approach, against 1.3–2.6 m/s on master. The check fails above 0.4 m/s. It stops measuring if the ground blocks you, because a wall stopping the body is a real jolt.
+
 ## 2026-11-26 — The bandit fights with the player's own sword system
 
 - **The same machinery, an AI on the inputs.** He has the core's movement for his feet, the installed clips through a second `PlayerBody` in the bandit's armour, the same `Swing` state machine and a second physical `Sword` in the same physics world. His mind (`core/src/ai.rs`) only presses, releases and blocks, as a mouse would. A separate enemy combat system would drift from the player's in feel and in physics.
