@@ -553,10 +553,12 @@ fn main() {
         let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
         match interiors::Visits::open(f, &data, save) {
             Ok(v) => Some(v),
-            Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required Riverwood stop", e),
-            Err(e) => { eprintln!("kiln: Riverwood interactions unavailable: {e}"); None }
+            Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required place", e),
+            Err(e) => { eprintln!("kiln: Skyrim interactions unavailable: {e}"); None }
         }
     } else { None };
+    let files = visits.as_ref().map(|v| v.files_for(v.save.place).clone()).or(files);
+    let unopposed = visits.as_ref().is_some_and(|v| v.unopposed(v.save.place));
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
         let (centre, feet, yaw) = region_routes::player_start(files.as_ref().unwrap(), region).unwrap_or_else(|e| {
             eprintln!("Could not start a crossing in region {region:?}: {e}");
@@ -1410,8 +1412,8 @@ fn main() {
     tune.value.apply_to(&mut body.tune);
     if a.road_bench { body.tune = DEFAULTS; }
     let stationary = a.road_play || a.road_bench || route_start.is_some();
-    let bandit = files.as_ref().filter(|_| !body.interior).and_then(|f| Bandit::load(f.archives(), &ground, &body, &cam, &tune.value, stationary));
-    if a.world.is_none() && !body.interior && bandit.is_none() {
+    let bandit = files.as_ref().filter(|_| !unopposed).and_then(|f| Bandit::load(f.archives(), &ground, &body, &cam, &tune.value, stationary));
+    if a.world.is_none() && !unopposed && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
     }
     let initial_pose = bandit.as_ref().map_or_else(guard_pose, |b| {
@@ -2012,7 +2014,7 @@ impl App {
                 };
                 let events = if let Some(b) = &mut self.bandit {
                     fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
-                } else if let Some(avatar) = self.avatar.as_mut().filter(|_| you.body.interior || self.files.is_none()) {
+                } else if let Some(avatar) = self.avatar.as_mut() {
                     avatar.tick(&mut you, &self.ground, &self.tune.value, DT)
                 } else { Vec::new() };
                 for e in events { self.feedback(e); }
@@ -2074,6 +2076,9 @@ impl ApplicationHandler for App {
         } else {
             let w = self.world.take().expect("initial exterior");
             gpu.set_chunk(self.initial.centre, uploader.prepare(&w));
+            if self.visits.as_ref().is_some_and(|v| v.unopposed(v.save.place)) {
+                self.avatar = self.indoor_avatar(&mut gpu);
+            }
         }
         if self.static_bench {
             let files = files.expect("Skyrim replay needs exterior files");
@@ -2176,7 +2181,7 @@ impl ApplicationHandler for App {
                                         self.swing.tune = self.tune.value.swing;
                                         self.cut_aim = Default::default();
                                         self.last_pose = kiln_core::swing::guard();
-                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.body.interior || self.files.is_none()) {
+                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
                                             a.enter(&self.ground, &self.body, &self.cam);
                                         }
                                         if let Some(b) = &mut self.bandit {
@@ -2251,7 +2256,7 @@ impl ApplicationHandler for App {
                         player.draw(&s.gpu, &pose, feet, yaw, !self.body.third, self.body.fly);
                     }
                 }
-                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.body.interior || self.files.is_none()) {
+                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
                     let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
                     avatar.draw(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha);
                 }
