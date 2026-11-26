@@ -723,6 +723,7 @@ mod tests {
     #[test]
     #[ignore = "reads the installed Skyrim SE exterior and uploads the whole road to a GPU"]
     fn whole_road_three_round_trips() {
+        memory::trace_size();
         let entry_heap = memory::live_bytes();
         #[cfg(windows)]
         let private = || process_memory().expect("Windows process memory counters").1;
