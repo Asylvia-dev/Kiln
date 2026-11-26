@@ -8,6 +8,12 @@ The road gate once saw a 936.3 MiB working-set increase while private commit gre
 
 Count all live Rust allocations in the app test binary and compare GPU resources after the worker and queue drain. Across twelve returns, Rust peaked 2.46 MiB above return one. A fixed 4 MiB allowance over that return catches accumulating ownership. Keep Windows private commit as a coarse check after the replay's device and worker have been destroyed. Small allocations internal to a driver can escape these checks when the driver releases them with its device. The full gate retains the three original trips and all their geometry and texture-quality checks.
 
+## 2026-11-26 — Walk through Whiterun's authored gate into its own world
+
+WhiterunWorld and Tamriel share map coordinates. The city has its own houses, gates and persistent references. Give each exterior stream one WRLD for its lifetime and use the existing load-door transition in both directions. A reciprocal pair of persistent doors identifies the main gate. Each source XTEL supplies the destination pose. The city uses the equipped player from unopposed rooms, with outdoor collision and daylight. The v1 save already identifies the worldspace.
+
+Use the child LAND where it exists and inherit the parent's grid elsewhere within the city's authored cells. Twelve raw joins disagree. At a shared vertex where the child sculpts a different height, carry its height to every incident grid when decoding for rendering and collision. This keeps the sculpted city and leaves the source files untouched. Tamriel supplies the distant skyline. [Child and parent worldspace behavior](https://dyndolod.info/Help/Child-Parent-Worldspace-Copies)
+
 ## 2026-11-26 — Resolve a Skyrim record in the file that supplies it
 
 Keep the source game, owning plugin and local object number as the durable identity. Assign a global FormID only within the active order. Each override retains its contributing plugin so NAME links, group labels and later localized strings can be interpreted in that file. Dawnguard's Dimhollow lamp and an unrelated Dragonborn CELL both store 02014E70 on disk. Only their MAST tables distinguish them. The reader proof uses the installed profile and reports broken dependencies. Switching world loading waits for tests of merged cell children, asset precedence and streaming residency.

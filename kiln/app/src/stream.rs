@@ -66,14 +66,25 @@ impl Tile {
         xz.distance(xz.clamp(lo, hi))
     }
 
+    fn source_owner(self, cell: (i32, i32), files: &WorldFiles) -> Tile {
+        let tile = self.owner(cell);
+        if tile.radius > files.stream_radius(tile.centre, tile.radius) {
+            Tile { centre: cell, radius: 0 }
+        } else { tile }
+    }
+
     fn next_tile(self, pos: Vec2, velocity: Vec2, skip: impl Fn(Tile) -> bool) -> Option<Tile> {
+        Self::select_tile(pos, velocity, |cell| self.owner(cell), skip)
+    }
+
+    fn select_tile(pos: Vec2, velocity: Vec2, owner: impl Fn((i32, i32)) -> Tile, skip: impl Fn(Tile) -> bool) -> Option<Tile> {
         let (cx, cy) = terrain_cell(pos.x, pos.y);
         let ahead = pos + (velocity * 3.0).clamp_length_max(MAX_LEAD_M);
         let reach = ((VISUAL_PREFETCH_M + MAX_LEAD_M) / CELL_M).ceil() as i32;
         let mut nearest = None;
         for y in cy - reach..=cy + reach {
             for x in cx - reach..=cx + reach {
-                let tile = self.owner((x, y));
+                let tile = owner((x, y));
                 if skip(tile) {
                     continue;
                 }
@@ -134,6 +145,7 @@ pub(crate) struct Published {
 }
 
 pub(crate) struct Stream {
+    files: std::sync::Arc<WorldFiles>,
     initial: Tile,
     resident: BTreeSet<Tile>,
     unavailable: HashSet<Tile>,
@@ -147,6 +159,8 @@ pub(crate) struct Stream {
 impl Stream {
     pub fn new(files: impl Into<std::sync::Arc<WorldFiles>>, mut uploader: StreamUploader, initial: Tile) -> Self {
         let files = files.into();
+        let initial = Tile { radius: files.stream_radius(initial.centre, initial.radius), ..initial };
+        let source = files.clone();
         let (jobs, worker_rx) = mpsc::channel();
         let (worker_tx, ready) = mpsc::channel();
         let worker = thread::Builder::new()
@@ -197,6 +211,7 @@ impl Stream {
             })
             .expect("start exterior worker");
         Self {
+            files: source,
             initial,
             resident: BTreeSet::from([initial]),
             unavailable: HashSet::new(),
@@ -330,7 +345,7 @@ impl Stream {
 
     pub fn prefetch(&mut self, pos: Vec2, velocity: Vec2) -> Result<(), String> {
         if self.loading.is_none() {
-            let next = self.initial.next_tile(pos, velocity, |tile| {
+            let next = Tile::select_tile(pos, velocity, |cell| self.initial.source_owner(cell, &self.files), |tile| {
                 self.resident.contains(&tile) || self.unavailable.contains(&tile)
             });
             if let Some(tile) = next {
@@ -354,6 +369,39 @@ impl Drop for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "checks streamed city cell ownership against the installed Whiterun footprint"]
+    fn sparse_city_tiles_mark_only_their_own_cells_ready() {
+        let parent = std::sync::Arc::new(WorldFiles::open(&crate::world::find_data_dir(None).unwrap()).unwrap());
+        let city = parent.child_world("WhiterunWorld").unwrap();
+        let centre = (4, -5);
+        let requested = 3;
+        assert_eq!(parent.stream_radius(centre, requested), requested);
+        let radius = city.stream_radius(centre, requested);
+        let initial = Tile { centre, radius };
+        assert_eq!(radius, 0);
+        let launch = city.load_start(centre.0, centre.1, requested).unwrap();
+        assert_eq!(launch.water_look.flow_size, 4096.0, "GPU object readiness radius disagrees with stream");
+        assert_eq!(launch.terrain.len(), 1);
+        drop(launch);
+
+        let mut dense = 0;
+        let mut split = 0;
+        for cell in city.land_cells() {
+            let tile = initial.source_owner(cell, &city);
+            dense += usize::from(tile.radius == 1);
+            split += usize::from(tile.radius == 0 && initial.owner(cell).radius == 1);
+            assert!(tile.contains(cell));
+            for y in tile.centre.1 - tile.radius..=tile.centre.1 + tile.radius {
+                for x in tile.centre.0 - tile.radius..=tile.centre.0 + tile.radius {
+                    assert!(city.has_land((x, y)), "missing child ({x},{y}) marked ready by {tile:?}");
+                    assert_eq!(initial.source_owner((x, y), &city), tile);
+                }
+            }
+        }
+        assert!(dense > 0 && split > 0);
+    }
 
     #[test]
     fn prefetch_looks_ahead_and_prioritizes_approaching_ground() {

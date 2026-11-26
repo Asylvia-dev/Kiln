@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Phase { Parent, Write, Read, Resume }
+pub(super) enum Phase { Parent, Write, Read, Resume, CityParent, CityEnter, CityReturn }
 
 // Independent installed-data survey, in the source game's units and clockwise radians.
 const TAMRIEL: u32 = 0x3c;
@@ -21,12 +21,12 @@ const MACE: u32 = 0x5c002;
 const MACE_BASE: u32 = 0x13982;
 const ENTRY: [f32; 4] = [-190.7488, -472.0914, 0.0, 0.24159744];
 const EXIT: [f32; 4] = [21949.959, -45679.83, -118.272705, -0.7834056];
-const SAVE_LINE: &str = "INTERIOR-TRIP-SAVE ";
-const POSE_LINE: &str = "INTERIOR-TRIP-POSE ";
+pub(super) const SAVE_LINE: &str = "INTERIOR-TRIP-SAVE ";
+pub(super) const POSE_LINE: &str = "INTERIOR-TRIP-POSE ";
 const EXPECTED: &str = "KILN_INTERIOR_TRIP_EXPECTED_POSE";
 
 // The caller may remove only a slot created by this child under the actual profile.
-fn run_slot(cmd: &mut Command) -> Result<(String, PathBuf)> {
+pub(super) fn run_slot(cmd: &mut Command) -> Result<(String, PathBuf)> {
     let child = cmd.stdout(Stdio::piped()).spawn()?;
     let id = child.id();
     let output = child.wait_with_output()?;
@@ -35,7 +35,7 @@ fn run_slot(cmd: &mut Command) -> Result<(String, PathBuf)> {
     for line in log.lines().filter(|line| !internal(line)) { println!("{line}"); }
     let reported = log.lines().find_map(|line| line.strip_prefix(SAVE_LINE));
     if !output.status.success() {
-        return Err(format!("interior trip child {id} exited {} (slot {reported:?})", output.status).into());
+        return Err(format!("trip child {id} exited {} (slot {reported:?})", output.status).into());
     }
     let path = PathBuf::from(reported.ok_or("no save slot reported by child")?);
     let seq = path.file_name().and_then(|s| s.to_str())
@@ -72,17 +72,19 @@ pub(super) fn launch(data: &Path, shot: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn check(ok: bool, message: impl Into<String>) -> Result<()> {
+pub(super) fn check(ok: bool, message: impl Into<String>) -> Result<()> {
     if ok { Ok(()) } else { Err(message.into().into()) }
 }
 
 impl App {
     pub(super) fn trip_run(&mut self, phase: Phase) -> Result<()> {
         match phase {
-            Phase::Parent => Err("parent phase was handed a window".into()),
+            Phase::Parent | Phase::CityParent => Err("parent phase was handed a window".into()),
             Phase::Write => self.write_trip(),
             Phase::Read => self.read_outside(),
             Phase::Resume => self.read_inside(),
+            Phase::CityEnter => self.enter_whiterun_trip(),
+            Phase::CityReturn => self.resume_whiterun_trip(),
         }
     }
 
@@ -186,7 +188,7 @@ impl App {
         Ok(())
     }
 
-    fn check_marker(&self, place: Place, [x, y, z, heading]: [f32; 4]) -> Result<()> {
+    pub(super) fn check_marker(&self, place: Place, [x, y, z, heading]: [f32; 4]) -> Result<()> {
         let save = self.snapshot();
         let feet = Vec3::from(save.position);
         let unit = kiln_formats::UNIT_M;
@@ -195,7 +197,7 @@ impl App {
             format!("door marker mismatch: expected {place:?} {expected:.4} yaw {:.6}, got {:?} {feet:.4} yaw {:.6}", -heading, save.place, save.yaw))
     }
 
-    fn check_outside(&self) -> Result<()> {
+    pub(super) fn check_outside(&self) -> Result<()> {
         let feet = self.body.feet(1.0);
         let cell = world::terrain_cell(feet.x, feet.z);
         let stream = self.stream.as_ref().ok_or("Tamriel worker is absent")?;
@@ -245,12 +247,12 @@ impl App {
             format!("unexpected inventory {:#?}", save.inventory))
     }
 
-    fn trip_centre(&self, form: u32) -> Result<Vec3> {
+    pub(super) fn trip_centre(&self, form: u32) -> Result<Vec3> {
         self.visits.as_ref().and_then(|v| v.meshes.centre(form))
             .ok_or_else(|| format!("trip has no selectable mesh for {form:06X}").into())
     }
 
-    fn trip_step(&mut self) -> Result<()> {
+    pub(super) fn trip_step(&mut self) -> Result<()> {
         self.keys.insert(KeyCode::KeyW);
         self.update(DT);
         self.keys.remove(&KeyCode::KeyW);
@@ -274,7 +276,7 @@ impl App {
         }
     }
 
-    fn walk_and_use(&mut self, form: u32, check_behind: bool) -> Result<()> {
+    pub(super) fn walk_and_use(&mut self, form: u32, check_behind: bool) -> Result<()> {
         let target = self.trip_centre(form)?;
         let start = self.body.feet(1.0);
         for tick in 0..600 {

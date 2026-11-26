@@ -92,6 +92,34 @@ Every frame over 33.3 ms traced to one of three causes:
 
 The playable start is on the cobbles above Honningbrew, facing Dragonsreach. The image check visits two fixed viewpoints on this approach. At each it deliberately publishes and retires a real tile, holds lighting and wind fixed, and measures consecutive frames. The output shows the prior view, the first frame after the change, and the views 200 and 667 ms later. A second image ending in `-travel.png` follows the normal worker over 97.3 m of road out and back. The windowed benchmark replays walking inputs over the same gate corridor and compares the player's contacts with a direct load.
 
+### Through the main gate
+
+Follow the approach to the wooden double doors, face them within two metres and press E. Inside, the street rises past the smithy into the market. E at the same gate takes you back outside. F5 saves your position and heading, including which side of the wall you are on. F9 loads it. To start the game there after quitting, run `.\play.ps1 --load "$env:USERPROFILE\Kiln-data\saves\quicksave.kiln"`.
+
+Run `--whiterun-trip --shot shots/whiterun-plains.png` to photograph the Plains District and the market twice, after walking in and after restarting in the city. The proof uses isolated save slots. The six-digit IDs below are local to Skyrim.esm.
+
+| Installed record | Survey |
+|---|---|
+| Tamriel to WhiterunWorld | In WRLD `00003C`, persistent door `01B1F1` links to `01B1F3` in WRLD `01A26F`. Its XTEL places the player at (19516.027, −7428.370, −3639.560) game units facing east. |
+| WhiterunWorld to Tamriel | The reverse XTEL places the player at (19243.535, −7427.343, −3595.405) facing west. This is the city's only reciprocal exterior gate. |
+| Spatial records | 113 grid cells plus one persistent cell, 1,251 temporary REFRs and 478 persistent REFRs. The destination of the walk is WhiterunMarketplaceMarker `02BE1B`. |
+| Landscape | Seven local LAND records and 106 inherited grids. Twelve of the 137 shared edges differ in the raw records by up to 1,056 game units. The loader uses the child’s sculpted boundary heights for both sides. |
+| Water and sky | Parent `00003C`, parent-use flags `007F`, world flags `89`. The inherited water default is −14,000 game units. Cells (8, −4) and (9, −2) set −5,050. The city uses exterior daylight and the Tamriel horizon. Its world flags suppress grass and distant water. |
+
+The walk checks foot support in both directions, crosses beyond the launch tile, and pushes into the closed gate for 180 simulation ticks. The cold reader verifies the pose bits saved at the market, the collision depth of stall `05B2E4`, and 36 grounded idle ticks. It walks back out, checks the Tamriel worker, and uses F9 across the two worldspaces in both directions. The log includes process working set, private commit, peak working set and tracked GPU bytes at the market and outside.
+
+The writer starts with a 3 × 3 tile and crosses onto a streamed tile before it saves. The reader uses the ordinary `--load` default, which opened 7 × 7 cells at the market on this install. In the matched 1600 × 900 captures, every RGB channel agreed exactly in the Dragonsreach view and within one display level in the market view.
+
+| Screenshot run, MiB | Working set | Private commit | Peak working set in process | Tracked GPU |
+|---|---:|---:|---:|---:|
+| Walked into the market | 1,592 | 5,108 | 4,588 | 2,442 |
+| Fresh process at the market | 1,571 | 4,725 | 4,373 | 2,095 |
+| Same reader back outside | 1,686 | 5,972 | 6,408 | 2,879 |
+
+Fully covered neighbourhoods use ordinary exterior tiles. Along the city's irregular boundary, a partially covered block streams individual cells. A missing city cell leaves the parent's distant objects and terrain visible when looking out over the walls.
+
+Reproduce the read-only survey with `bash kiln/build.sh run --release -p kiln-formats --example whiterun_survey -- "$SKYRIM_DATA"` in Git Bash, with `SKYRIM_DATA` set to the install’s Data directory.
+
 ### Honningbrew valley and city detail
 
 `--whiterun-view` waits for the normal streamer at each camera and captures, at the requested resolution, the overlook, river road and eastern wall from player height, the road ahead toward the gate (`-road`), the farm from the wall walk (`-wall`) and open tundra (`-tundra`). With `KILN_BENCH=N` it also prints GPU pass times at each view. For a still with the sword and the ordinary first-person camera, pass `--frames 1400 --shot shots/whiterun-first-person.png` to `--whiterun-play`. The fourth comparison camera looks out across the farm from the wall, using `--cell 7 -1 --radius 1 --cam 442 -25 48 -152 -4`. [Four matched views](../shots/whiterun-compare.html) · [First-person capture](../shots/whiterun-first-person.png)

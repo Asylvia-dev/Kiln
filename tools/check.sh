@@ -36,6 +36,9 @@ bash kiln/build.sh run --release -p kiln-formats --example interior_survey -- "$
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app interiors::avatar:: -- --ignored --test-threads=1
 echo "== enter the Trader, take an item, return and reload in a fresh process"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --interior-trip
+echo "== Whiterun gate to the market, cold city reload and return to Tamriel"
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app sparse_city_tiles_mark_only_their_own_cells_ready -- --ignored --nocapture
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --whiterun-trip
 echo "== road crossing"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --road-crossing
 echo "== the whole road: Riverwood to Honningbrew Meadery and back, three times, through the streaming worker"
