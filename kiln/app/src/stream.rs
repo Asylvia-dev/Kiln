@@ -145,7 +145,8 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
-    pub fn new(files: WorldFiles, mut uploader: StreamUploader, initial: Tile) -> Self {
+    pub fn new(files: impl Into<std::sync::Arc<WorldFiles>>, mut uploader: StreamUploader, initial: Tile) -> Self {
+        let files = files.into();
         let (jobs, worker_rx) = mpsc::channel();
         let (worker_tx, ready) = mpsc::channel();
         let worker = thread::Builder::new()
