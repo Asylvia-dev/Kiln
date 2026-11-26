@@ -14,6 +14,7 @@ What changed for someone playing, newest first. One line per change, in a player
 - Health for both of you: a blow costs more the harder it lands, and most on the head. At zero health the fallen fighter goes down, and the fight starts over a few seconds later. R restarts it at once.
 - Two thin health bars, yours at the bottom and his at the top, appear only while you fight.
 - New fight settings in `tune.txt`: the bandit's reactions, guard and wind-up times, health and damage.
+- Launch with `--road-trip-bench` to watch three round trips from Riverwood over the bridge to the steps of Honningbrew Meadery's door and home, walking and sprinting, on ground that streams in as you go.
 
 ## 2026-11-25
 
