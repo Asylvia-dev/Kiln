@@ -211,6 +211,8 @@ struct MatU {
     snow_fall: [f32; 4],
     /// Snow: albedo tint (linear) and normal dampener.
     snow_tint: [f32; 4],
+    /// FaceGen detail/tint sampling and fractional coverage of translucent face parts.
+    skin: [u32; 4],
 }
 
 /// Skyrim's snow texture averages 0.8 sRGB and its single-pass colours about 0.45, which under
@@ -1306,7 +1308,7 @@ impl StreamUploader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn material(&self, diffuse: &wgpu::TextureView, normal: Option<&wgpu::TextureView>, orm: Option<&wgpu::TextureView>, detail: [Option<&wgpu::TextureView>; 3], alpha_test: Option<f32>, s: &Surface, pbr: &Pbr) -> wgpu::BindGroup {
+    fn material(&self, diffuse: &wgpu::TextureView, normal: Option<&wgpu::TextureView>, orm: Option<&wgpu::TextureView>, detail: [Option<&wgpu::TextureView>; 3], alpha_test: Option<f32>, s: &Surface, pbr: &Pbr, skin: [u32; 4]) -> wgpu::BindGroup {
         // In detail mode the set's flags describe its detail maps; otherwise its ORM (if any).
         let mut flags = s.flags | if pbr.flags & surf::DETAIL != 0 || orm.is_some() { pbr.flags } else { pbr.flags & surf::FLIP_GREEN };
         let uv = [s.uv[0], s.uv[1], s.uv[2] * pbr.uv_scale[0], s.uv[3] * pbr.uv_scale[1]];
@@ -1320,7 +1322,7 @@ impl StreamUploader {
             let t = c.map(|v| (1.0 + (v / lum - 1.0) * SNOW_HUE) * SNOW_GAIN);
             snow_tint = [t[0], t[1], t[2], sn.dampener];
         }
-        let m = MatU { alpha_test: alpha_test.unwrap_or(0.0), flags, rough: s.rough, f0: s.f0, uv, emissive: [s.emissive[0], s.emissive[1], s.emissive[2], f32::from(s.native_specular_mask)], tint: [pbr.tint[0], pbr.tint[1], pbr.tint[2], PARALLAX], detail: [pbr.detail_scale, pbr.detail_albedo, pbr.detail_normal, pbr.detail_far], snow_dir, snow_fall, snow_tint };
+        let m = MatU { alpha_test: alpha_test.unwrap_or(0.0), flags, rough: s.rough, f0: s.f0, uv, emissive: [s.emissive[0], s.emissive[1], s.emissive[2], f32::from(s.native_specular_mask)], tint: [pbr.tint[0], pbr.tint[1], pbr.tint[2], PARALLAX], detail: [pbr.detail_scale, pbr.detail_albedo, pbr.detail_normal, pbr.detail_far], snow_dir, snow_fall, snow_tint, skin };
         let pbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&m), usage: wgpu::BufferUsages::UNIFORM });
         bind(&self.device, &self.mat_layout, &[(0, tv(diffuse)), (1, tv(normal.unwrap_or(&self.flat_normal))), (2, pbuf.as_entire_binding()), (3, tv(orm.unwrap_or(&self.flat_orm))), (4, tv(detail[0].unwrap_or(&self.flat_orm))), (5, tv(detail[1].unwrap_or(&self.flat_normal))), (6, tv(detail[2].unwrap_or(&self.flat_orm))), (7, tv(&self.snow_maps[0])), (8, tv(&self.snow_maps[1])), (9, tv(&self.snow_maps[2])), (10, tv(&self.snow_maps[3]))])
     }
@@ -1697,7 +1699,7 @@ impl StreamUploader {
             if p.pbr.detail[1].is_some_and(|n| w.textures[n].format == Format::Bc5) {
                 s.flags |= surf::DETAIL_NORMAL_XY;
             }
-            let bind = self.material(&views[p.texture], p.normal.map(|n| &views[n]), p.pbr.orm.map(|o| &views[o]), p.pbr.detail.map(|d| d.map(|i| &views[i])), p.alpha_test, &s, &p.pbr);
+            let bind = self.material(&views[p.texture], p.normal.map(|n| &views[n]), p.pbr.orm.map(|o| &views[o]), p.pbr.detail.map(|d| d.map(|i| &views[i])), p.alpha_test, &s, &p.pbr, [0; 4]);
             let land = p.land.as_ref().map(|l| {
                 let wbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("land weights"), contents: bytemuck::cast_slice(&l.weights), usage: wgpu::BufferUsages::VERTEX });
                 // Per slot: refs (albedo, normal, ORM, flags); scale (uv x, uv y, detail tiles per
@@ -1914,7 +1916,7 @@ impl StreamUploader {
             let tbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&tangents), usage: wgpu::BufferUsages::VERTEX });
             let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX });
             let s = Surface { rough: 0.75, f0: 0.035, flags: surf::NORMAL_MAP | surf::SPECULAR, uv: [0.0, 0.0, 1.0, 1.0], emissive: [0.0; 3], native_specular_mask: false, snow: None };
-            let bind = self.material(diffuse, normal, None, [None; 3], None, &s, &Pbr::NONE);
+            let bind = self.material(diffuse, normal, None, [None; 3], None, &s, &Pbr::NONE, [0; 4]);
             DrawPart { interior_part: None, vbuf, prev: None, tbuf, ibuf, inst, count: idx.len() as u32, instances: 0, bind, cutout: false, water: false, land: None, tiles: None, scenery_batches: Vec::new(), lod_ranges: Vec::new(), draw_distance: None, meadow: false, distant: false, solid: false, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: None, bounds: None }
         });
         Some(Grass { bytes, cull: [cull_g0, cull_g1], draw, empty, args, candidates: counts.iter().map(|c| c * c).sum(), scatter: [sc_g0, sc_g1], stones, stone_args, stone_cells: STONE_SIDE * STONE_SIDE })
@@ -1927,14 +1929,14 @@ impl Gpu {
     pub fn add_dynamic(&mut self, vertices: &[Vertex], indices: &[u32], tex: &TexData, alpha_test: Option<f32>, two_sided: bool) -> usize {
         let mut s = Surface { rough: 0.6, f0: 0.035, flags: surf::VERTEX_COLORS | surf::SPECULAR, ..Surface::PLAIN };
         if two_sided { s.flags |= surf::TWO_SIDED; }
-        self.dynamic_part(vertices, indices, &[], tex, None, alpha_test, s)
+        self.dynamic_part(vertices, indices, &[], tex, None, alpha_test, s, None)
     }
 
     pub fn add_skin(&mut self, vertices: &[Vertex], tangents: &[[i8; 4]], part: &crate::body::SkinPart) -> usize {
-        self.dynamic_part(vertices, &part.indices, tangents, &part.texture, part.normal_map.as_ref(), part.alpha_test, part.surface)
+        self.dynamic_part(vertices, &part.indices, tangents, &part.texture, part.normal_map.as_ref(), part.alpha_test, part.surface, Some(part))
     }
 
-    fn dynamic_part(&mut self, vertices: &[Vertex], indices: &[u32], tangents: &[[i8; 4]], tex: &TexData, normal: Option<&TexData>, alpha_test: Option<f32>, surface: Surface) -> usize {
+    fn dynamic_part(&mut self, vertices: &[Vertex], indices: &[u32], tangents: &[[i8; 4]], tex: &TexData, normal: Option<&TexData>, alpha_test: Option<f32>, surface: Surface, skin: Option<&crate::body::SkinPart>) -> usize {
         let dev = &self.device;
         let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let vbuf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("dynamic"), contents: bytemuck::cast_slice(vertices), usage });
@@ -1949,7 +1951,12 @@ impl Gpu {
         let norm = normal.filter(|t| !t.format.compressed() || self.bc).map(|t| uploader.upload_texture(t, false, 0).create_view(&Default::default()));
         let mut surface = surface;
         if norm.is_none() { surface.flags &= !surf::NORMAL_MAP; }
-        let bind = uploader.material(&view, norm.as_ref(), None, [None; 3], alpha_test, &surface, &Pbr::NONE);
+        let face = skin.and_then(|p| p.face_maps.as_ref()).map(|maps| {
+            maps.each_ref().map(|t| uploader.upload_texture(t, false, 0).create_view(&Default::default()))
+        });
+        let layers = face.as_ref().map_or([None; 3], |[detail, tint]| [Some(detail), Some(tint), None]);
+        let mode = [u32::from(face.is_some()), u32::from(skin.is_some_and(|p| p.blend_coverage)), 0, 0];
+        let bind = uploader.material(&view, norm.as_ref(), None, layers, alpha_test, &surface, &Pbr::NONE, mode);
         self.dynamic.push(DrawPart { interior_part: None, vbuf, prev: Some(prev), tbuf, ibuf, inst, count: indices.len() as u32, instances: 1, bind, cutout: alpha_test.is_some(), water: false, land: None, tiles: None, scenery_batches: Vec::new(), lod_ranges: Vec::new(), draw_distance: None, meadow: false, distant: false, solid: false, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: None, bounds: None });
         self.dynamic.len() - 1
     }

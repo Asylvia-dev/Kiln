@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Phase { Parent, Write, Read, Resume, CityParent, CityEnter, CityReturn }
+pub(super) enum Phase { Parent, Write, Read, Resume, Resident, CityParent, CityEnter, CityReturn }
 
 // Independent installed-data survey, in the source game's units and clockwise radians.
 const TAMRIEL: u32 = 0x3c;
@@ -80,6 +80,7 @@ impl App {
     pub(super) fn trip_run(&mut self, phase: Phase) -> Result<()> {
         match phase {
             Phase::Parent | Phase::CityParent => Err("parent phase was handed a window".into()),
+            Phase::Resident => self.npc_day(),
             Phase::Write => self.write_trip(),
             Phase::Read => self.read_outside(),
             Phase::Resume => self.read_inside(),
@@ -307,7 +308,7 @@ impl App {
         Err(format!("could not walk to {form:06X} from {start:.3}; stopped at {:.3}, target {target:.3}, eye {:.3}", self.body.feet(1.0), self.cam.pos).into())
     }
 
-    fn walk_waypoint(&mut self, waypoint: Vec2, leg: &str) -> Result<()> {
+    pub(super) fn walk_waypoint(&mut self, waypoint: Vec2, leg: &str) -> Result<()> {
         for _ in 0..100 {
             let p = self.body.cur;
             let delta = waypoint - Vec2::new(p.x, p.z);

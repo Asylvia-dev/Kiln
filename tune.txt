@@ -240,6 +240,9 @@ bandit.track_root_hz = 4
 # Beyond this distance he lets you go and waits (m)
 bandit.aggro = 12
 
+# Once he has taken you on, how far he follows you (along his path) before he gives up (m)
+bandit.give_up = 30
+
 # Closer than this he backs off (m)
 bandit.too_close = 1
 
@@ -269,4 +272,13 @@ body.landing_crouch = 0.2
 
 # How much lower than a landing needs the hips go, so a deeper plant finds them ready (m)
 body.landing_margin = 0.05
+
+# How tightly the camera follows your head down when you fall (rad/s)
+fight.fallen_follow = 12
+
+# How far above your fallen head the view settles (m)
+fight.fallen_lift = 0.3
+
+# Seconds the fallen view takes to rise to that height
+fight.fallen_settle = 0.6
 
