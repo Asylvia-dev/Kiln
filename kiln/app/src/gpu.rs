@@ -177,6 +177,7 @@ struct Globals {
     cam_pos: [f32; 4],
     sun_dir: [f32; 4],
     sun_illum: [f32; 4],
+    interior_ambient: [f32; 4],
     screen: [f32; 4],
     jitter: [f32; 4],
     params: [f32; 4],
@@ -272,6 +273,8 @@ impl Look {
 }
 
 struct DrawPart {
+    /// Source part of an indoor batch. Local pickups update only its instances.
+    interior_part: Option<usize>,
     vbuf: wgpu::Buffer,
     /// Last frame's vertices, for motion vectors (dynamic parts; static ones reuse `vbuf`).
     prev: Option<wgpu::Buffer>,
@@ -538,6 +541,7 @@ pub struct Gpu {
     pub color_format: wgpu::TextureFormat,
     pub bc: bool,
     pub look: Look,
+    interior_light: Option<kiln_formats::esm::interior::Lighting>,
     globals: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
     mat_layout: wgpu::BindGroupLayout,
@@ -897,6 +901,7 @@ impl Gpu {
             color_format,
             bc,
             look: Look::default(),
+            interior_light: None,
             globals,
             globals_bind,
             mat_layout,
@@ -973,15 +978,38 @@ impl Gpu {
     }
 
     pub fn upload(&mut self, w: &WorldData) {
+        self.clear_static_scene();
         let chunk = self.stream_uploader().prepare(w);
+        self.set_chunk((0, 0), chunk);
+        self.stream_mask = false; // Static scenes do not publish streaming tiles.
+        self.interior_light = w.interior_light;
+    }
+
+    pub(crate) fn refresh_interior_instances(&mut self, world: &WorldData, changed: &[usize]) {
+        let chunk = self.chunks.get_mut(&(0, 0)).expect("resident interior");
+        for part in &mut chunk.parts {
+            let Some(i) = part.interior_part.filter(|i| changed.contains(i)) else { continue };
+            let instances = &world.parts[i].instances;
+            part.instances = instances.len() as u32;
+            if !instances.is_empty() {
+                let mats: Vec<_> = instances.iter().map(|&m| scenery_instance(m, (0, 0))).collect();
+                self.queue.write_buffer(&part.inst, 0, bytemuck::cast_slice(&mats));
+            }
+        }
+    }
+
+    /// Crossing a load door retires all near and far static resources together.
+    pub(crate) fn clear_static_scene(&mut self) {
+        self.interior_light = None;
         self.clouds = Default::default();
+        self.snow_maps = [self.flat_orm.clone(), self.flat_normal.clone(), self.flat_orm.clone(), self.flat_normal.clone()];
         self.targets.get_mut().take();
         self.chunks.clear();
         self.far.clear();
         self.far_water = None;
         self.far_maps = None;
-        self.set_chunk((0, 0), chunk);
-        self.stream_mask = false; // The static loader already cuts near cells out of its LOD.
+        self.stream_mask = false;
+        self.reset_history();
     }
 
     pub fn set_chunk(&mut self, center: (i32, i32), mut chunk: GpuChunk) -> Option<GpuChunk> {
@@ -1412,7 +1440,7 @@ impl StreamUploader {
         });
         let mut parts = Vec::with_capacity(w.parts.len());
         let radius = ((wl.flow_size / 4096.0).round() as i32 - 1).max(0) / 2;
-        for p in w.parts.iter().filter(|p| p.surface.flags & surf::COLLISION_ONLY == 0) {
+        for (source, p) in w.parts.iter().enumerate().filter(|(_, p)| p.surface.flags & surf::COLLISION_ONLY == 0) {
             if p.indices.is_empty() || p.instances.is_empty() {
                 continue;
             }
@@ -1524,7 +1552,9 @@ impl StreamUploader {
                 mats.push(scenery_instance(order[0], *owner));
                 range.start as u32..range.end as u32
             }).collect();
-            let inst = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&mats), usage: wgpu::BufferUsages::VERTEX });
+            let mut instance_usage = wgpu::BufferUsages::VERTEX;
+            if w.interior_light.is_some() { instance_usage |= wgpu::BufferUsages::COPY_DST; }
+            let inst = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&mats), usage: instance_usage });
             let mut s = p.surface;
             s.flags = (s.flags & !(surf::SCENERY | surf::MEADOW | surf::TREE_STAND)) | mode;
             if p.two_sided {
@@ -1583,7 +1613,7 @@ impl StreamUploader {
             let bytes = inst.size() + std::mem::size_of::<MatU>() as u64 + land.as_ref().map_or(0, |(b, _)| b.size() + (16 * LAND_SLOTS * 4) as u64);
             self.uploaded += bytes;
             let assets = PartAssets { _mesh: mesh, _textures: texture_assets, _memory: Allocation::new(&self.live, bytes) };
-            parts.push(DrawPart { vbuf, prev: None, tbuf, ibuf, inst, count: p.indices.len() as u32, instances: p.instances.len() as u32, bind, cutout: p.alpha_test.is_some(), water: p.water, land, tiles, scenery_batches, lod_ranges, draw_distance, meadow, distant: p.surface.flags & surf::DISTANT != 0, solid: p.solid, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: Some(assets), bounds });
+            parts.push(DrawPart { interior_part: w.interior_light.is_some().then_some(source), vbuf, prev: None, tbuf, ibuf, inst, count: p.indices.len() as u32, instances: p.instances.len() as u32, bind, cutout: p.alpha_test.is_some(), water: p.water, land, tiles, scenery_batches, lod_ranges, draw_distance, meadow, distant: p.surface.flags & surf::DISTANT != 0, solid: p.solid, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: Some(assets), bounds });
         }
         // Opaque first, cut-outs after.
         parts.sort_by_key(|p| (p.water, p.cutout));
@@ -1758,7 +1788,7 @@ impl StreamUploader {
             let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX });
             let s = Surface { rough: 0.75, f0: 0.035, flags: surf::NORMAL_MAP | surf::SPECULAR, uv: [0.0, 0.0, 1.0, 1.0], emissive: [0.0; 3], native_specular_mask: false, snow: None };
             let bind = self.material(diffuse, normal, None, [None; 3], None, &s, &Pbr::NONE);
-            DrawPart { vbuf, prev: None, tbuf, ibuf, inst, count: idx.len() as u32, instances: 0, bind, cutout: false, water: false, land: None, tiles: None, scenery_batches: Vec::new(), lod_ranges: Vec::new(), draw_distance: None, meadow: false, distant: false, solid: false, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: None, bounds: None }
+            DrawPart { interior_part: None, vbuf, prev: None, tbuf, ibuf, inst, count: idx.len() as u32, instances: 0, bind, cutout: false, water: false, land: None, tiles: None, scenery_batches: Vec::new(), lod_ranges: Vec::new(), draw_distance: None, meadow: false, distant: false, solid: false, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: None, bounds: None }
         });
         Some(Grass { bytes, cull: [cull_g0, cull_g1], draw, empty, args, candidates: counts.iter().map(|c| c * c).sum(), scatter: [sc_g0, sc_g1], stones, stone_args, stone_cells: STONE_SIDE * STONE_SIDE })
     }
@@ -1793,7 +1823,7 @@ impl Gpu {
         let mut surface = surface;
         if norm.is_none() { surface.flags &= !surf::NORMAL_MAP; }
         let bind = uploader.material(&view, norm.as_ref(), None, [None; 3], alpha_test, &surface, &Pbr::NONE);
-        self.dynamic.push(DrawPart { vbuf, prev: Some(prev), tbuf, ibuf, inst, count: indices.len() as u32, instances: 1, bind, cutout: alpha_test.is_some(), water: false, land: None, tiles: None, scenery_batches: Vec::new(), lod_ranges: Vec::new(), draw_distance: None, meadow: false, distant: false, solid: false, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: None, bounds: None });
+        self.dynamic.push(DrawPart { interior_part: None, vbuf, prev: Some(prev), tbuf, ibuf, inst, count: indices.len() as u32, instances: 1, bind, cutout: alpha_test.is_some(), water: false, land: None, tiles: None, scenery_batches: Vec::new(), lod_ranges: Vec::new(), draw_distance: None, meadow: false, distant: false, solid: false, model: Cell::new(Mat4::IDENTITY), updated: Cell::new(false), synced: Cell::new(true), visible: Cell::new(true), fresh: Cell::new(false), _assets: None, bounds: None });
         self.dynamic.len() - 1
     }
 
@@ -1829,6 +1859,10 @@ impl Gpu {
         p.model.set(model);
         p.updated.set(true);
         p.synced.set(false);
+    }
+
+    pub(crate) fn dynamic_visibility(&self) -> Vec<bool> {
+        self.dynamic.iter().map(|part| part.visible.get()).collect()
     }
 
     /// Shows or hides a dynamic part (first-person arms in third person, a sheathed sword).
@@ -2062,7 +2096,11 @@ impl Gpu {
         let t = tb.as_ref().unwrap();
         let look = &self.look;
         let frame = self.frame.get();
-        let sun = look.sun_dir();
+        let sun = self.interior_light.map_or_else(|| look.sun_dir(), |light| {
+            let az = (light.rotation[0] as f32).to_radians();
+            let el = (light.rotation[1] as f32).to_radians();
+            Vec3::new(el.cos() * az.sin(), el.sin(), -el.cos() * az.cos())
+        });
 
         // Camera: reverse-Z, sub-pixel jitter for TAA.
         let k = frame % TAA_SAMPLES + 1;
@@ -2114,7 +2152,14 @@ impl Gpu {
             cascade_depth: cdepth,
             cam_pos: [cam.pos.x, cam.pos.y, cam.pos.z, 0.25],
             sun_dir: [sun.x, sun.y, sun.z, (0.00465f32 * 1.4).cos()],
-            sun_illum: [sun_lux, sun_lux, sun_lux, 0.0],
+            sun_illum: self.interior_light.map_or([sun_lux, sun_lux, sun_lux, 0.0], |l| {
+                let [r, g, b] = l.directional.map(|c| f32::from(c) / 255.0);
+                [r, g, b, 0.0]
+            }),
+            interior_ambient: self.interior_light.map_or([0.; 4], |l| {
+                let [r, g, b] = l.ambient.map(|c| f32::from(c) / 255.0);
+                [r, g, b, 1.0]
+            }),
             screen: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             jitter: [jitter[0], jitter[1], self.prev_time.get(), 0.0],
             params: [exposure, self.time.get().unwrap_or_else(|| self.start.elapsed().as_secs_f32()), frame as f32, if debug_bits() & 32 != 0 { 0.0 } else { look.bloom }],
@@ -2143,7 +2188,7 @@ impl Gpu {
             }
         };
         mark(&mut enc, 0);
-        self.atmos.frame(&mut enc);
+        if self.interior_light.is_none() { self.atmos.frame(&mut enc); }
         let grass: Vec<_> = self.chunks.values().filter(|ch| {
             let b = ch.bounds;
             let dx = (b[0] - cam.pos.x).max(cam.pos.x - b[2]).max(0.0);

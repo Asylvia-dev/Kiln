@@ -15,6 +15,7 @@ struct Globals {
     cam_pos: vec4<f32>,           // xyz; w = altitude of render y = 0, km
     sun_dir: vec4<f32>,           // toward the sun; w = cos of the disc's angular radius
     sun_illum: vec4<f32>,         // sun illuminance above the atmosphere, pre-exposed
+    interior_ambient: vec4<f32>,   // authored ambient rgb, w = inside a CELL
     screen: vec4<f32>,            // width, height, 1/width, 1/height
     jitter: vec4<f32>,            // this frame's NDC jitter xy; z = last frame's animation time
     params: vec4<f32>,            // exposure, time (s), frame index, bloom strength

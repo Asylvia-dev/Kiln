@@ -6,6 +6,8 @@ mod city;
 mod surface;
 mod vegetation;
 mod tree;
+mod interior;
+pub(crate) use interior::ActivationMeshes;
 
 use crate::collision::Collision;
 use glam::{Mat3, Mat4, Vec3};
@@ -684,6 +686,7 @@ pub struct TexData {
 }
 
 pub struct Placed {
+    pub form: u32,
     pub model: String,
     pub m: Mat4,
     pub lo: Vec3,
@@ -691,6 +694,9 @@ pub struct Placed {
 }
 
 pub struct WorldData {
+    pub interior_light: Option<esm::interior::Lighting>,
+    /// Local reference IDs aligned with the indoor mesh instances. Empty outside.
+    pub(crate) interior_instances: Vec<Vec<u32>>,
     pub centre: (i32, i32),
     /// Source paths aligned with textures. Format, dimensions and sampling role complete a GPU key.
     pub texture_keys: Vec<String>,
@@ -1192,7 +1198,7 @@ impl WorldFiles {
         Ok(files)
     }
 
-    fn visible(&self, r: &esm::Reference) -> bool {
+    pub(crate) fn visible(&self, r: &esm::Reference) -> bool {
         r.flags & esm::REC_DISABLED == 0 &&
             (r.enable_parent == 0 || self.disabled.contains(&r.enable_parent) == r.parent_inverted)
     }
@@ -1279,7 +1285,8 @@ fn placement(r: &esm::Reference) -> Mat4 {
     game_to_render() * Mat4::from_translation(Vec3::from(r.pos)) * Mat4::from_mat3(ref_rotation(r.rot)) * Mat4::from_scale(Vec3::splat(r.scale))
 }
 
-fn load_near<'a>(files: &'a WorldFiles, area: CellRect, render: bool) -> Result<NearBlock<'a>, Box<dyn std::error::Error>> {
+/// Place the same native meshes in a terrain block or an isolated interior cell.
+fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: bool, mut interior_instances: Option<&mut Vec<Vec<u32>>>) -> (Loader<'a>, Vec<Placed>, usize, usize, usize) {
     let WorldFiles { arch, ix, .. } = files;
     let mut ld = Loader { render, arch, textures: Vec::new(), texture_keys: Vec::new(), cache: &files.texture_cache, tex_ids: HashMap::new(), parts: Vec::new(), meshes: HashMap::new(), bounds: HashMap::new(), missing_tex: 0, overrides: files.overrides.as_ref().filter(|_| render), override_ids: HashMap::new(), sets: Vec::new(), overridden: 0 };
     let mut placed_list = Vec::new();
@@ -1288,31 +1295,42 @@ fn load_near<'a>(files: &'a WorldFiles, area: CellRect, render: bool) -> Result<
         ld.push_tex("plain:white".into(), TexData { format: dds::Format::Rgba8, width: 1, height: 1, levels: vec![vec![255; 4]] });
     }
 
-    let refs = files.references(area)?;
-    let cell = 4096.0f32;
     let (mut placed, mut hidden, mut no_model) = (0, 0, 0);
-    for r in &refs {
+    for r in refs {
         if !files.visible(r) { hidden += 1; continue; }
         let Some(model) = ix.models.get(&r.base) else { no_model += 1; continue };
         let lm = model.to_ascii_lowercase();
         if lm.contains("marker") || lm.starts_with("effects\\") || lm.contains("\\fx") { continue; }
         let tag = ix.base_tag.get(&r.base).copied().unwrap_or(*b"STAT");
-        let solid_kind = matches!(&tag, b"STAT" | b"TREE" | b"FURN" | b"DOOR" | b"CONT" | b"ACTI" | b"MSTT");
+        let solid_kind = matches!(&tag, b"STAT" | b"TREE" | b"FURN" | b"DOOR" | b"CONT" | b"ACTI" | b"MSTT")
+            || (interior_instances.is_some() && esm::interior::takeable(&tag));
         let foliage = &tag == b"TREE" || [r"landscape\plants", r"landscape\grass", r"landscape\trees"].iter().any(|p| lm.starts_with(p)) || lm.contains(r"plants\");
         let snow = ix.dir_material.get(&r.base).and_then(|&(_, mato)| ix.materials.get(&mato).and_then(|m| Snow::from_mato(&m.data)));
         let role = if files.city.proxies.contains(&r.form) { surf::COLLISION_ONLY } else { 0 };
         let Some(parts) = ld.model(model, solid_kind, foliage, &tag == b"TREE", snow, role) else { continue };
         let m = placement(r);
+        if let Some(ids) = interior_instances.as_mut() {
+            ids.resize_with(ld.parts.len(), Vec::new);
+            for &p in &parts { ids[p].push(r.form); }
+        }
         for p in parts {
             ld.parts[p].instances.push(m);
         }
         if !render { continue; }
         if let Some(&(lo, hi)) = ld.bounds.get(&format!("meshes\\{}", kiln_formats::norm_path(model))) {
-            placed_list.push(Placed { model: lm.clone(), m, lo, hi });
+            placed_list.push(Placed { form: r.form, model: lm.clone(), m, lo, hi });
         }
         placed += 1;
     }
 
+    (ld, placed_list, placed, hidden, no_model)
+}
+
+fn load_near<'a>(files: &'a WorldFiles, area: CellRect, render: bool) -> Result<NearBlock<'a>, Box<dyn std::error::Error>> {
+    let ix = &files.ix;
+    let refs = files.references(area)?;
+    let (mut ld, placed_list, placed, hidden, no_model) = place_references(files, &refs, render, None);
+    let cell = 4096.0f32;
     // Terrain: one part per cell quadrant. Each vertex blends the quadrant's base texture and its
     // painted layers (ATXT/VTXT, alpha over in layer order). Vertices on a quadrant or cell edge
     // average the blends of every quadrant that shares them, so neighbours meet without a seam.
@@ -1491,8 +1509,20 @@ fn load_scene(files: &WorldFiles, cx: i32, cy: i32, radius: i32, backdrop: Backd
 
     ld.parts.retain(|p| !p.instances.is_empty());
 
-    // Material overrides: rank by covered area, load under the budget, fall back where it's short.
     let t_mat = std::time::Instant::now();
+    let overrides = finish_materials(&mut ld, &mut land_textures);
+    let overrides = format!("{overrides} in {:?}", t_mat.elapsed());
+    let instances: usize = ld.parts.iter().map(|p| p.instances.len()).sum();
+    let stats = format!(
+        "{} cells ({cells_with_land} with terrain), {placed} objects placed ({hidden} hidden by enable state, {no_model} without a model), {} meshes, {} parts, {instances} instances, {} textures ({} missing), material overrides: {overrides}; {} water cells ({flow_cells} with flow), {} land textures (up to {max_palette} per quadrant); distant land: {lod}; grass: {grass}; loaded in {:?}",
+        (2 * radius + 1).pow(2), ld.meshes.len(), ld.parts.len(), ld.textures.len(), ld.missing_tex, water.len(), land_textures.len(), t0.elapsed()
+    );
+    let snow_maps = ["projecteddiffuse", "projectednormal", "projectednoise", "projectednormaldetail"].map(|t| Some(ld.texture(Some(&format!(r"textures\effects\{t}.dds")))).filter(|&i| i != 0));
+    Ok(WorldData { interior_light: None, interior_instances: vec![], centre: (cx, cy), texture_keys: ld.texture_keys, water, placed: placed_list, parts: ld.parts, textures: ld.textures, land_textures, water_look, terrain, snow_maps, cloud_maps, stats })
+}
+
+fn finish_materials(ld: &mut Loader, land_textures: &mut [LandTexture]) -> String {
+    // Material overrides: rank by covered area, load under the budget, fall back where it's short.
     for p in &ld.parts {
         if let Some(set) = p.pbr.set {
             let mut a = 0.0f64;
@@ -1526,14 +1556,7 @@ fn load_scene(files: &WorldFiles, cx: i32, cy: i32, radius: i32, backdrop: Backd
             l.pbr = Pbr::NONE;
         }
     }
-    let overrides = format!("{overrides} in {:?}", t_mat.elapsed());
-    let instances: usize = ld.parts.iter().map(|p| p.instances.len()).sum();
-    let stats = format!(
-        "{} cells ({cells_with_land} with terrain), {placed} objects placed ({hidden} hidden by enable state, {no_model} without a model), {} meshes, {} parts, {instances} instances, {} textures ({} missing), material overrides: {overrides}; {} water cells ({flow_cells} with flow), {} land textures (up to {max_palette} per quadrant); distant land: {lod}; grass: {grass}; loaded in {:?}",
-        (2 * radius + 1).pow(2), ld.meshes.len(), ld.parts.len(), ld.textures.len(), ld.missing_tex, water.len(), land_textures.len(), t0.elapsed()
-    );
-    let snow_maps = ["projecteddiffuse", "projectednormal", "projectednoise", "projectednormaldetail"].map(|t| Some(ld.texture(Some(&format!(r"textures\effects\{t}.dds")))).filter(|&i| i != 0));
-    Ok(WorldData { centre: (cx, cy), texture_keys: ld.texture_keys, water, placed: placed_list, parts: ld.parts, textures: ld.textures, land_textures, water_look, terrain, snow_maps, cloud_maps, stats })
+    overrides
 }
 
 // SAFETY: plain repr(C) floats and bytes, no padding (36 bytes).
