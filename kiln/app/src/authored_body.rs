@@ -15,6 +15,8 @@ pub(super) struct AuthoredBody {
     current: Vec<Mat4>,
     prev_weight: f32,
     pelvis_drop: f32,
+    /// How fast the hips are lowering or rising (game units per second).
+    pelvis_rate: f32,
     pub(super) weight: f32,
     grip_bones: Vec<usize>,
 }
@@ -40,6 +42,7 @@ impl AuthoredBody {
             current: body.skel.bind_local.clone(),
             prev_weight: 0.0,
             pelvis_drop: 0.0,
+            pelvis_rate: 0.0,
             weight: 0.0,
             grip_bones,
         })
@@ -166,27 +169,49 @@ impl PlayerBody {
         let ankles = self.ankles(feet, yaw, 1.0);
         // Keep the clip's pelvis height if the feet can reach their ground targets.
         // Applying the raw foot offset to the entire rig would undo its eye placement.
-        let mut height = 0.0_f32;
-        let previous_drop = self.authored.as_ref().unwrap().pelvis_drop;
-        for (i, (leg, ankle)) in self.legs.iter().zip(ankles).enumerate() {
+        // A planted boot must reach its ground (`hard`). The hips settle toward what every boot
+        // needs, a swinging boot at the spot it will plant, through a critically damped spring,
+        // so they are already low when it lands. Taking each tick's need as it came lowered the
+        // whole rig in one step as a trailing boot planted: hips, chest, hands and the held sword
+        // jumped every stride.
+        let landing = self.landing_ankles(feet, yaw);
+        let (mut hard, mut want) = (0.0_f32, 0.0_f32);
+        for (i, leg) in self.legs.iter().enumerate() {
             let [hip, knee, foot] = [leg.root, leg.mid, leg.end].map(|i| pos(world[i]));
             let span = (hip.distance(knee) + knee.distance(foot)) * 0.999;
-            let lateral = (hip - ankle).truncate().length_squared();
-            let mut needed = ankle.z + (span * span - lateral).max(0.0).sqrt() - hip.z;
-            if dt > 0.0 && !self.gait.stance[i] {
-                // A swinging boot can pass over the edge of a step before it lands.
-                // Let the body prepare for the landing over several ticks.
-                needed = needed.max(previous_drop - dt * 1.6 / UNIT_M);
+            let need = |ankle: Vec3| ankle.z + (span * span - (hip - ankle).truncate().length_squared()).max(0.0).sqrt() - hip.z;
+            let now = need(ankles[i]);
+            if self.gait.stance[i] || dt == 0.0 {
+                hard = hard.min(now);
+                want = want.min(now);
+            } else {
+                // A landing spot out of the leg's reach (a turn, a long stride) asks for no deeper
+                // crouch than `hips.landing_crouch`: the hips only prepare, the plant decides.
+                // A little lower than the landing needs, so a boot that plants a touch deeper
+                // than predicted still finds the hips already there.
+                let margin = self.hips.landing_margin;
+                want = want.min(now.min((need(landing[i]) - margin / UNIT_M).max(-self.hips.landing_crouch / UNIT_M)));
             }
-            height = height.min(needed);
         }
-        // Relieve compression gradually after a boot steps off a ledge. The new
-        // support leg can bend while the pelvis rises and both soles stay planted.
         let state = self.authored.as_mut().unwrap();
         if dt > 0.0 {
-            height = height.min(state.pelvis_drop + dt * 1.6 / UNIT_M);
+            let omega = self.hips.spring;
+            let e = (-omega * dt).exp();
+            let d = state.pelvis_drop - want;
+            let t = (state.pelvis_rate + omega * d) * dt;
+            state.pelvis_rate = (state.pelvis_rate - omega * t) * e;
+            state.pelvis_drop = want + (d + t) * e;
+            if state.pelvis_drop > hard {
+                // The spring is behind a planted boot: it reaches the ground regardless. The
+                // spring keeps its own speed (no faster), so it doesn't overshoot afterwards.
+                state.pelvis_rate = state.pelvis_rate.min(0.0);
+                state.pelvis_drop = hard;
+                self.hips.clamps += 1;
+            }
+        } else {
+            (state.pelvis_drop, state.pelvis_rate) = (hard, 0.0);
         }
-        state.pelvis_drop = height;
+        let height = state.pelvis_drop.min(0.0);
         if height < 0.0 {
             sample[0] = Mat4::from_translation(Vec3::Z * height) * sample[0];
             world = self.ch.skel.world(&sample);
