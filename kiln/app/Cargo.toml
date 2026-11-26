@@ -5,6 +5,7 @@ edition = "2021"
 
 [features]
 road-stack-probe = []
+road-submit-probe = []
 
 [dependencies]
 bytemuck = "1"

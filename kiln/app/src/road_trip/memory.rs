@@ -19,11 +19,19 @@ pub(super) fn trace_size() {
 }
 thread_local! { static OWNER: Cell<usize> = const { Cell::new(0) }; }
 const BINS: usize = 8192 + 64 * 64;
-static SIZES: [[AtomicIsize; BINS]; 3] = [const { [const { AtomicIsize::new(0) }; BINS] }; 3];
-static BASE: [[AtomicIsize; BINS]; 3] = [const { [const { AtomicIsize::new(0) }; BINS] }; 3];
+static SIZES: [[AtomicIsize; BINS]; 4] = [const { [const { AtomicIsize::new(0) }; BINS] }; 4];
+static BASE: [[AtomicIsize; BINS]; 4] = [const { [const { AtomicIsize::new(0) }; BINS] }; 4];
 static SAMPLES: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn set_owner(owner: usize) { let _ = OWNER.try_with(|v| v.set(owner)); }
+
+pub(crate) struct QueueScope(usize);
+
+impl Drop for QueueScope {
+    fn drop(&mut self) { set_owner(self.0); }
+}
+
+pub(crate) fn queue_scope() -> QueueScope { QueueScope(OWNER.with(|v| v.replace(3))) }
 
 fn bin(size: usize) -> usize {
     if size < 8192 { return size; }
@@ -34,7 +42,7 @@ fn bin(size: usize) -> usize {
 pub(super) fn owners() {
     let sample = SAMPLES.fetch_add(1, Relaxed);
     stacks::report(sample);
-    for (owner, name) in ["main", "worker read", "worker upload"].iter().enumerate() {
+    for (owner, name) in ["main", "worker read", "worker upload", "wgpu submit"].iter().enumerate() {
         let mut largest = [(0isize, 0usize); 6];
         let mut total = 0;
         for n in 0..BINS {

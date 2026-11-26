@@ -1122,6 +1122,13 @@ impl Gpu {
     }
 }
 
+/// Submit the prepared GPU work. The road test also tracks memory retained by wgpu here.
+pub(crate) fn submit_stream(queue: &wgpu::Queue, work: impl IntoIterator<Item = wgpu::CommandBuffer>) {
+    #[cfg(test)]
+    let _scope = crate::road_trip::memory::queue_scope();
+    queue.submit(work);
+}
+
 impl StreamUploader {
     fn texture_key(w: &WorldData, i: usize, srgb: bool) -> TextureKey {
         let t = &w.textures[i];
@@ -1223,7 +1230,7 @@ impl StreamUploader {
             if let Some(previous) = self.pacing.get() {
                 let bytes = band.len() + self.pending_bytes.get();
                 if bytes >= BATCH {
-                    self.queue.submit([]);
+                    submit_stream(&self.queue, []);
                     let delay = std::time::Duration::from_millis(4).saturating_sub(previous.elapsed());
                     if !delay.is_zero() { std::thread::sleep(delay); }
                     self.pacing.set(Some(std::time::Instant::now()));
@@ -1833,7 +1840,7 @@ impl StreamUploader {
                 pass.draw_indexed(0..p.count, 0, 0..p.instances);
             }
         }
-        self.queue.submit([enc.finish()]);
+        submit_stream(&self.queue, [enc.finish()]);
         if let Ok(dir) = std::env::var("KILN_BAKE_DUMP") {
             // Debug: the bake's albedo and density as PNGs (density in red, cover in green).
             let dump = |t: &wgpu::Texture, name: &str| {
@@ -1842,7 +1849,7 @@ impl StreamUploader {
                 let buf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: (bpr * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
                 let mut e = d.create_command_encoder(&Default::default());
                 e.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) } }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
-                self.queue.submit([e.finish()]);
+                submit_stream(&self.queue, [e.finish()]);
                 buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
                 d.poll(wgpu::Maintain::Wait);
                 let data = buf.slice(..).get_mapped_range();

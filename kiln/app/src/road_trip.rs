@@ -701,7 +701,7 @@ mod tests {
             assert!(Instant::now() < deadline, "tick {tick}: texture upgrades did not settle after retirement");
             r.settle(tick).unwrap();
         }
-        r.gpu.queue.submit([]);
+        crate::gpu::submit_stream(&r.gpu.queue, []);
         r.gpu.device.poll(wgpu::Maintain::Wait);
         let tiles: Vec<Tile> = r.stream.resident().iter().copied().collect();
         let land_cells = tiles.iter().map(|t| {
