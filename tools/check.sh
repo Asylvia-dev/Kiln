@@ -25,6 +25,8 @@ bash kiln/build.sh run --release -p kiln-formats --example tes4_probe -- "$OB"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$OB" --imperial-sewer-walk
 echo "== road crossing"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --road-crossing
+echo "== the whole road: Riverwood to Honningbrew Meadery and back, three times, through the streaming worker"
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app road_trip::tests::whole_road -- --ignored --nocapture --test-threads=1
 echo "== all Tamriel exterior regions"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --skyrim-audit
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --skyrim-routes

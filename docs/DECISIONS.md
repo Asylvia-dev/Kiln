@@ -32,6 +32,12 @@ Keep record layout, archive lookup and mesh decoding in each title's reader. The
 - **Measured:** at 1.45 m his cuts and overheads meet a raised guard. From 1.2 m in, a downward cut or overhead can pass it, and a thrust slips under a high guard. His strike distance is therefore 1.45 m and thrusts are 12% of his attacks.
 - **No pathfinding yet.** He walks straight at you, so a fence between you stops him. The scripted fights are staged along open ground. Beyond `bandit.aggro` (12 m) he lets you go and waits where he is, so the road out of Riverwood stays quiet.
 
+## 2026-11-26 — Prove the whole road against one direct load, and time it separately
+
+Record three round trips from Riverwood's village road to the stairs at Honningbrew's door on one direct collision load of every cell the road crosses plus a ring. Steer at the placed road surfaces, cobbles, bridge deck and meadery path from `Skyrim.esm`, and use the painted LAND road only where nothing is placed. Survey each waypoint's LAND and support height so a moved or missing placement fails by name.
+
+The gate replays those inputs through the real streaming worker on an offscreen GPU, starting from normal play's 7 × 7 Riverwood block. Before each tick the worker gets every tile it wants at that position, and fades run on simulated time. The resident set at every tick is then the same on any machine, so the gate can demand exact agreement with the direct load and exact geometry on every return. Whether the worker keeps up with a sprinting player is a property of real time. The window bench asserts it as zero held steps, and records the frame times.
+
 ## 2026-11-25 — Preserve the farm and castle between the near cells and the horizon
 
 From Honningbrew the farmhouse roof was visible while its fence, crops and the painted ground beneath it disappeared. Retain reduced material detail for those source placements and share their geometry across regions. Store the original LAND paint and colour in compact controls so the eye can move across the province without loading a full-detail neighborhood for each visible field. Use the authored horizon atlas beyond the distance where the ground tiles read.

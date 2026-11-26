@@ -112,7 +112,7 @@ impl Tile {
 enum Job {
     Load(Tile),
     Retire(Option<GpuChunk>, Option<Collision>),
-    #[cfg(test)]
+    /// Answers once every earlier job, including retirements, has finished.
     Fence(mpsc::SyncSender<()>),
 }
 
@@ -127,6 +127,8 @@ pub(crate) struct Published {
     pub tile: Tile,
     pub prepare: Duration,
     pub publish: Duration,
+    /// Bytes this tile uploaded, not counting textures shared with live tiles.
+    pub upload: u64,
 }
 
 pub(crate) struct Stream {
@@ -149,7 +151,6 @@ impl Stream {
             .spawn(move || {
                 while let Ok(job) = worker_rx.recv() {
                     match job {
-                        #[cfg(test)]
                         Job::Fence(done) => {
                             let _ = done.send(());
                         }
@@ -202,7 +203,15 @@ impl Stream {
         self.loading.is_none() && !self.retiring
     }
 
-    #[cfg(test)]
+    /// A tile is with the worker. Unlike `settled`, this ignores tiles still fading out.
+    pub(crate) fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub(crate) fn resident(&self) -> &BTreeSet<Tile> {
+        &self.resident
+    }
+
     pub(crate) fn wait_for_retire(&self) -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.send(Job::Fence(tx))?;
@@ -237,6 +246,7 @@ impl Stream {
                             tile,
                             prepare: ready.read + ready.upload,
                             publish,
+                            upload: bytes,
                         });
                     }
                     Ok(Some((chunk, collision))) => {

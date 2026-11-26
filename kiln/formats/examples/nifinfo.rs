@@ -11,6 +11,8 @@ fn main() {
     println!("blocks: {bt:?}");
     println!("skipped: {:?}", m.skipped);
     for s in &m.shapes {
-        println!("shape {:?}: {} verts, {} tris, tex {:?}, alpha {:?}", s.name, s.positions.len(), s.indices.len() / 3, s.diffuse, s.alpha_test);
+        let lo = s.positions.iter().fold([f32::MAX; 3], |m, p| std::array::from_fn(|k| m[k].min(p[k])));
+        let hi = s.positions.iter().fold([f32::MIN; 3], |m, p| std::array::from_fn(|k| m[k].max(p[k])));
+        println!("shape {:?}: {} verts, {} tris, tex {:?}, alpha {:?}, bounds {lo:.0?}..{hi:.0?}", s.name, s.positions.len(), s.indices.len() / 3, s.diffuse, s.alpha_test);
     }
 }
