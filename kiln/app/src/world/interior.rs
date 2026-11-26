@@ -46,7 +46,9 @@ impl WorldFiles {
         for r in refs.iter().filter(|r| self.visible(r)) {
             let Some(model) = self.ix.models.get(&r.base) else { continue };
             if !meshes.contains_key(model) {
-                let path = format!("meshes\\{}", kiln_formats::norm_path(model));
+                let model_path = kiln_formats::norm_path(model);
+                if hidden_model(&model_path) { continue; }
+                let path = format!("meshes\\{model_path}");
                 let Some(bytes) = self.arch.read(&path)? else { continue };
                 let mesh = nif::parse(&bytes)?;
                 meshes.insert(model, mesh.shapes);
@@ -55,7 +57,7 @@ impl WorldFiles {
             let mut triangles = Vec::new();
             let mut lo = Vec3::splat(f32::INFINITY);
             let mut hi = Vec3::splat(f32::NEG_INFINITY);
-            for shape in &meshes[model] {
+            for shape in meshes[model].iter().filter(|s| !fire_refraction(s)) {
                 let vertices: Vec<_> = shape.positions.iter().map(|&p| m.transform_point3(p.into())).collect();
                 for f in shape.indices.chunks_exact(3) {
                     let triangle = [f[0], f[1], f[2]].map(|i| vertices[i as usize]);
@@ -111,29 +113,51 @@ impl ActivationMeshes {
     }
 
     pub(crate) fn pick(&self, eye: Vec3, forward: Vec3, reach: f32, collision: &Collision) -> Option<u32> {
+        self.pick_from_camera(eye, forward, eye, reach, collision)
+    }
+
+    /// The crosshair selects the actual camera-visible surface. In third person the player's
+    /// eye must independently be able to reach that point with no intervening wall.
+    pub(crate) fn pick_from_camera(&self, camera: Vec3, forward: Vec3, eye: Vec3, reach: f32, collision: &Collision) -> Option<u32> {
         let dir = forward.try_normalize()?;
-        let end = eye + dir * reach;
-        let (lo, hi) = (eye.min(end), eye.max(end));
+        let mut nearest = camera.distance(eye) + reach;
+        let end = camera + dir * nearest;
+        let (lo, hi) = (camera.min(end), camera.max(end));
         let mut hit = None;
-        let mut nearest = reach;
         for t in &self.0 {
             if t.hi.cmplt(lo).any() || t.lo.cmpgt(hi).any() { continue; }
             for &tri in &t.triangles {
-                if let Some(d) = ray_distance(eye, dir, tri).filter(|&d| d <= nearest) {
+                if let Some(d) = ray_distance(camera, dir, tri).filter(|&d| d <= nearest) {
                     hit = Some(t.form);
                     nearest = d;
                 }
             }
         }
         let hit = hit?;
-        let end = eye + dir * nearest;
-        let mut blocked = false;
-        collision.tris_in_box(eye.min(end), eye.max(end), |tri| {
-            // Solid door and item geometry is shared with collision. Equal hits select it;
-            // only a distinct nearer surface occludes the interaction.
-            blocked |= ray_distance(eye, dir, tri).is_some_and(|d| d + 0.0001 < nearest);
+        // A solid target itself will also appear in the collision query at the same distance.
+        let blocked = |from, ray, distance| collision.raycast_distance(from, ray, distance).is_some_and(|d| d + 0.0001 < distance);
+        if blocked(camera, dir, nearest) { return None; }
+        if camera != eye {
+            let to_hit = camera + dir * nearest - eye;
+            let distance = to_hit.length();
+            if distance > reach || blocked(eye, to_hit, distance) { return None; }
+        }
+        Some(hit)
+    }
+}
+
+impl Collision {
+    /// Nearest solid mesh face on a finite ray, in metres.
+    pub(crate) fn raycast_distance(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<f32> {
+        let dir = dir.try_normalize()?;
+        let end = origin + dir * max_distance;
+        let mut hit = None;
+        self.tris_in_box(origin.min(end), origin.max(end), |tri| {
+            if let Some(d) = ray_distance(origin, dir, tri).filter(|&d| d <= hit.unwrap_or(max_distance)) {
+                hit = Some(d);
+            }
         });
-        (!blocked).then_some(hit)
+        hit
     }
 }
 
@@ -170,6 +194,12 @@ mod tests {
         assert_eq!(meshes.pick(Vec3::new(0.75, 0.75, 0.), Vec3::Z, 3., &collision), None);
         meshes.remove(2);
         assert_eq!(meshes.pick(eye, Vec3::Z, 3., &collision), Some(1));
+        // The shoulder camera sights a point the parallel eye ray misses.
+        let shoulder = Vec3::new(-0.25, -0.25, -2.);
+        let side_eye = Vec3::new(1.1, -0.25, 1.5);
+        assert_eq!(meshes.pick(side_eye, Vec3::Z, 2., &collision), None);
+        assert_eq!(meshes.pick_from_camera(shoulder, Vec3::Z, side_eye, 2., &collision), Some(1));
+        assert_eq!(meshes.pick_from_camera(shoulder, Vec3::Z, side_eye, 1., &collision), None);
         let wall = Part {
             mesh_key: None, lod_cells: vec![], vertices: target(0, 1.).triangles[0].map(|pos| Vertex {
                 pos: pos.into(), normal: Vec3::Z.into(), uv: [0.; 2], color: [255; 4]
@@ -179,6 +209,38 @@ mod tests {
         };
         let collision = Collision::from_parts((0, 0), &[wall], vec![], HashMap::new());
         assert_eq!(meshes.pick(eye, Vec3::Z, 3., &collision), None);
+        // An eye past the wall cannot reach a point the camera can't see. Conversely, a
+        // camera that can see over or around a wall cannot reach through it for the eye.
+        assert_eq!(meshes.pick_from_camera(shoulder, Vec3::Z, side_eye, 2., &collision), None);
+        let clear_camera = Vec3::new(-0.25, -0.25, 1.5);
+        assert_eq!(meshes.pick_from_camera(clear_camera, Vec3::Z, eye, 3., &collision), None);
+    }
+
+    #[test]
+    #[ignore = "installed Skyrim SE"]
+    fn both_stops_offer_only_drawn_reference_meshes() {
+        let data = find_data_dir(None).expect("installed Skyrim");
+        let files = WorldFiles::open(&data).unwrap();
+        let names = files.index().item_names(files.archives(), &data, files.plugin()).unwrap();
+        for edid in ["RiverwoodRiverwoodTrader", "RiverwoodSleepingGiantInn"] {
+            let cell = files.ix.interior_by_edid[edid];
+            let refs = esm::Index::references(&files.plugin, files.ix.interiors[&cell].children.unwrap()).unwrap();
+            let eligible: Vec<_> = refs.into_iter().filter(|r| r.teleport.is_some() || names.contains_key(&r.base)).collect();
+            let targets = files.activation_meshes(&eligible).unwrap();
+            let room = files.load_interior(cell, &HashSet::new()).unwrap();
+            assert!(room.terrain.is_empty() && room.water.is_empty() && room.interior_light.is_some());
+            if edid == "RiverwoodSleepingGiantInn" {
+                // Keep the actual hearth wood and ash. Its heat haze is a separate NIF
+                // shape with a distortion map; a solid coloured polygon here blocks the view.
+                let hearth: Vec<_> = room.parts.iter().filter_map(|p| p.mesh_key.as_ref())
+                    .filter(|(path, _)| path.ends_with("fireplacewood01burning.nif")).map(|(_, shape)| *shape).collect();
+                assert_eq!(hearth, [0, 1]);
+            }
+            for r in &eligible {
+                let drawn = room.placed.iter().any(|placed| placed.form == r.form);
+                assert_eq!(targets.centre(r.form).is_some(), drawn, "{edid} {:06X}", r.form);
+            }
+        }
     }
 
     #[test]

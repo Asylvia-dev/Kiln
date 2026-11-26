@@ -2153,7 +2153,7 @@ impl Gpu {
             cam_pos: [cam.pos.x, cam.pos.y, cam.pos.z, 0.25],
             sun_dir: [sun.x, sun.y, sun.z, (0.00465f32 * 1.4).cos()],
             sun_illum: self.interior_light.map_or([sun_lux, sun_lux, sun_lux, 0.0], |l| {
-                let [r, g, b] = l.directional.map(|c| f32::from(c) / 255.0);
+                let [r, g, b] = l.directional.map(|c| f32::from(c) / 255.0 * l.directional_fade.max(0.0));
                 [r, g, b, 0.0]
             }),
             interior_ambient: self.interior_light.map_or([0.; 4], |l| {

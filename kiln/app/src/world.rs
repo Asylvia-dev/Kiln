@@ -745,6 +745,7 @@ pub fn find_data_dir(arg: Option<String>) -> Option<std::path::PathBuf> {
 
 struct Loader<'a> {
     render: bool,
+    interior: bool,
     arch: &'a Archives,
     textures: Vec<Arc<TexData>>,
     texture_keys: Vec<String>,
@@ -990,6 +991,7 @@ impl<'a> Loader<'a> {
 
             let mut ids = Vec::new();
             for (si, s) in mesh.shapes.iter().enumerate() {
+                if self.interior && fire_refraction(s) { continue; }
                 // Cut-out shapes are solid (walkway planks, fences) except foliage (leaves, grass).
                 let solid = solid_kind && !s.alpha_blend && !(foliage && s.alpha_test.is_some());
                 if !self.render && !solid { continue; }
@@ -1285,10 +1287,18 @@ fn placement(r: &esm::Reference) -> Mat4 {
     game_to_render() * Mat4::from_translation(Vec3::from(r.pos)) * Mat4::from_mat3(ref_rotation(r.rot)) * Mat4::from_scale(Vec3::splat(r.scale))
 }
 
+/// SLSF1_Fire_Refraction shapes carry distortion vectors in the diffuse slot. The indoor
+/// opaque pass cannot refract the lit scene. Heat haze has no solid or selectable surface.
+fn fire_refraction(shape: &nif::Shape) -> bool { shape.mat.flags1 & (1 << 16) != 0 }
+
+fn hidden_model(path: &str) -> bool {
+    path.contains("marker") || path.starts_with("effects\\") || path.contains("\\fx")
+}
+
 /// Place the same native meshes in a terrain block or an isolated interior cell.
 fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: bool, mut interior_instances: Option<&mut Vec<Vec<u32>>>) -> (Loader<'a>, Vec<Placed>, usize, usize, usize) {
     let WorldFiles { arch, ix, .. } = files;
-    let mut ld = Loader { render, arch, textures: Vec::new(), texture_keys: Vec::new(), cache: &files.texture_cache, tex_ids: HashMap::new(), parts: Vec::new(), meshes: HashMap::new(), bounds: HashMap::new(), missing_tex: 0, overrides: files.overrides.as_ref().filter(|_| render), override_ids: HashMap::new(), sets: Vec::new(), overridden: 0 };
+    let mut ld = Loader { render, interior: interior_instances.is_some(), arch, textures: Vec::new(), texture_keys: Vec::new(), cache: &files.texture_cache, tex_ids: HashMap::new(), parts: Vec::new(), meshes: HashMap::new(), bounds: HashMap::new(), missing_tex: 0, overrides: files.overrides.as_ref().filter(|_| render), override_ids: HashMap::new(), sets: Vec::new(), overridden: 0 };
     let mut placed_list = Vec::new();
     // Texture 0: plain white.
     if render {
@@ -1300,7 +1310,7 @@ fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: 
         if !files.visible(r) { hidden += 1; continue; }
         let Some(model) = ix.models.get(&r.base) else { no_model += 1; continue };
         let lm = model.to_ascii_lowercase();
-        if lm.contains("marker") || lm.starts_with("effects\\") || lm.contains("\\fx") { continue; }
+        if hidden_model(&lm) { continue; }
         let tag = ix.base_tag.get(&r.base).copied().unwrap_or(*b"STAT");
         let solid_kind = matches!(&tag, b"STAT" | b"TREE" | b"FURN" | b"DOOR" | b"CONT" | b"ACTI" | b"MSTT")
             || (interior_instances.is_some() && esm::interior::takeable(&tag));
@@ -1310,6 +1320,7 @@ fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: 
         let Some(parts) = ld.model(model, solid_kind, foliage, &tag == b"TREE", snow, role) else { continue };
         let m = placement(r);
         if let Some(ids) = interior_instances.as_mut() {
+            if parts.is_empty() { continue; }
             ids.resize_with(ld.parts.len(), Vec::new);
             for &p in &parts { ids[p].push(r.form); }
         }
