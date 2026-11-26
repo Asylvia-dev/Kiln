@@ -1,0 +1,76 @@
+# Changelog
+
+What changed for someone playing, newest first. One line per change, in a player's words.
+
+## 2026-11-25
+
+- From the Honningbrew road you can see the farm fences, planted ground and individual pines below Whiterun, the pitched upper roofs of Dragonsreach, and banks of cloud along the mountain skyline.
+
+- On the sun-facing road, individual cobbles catch the light while the dirt between them stays dark.
+
+- Bark, grass and stones are easier to see under the pines as you come in from a sunlit road.
+
+- Whiterun’s gatehouses and outer walls are visible farther down the road, and their detail builds gradually as you walk up or turn back. Launch with `--whiterun-play` to walk the approach.
+
+- Looking toward the sun, you can see the pines, towers and snowy ridges across the valley. Backlit grass keeps its colour as you turn.
+
+- You can walk past the edge of Riverwood's starting area into the surrounding Skyrim exterior. Launch with `--road-play` to start on the cobbles leading toward Honningbrew.
+
+- Jump and tap to slash down, including while moving forward. An early tap raises the blade on the way up and cuts as you start falling. Grounded down slashes now sweep from a higher hand to a lower finish.
+
+- Tap again just before or after landing a jump slash to bring the blade back up from its low finish. If it catches, the next swing comes from the side where it stopped.
+
+- A quick down slash starts moving as you press, cuts diagonally from the shoulder and links into the next swing. Three ordinary taps now visibly finish with a descending cut from either side.
+
+- Flick down and tap to slash down from your shoulder, or tap as you start falling from a jump. A sideways flick still cuts across. Your knees lift in the air and the camera follows the descent smoothly.
+
+- Flick left or right as you tap to cut that way, even while advancing. A steady forward tap thrusts, middle mouse gives a shorter jab, and holding left mouse raises a chop. All three use installed Skyrim animations and the same physical sword as the slashes.
+
+- Your ready stance, block, alternating slashes and sidestep cuts now use Skyrim’s sword animations on your equipped body. The glove sits closer around the hilt, and the sword still catches on scenery.
+
+- Raising the sword for an overhead now lifts the hand beside your shoulder. The wrist follows the forearm and the pommel clears the cuff as the blade comes down.
+
+## 2026-11-25
+
+- The right hand now lifts the sword beside your shoulder. The pommel clears the cuff and the thumb closes across the index finger as you hold, cut and block.
+
+## 2026-11-24
+
+**Looks**
+- New lighting: a real sky and sun, soft shadows that sharpen where objects meet the ground, and haze in the distance.
+- Stone, wood and bark show their surface relief, and wet or polished surfaces catch the light.
+- The ground blends grass, dirt and stones the way the original map painted them, with no hard seams.
+- Corners and crevices darken naturally. Edges are smooth, with no jaggies, and bright light glows softly.
+- The river reflects the bank and the bridges, and you can see into its shallows.
+- The world no longer ends at the edge of Riverwood: mountains, forests and Bleak Falls Barrow stand on the horizon, blue with distance.
+- Grass, ferns, flowers and riverbed kelp grow where the map says they do, and sway in the wind.
+- Meadows and forest floors are thick with real grass, blade by blade, in clumps that bend out of your way as you walk through them.
+- Loose stones and pebbles lie on paths, riverbanks and rocky ground.
+- The river flows: ripples run downstream along its course and bend around rocks.
+- Snow lies on the mountains and rocks again: on ledges, peaks and the tops of boulders, as the original placed it. Snowfields on the slopes are white instead of grey.
+- Hay piles are soft mounds with frayed edges instead of jagged flat cards.
+
+**Combat**
+- Your sword lowers slightly when you sprint. Starting an attack eases you toward walking speed.
+- Tap left mouse while advancing to thrust, while sidestepping to cut that way, or while standing to slash. Two more taps link a rising return and a descending finish. Hold and release for an overhead, or click middle mouse to jab.
+- Hold right mouse to raise your sword across your chest and block from the front.
+- Fitted leather gloves, steel finger plates and matching sleeves move with your hands. Their surface detail catches the light as the wrists turn. Look down for your boots, or press V for the full body.
+- The blade follows the swing in open space. A solid hit on scenery ends the cut where it lands. Brushing past an obstacle still lets the blade slide.
+- Skin is lit properly: your arms and the bandit no longer look flat and chalky.
+- New sword and combat settings in `tune.txt` (added to your file without touching your own values).
+- Hits land with weight: a moment of hit-stop, a jolt of the camera and Skyrim's own blade sounds, louder the harder you hit.
+
+**Bodies**
+- A bandit stands in Riverwood, built from your own install's skeleton and armour.
+- Shove him with E or hit hard with Shift+E: he staggers, loses his footing for a moment and recovers. R stands him back up.
+- Walking into him pushes him.
+- Grass parts around his feet as well as yours.
+- His arms and legs no longer pass into his body.
+- He's firmer: a hit rocks him and he comes back without wobbling.
+- Edit `tune.txt` while playing to change his muscles, how hard hits land, and your own walk, sprint and jump.
+
+**Riverwood**
+- Walk around Riverwood loaded straight from your Skyrim install: terrain, about 2,700 objects, pines, the river and both bridges.
+- Walk, sprint, jump and swim with weight and momentum.
+- Stairs and walkways can be climbed. You walk under bridges and roofs.
+- Walking is a little faster, and the camera glides up steps instead of jerking.

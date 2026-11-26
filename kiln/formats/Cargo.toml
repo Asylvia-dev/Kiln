@@ -1,0 +1,10 @@
+[package]
+name = "kiln-formats"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Readers for the data formats of the user's own installed game: archives, plugins, meshes, textures. Reads only; never writes or redistributes game files."
+
+[dependencies]
+lz4_flex = { version = "0.11", default-features = false, features = ["frame", "std"] }
+miniz_oxide = "0.8"

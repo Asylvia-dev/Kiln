@@ -1,0 +1,101 @@
+{
+ "about": "Which scanned material stands in for which Skyrim texture around Riverwood. Picked by eye against the originals; colour is matched to Skyrim's at build time. Keys are install texture paths (no game data here).",
+ "budget": {
+  "albedo": 4096,
+  "normal": 4096,
+  "orm": 2048,
+  "mb_per_material": 52,
+  "upscale_px_per_m": 1024
+ },
+ "scans": {
+  "landscape/mountains/mountainslab01": {
+   "src": "polyhaven:dark_rock_02",
+   "mode": "detail",
+   "detail_far_m": 120
+  },
+  "landscape/mountains/mountainslab02": {
+   "src": "polyhaven:dark_rock_02",
+   "mode": "detail",
+   "detail_far_m": 120
+  },
+  "landscape/snow01": {
+   "src": "polyhaven:snow_02",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/snow02": {
+   "src": "polyhaven:snow_02",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/rocks01": {
+   "src": "polyhaven:rocky_trail_02",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/dirt02": {
+   "src": "polyhaven:forest_ground_04",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/fieldgrass01": {
+   "src": "polyhaven:grass_ground",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/fieldgrass02": {
+   "src": "polyhaven:grass_ground",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/pineforest01": {
+   "src": "polyhaven:forrest_ground_03",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/pineforest02": {
+   "src": "polyhaven:forrest_ground_03",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  },
+  "landscape/pineforest03": {
+   "src": "polyhaven:forrest_ground_03",
+   "mode": "detail",
+   "detail_albedo": 0.7
+  }
+ },
+ "upscale_skip": [
+  "_n",
+  "_m",
+  "_g",
+  "_s",
+  "_msn",
+  "_b",
+  "_bl",
+  "lod",
+  "mask",
+  "/grass/",
+  "effects/"
+ ],
+ "area": {
+  "cell": [
+   5,
+   -11
+  ],
+  "radius": 3
+ },
+ "scans_live": true,
+ "not_scanned": {
+  "why": "Shots showed these look worse as scans: Skyrim's architecture art is chunkier than real scale (0.4 m painted stones vs a scan's 0.17 m). They use Skyrim's texture or its upscale. Mountains came back once the renderer gained detail mode (Skyrim's colour and cracks stay, the scan adds grain). Riverbed detail (riverbottom, rivermud) showed dark blotches through shallow water in a 4K detail on/off A/B.",
+  "keys": [
+   "architecture/farmhouse/stonewall01",
+   "architecture/farmhouse/woodwall01",
+   "landscape/dirtcliffs/dirtcliffs01",
+   "landscape/riverbottom",
+   "landscape/rivermud"
+  ]
+ },
+ "scans_live_why": "Live since 2026-11-24 after a 4K in-game A/B with the renderer's detail mode: mountains keep Skyrim's cracks and gain grain; ground gains relief (detail_albedo 0.7 keeps Skyrim's debris readable).",
+ "upscale_model": "ultrasharp-4x",
+ "upscale_model_why": "A/B on thatch, bark, wood post, snowy rock, barrel (2026-11-24): UltraSharp is crisper than realesrgan-x4plus without the BC-block squares Remacri and NMKD Siax amplify. Back-projection keeps colour at 47-51 dB either way."
+}

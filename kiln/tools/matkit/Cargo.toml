@@ -1,0 +1,15 @@
+[package]
+name = "matkit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Kiln's material tool: surveys which install textures a world area uses and copies them out for the local material pipeline. Output stays on the user's PC, never in the repo."
+
+# Its own workspace and lockfile, so it never touches the engine's locked build.
+[workspace]
+
+[dependencies]
+kiln-formats = { path = "../../formats" }
+
+[profile.release]
+opt-level = 3

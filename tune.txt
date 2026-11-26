@@ -1,0 +1,140 @@
+# Kiln live tuning. Edit and save while the game runs; changes apply at once.
+
+# Spine, neck and head muscle stiffness (Hz)
+stance.spine_hz = 6.5
+
+# Leg muscle stiffness (Hz)
+stance.leg_hz = 5
+
+# Arm muscle stiffness (Hz)
+stance.arm_hz = 4
+
+# Muscle damping ratio (1 = critical)
+stance.zeta = 1.3
+
+# Root assist spring (Hz): how firmly the body is held up
+stance.root_hz = 2
+
+# Root assist uprightness (Hz)
+stance.root_upright_hz = 3
+
+# Root assist damping ratio
+stance.root_zeta = 1.3
+
+# How fast the root drifts to where a hit pushed it (1/s); 0 = punching bag
+stance.follow = 1.5
+
+# How far (m) his centre may settle from his feet after a hit
+stance.support_reach = 0.1
+
+# Share of limb weight the muscles carry (0..1)
+stance.gravity_comp = 1
+
+# How far inside joint limits the stance stays (rad); applies when you press R
+stance.limit_margin = 0.12
+
+# Relaxed elbow bend (rad); applies when you press R
+stance.elbow_bend = 0.35
+
+# How loose the body goes at a full hit (multiplier - 1)
+stance.hit_softness = 12
+
+# Impulse that counts as a full hit (N·s)
+stance.hit_reference = 80
+
+# Seconds for muscle tone to return
+stance.recover = 0.3
+
+# E: shove impulse (N·s)
+shove = 80
+
+# Shift+E: hard hit impulse (N·s)
+hard_hit = 220
+
+# How firmly walking into him nudges him
+push_nudge = 1.5
+
+# Player walk speed (m/s)
+player.walk_speed = 5.4
+
+# Sprint speed multiplier
+player.sprint_mult = 1.75
+
+# Jump take-off speed (m/s)
+player.jump_speed = 6.2
+
+# How fast you reach speed on the ground
+player.ground_friction = 10
+
+# Steering in the air
+player.air_control = 0.25
+
+# Sword mass (kg); applies when you press R
+sword.mass = 1.3
+
+# How tightly your arm holds the blade to the swing (Hz); applies when you press R
+sword.strength_hz = 9
+
+# Strongest pull your arm puts on the sword (N)
+sword.max_force = 700
+
+# Strongest twist your arm puts on the sword (N·m)
+sword.max_torque = 90
+
+# How hard he recoils from a landed blow (times its impulse)
+combat.reaction = 2.5
+
+# Blow (N·s) that makes him flinch as hard as a full hit
+combat.flinch_reference = 12
+
+# How much harder your arm drives in a heavy attack
+combat.heavy_force = 1.8
+
+# How firmly your arm holds the sword at guard
+combat.guard_force = 0.2
+
+# Blow (N·s) that counts as landing and stops the strike
+combat.impact_min = 1
+
+# Hit-stop length (multiplier; 0 turns it off)
+combat.hitstop = 1
+
+# Camera kick on a landed blow (multiplier; 0 turns it off)
+combat.kick = 1
+
+# Mouse travel for a deliberate sideways or downward slash (raw counts)
+input.swing_dead_zone = 8
+
+# How far the grip lowers at full sprint (metres)
+sword.sprint_drop = 0.077
+
+# Side-to-side movement of the grip at full sprint (peak metres)
+sword.sprint_sway = 0.007
+
+# Seconds for a light cut to travel from chamber to follow-through
+swing.strike = 0.28
+
+# Seconds for a heavy cut to travel from chamber to follow-through
+swing.heavy_strike = 0.27
+
+# Seconds to return to a ready grip after a miss
+swing.recover = 0.27
+
+# Seconds to raise or lower a frontal block
+block.raise_time = 0.15
+
+# Seconds to hold left mouse to choose an overhead
+swing.overhead_hold = 0.22
+
+# Seconds to chamber a tapped cut
+swing.windup = 0.105
+
+# Seconds for the middle-button jab to extend
+swing.jab_strike = 0.13
+
+# Seconds for the advancing thrust to extend
+swing.thrust_strike = 0.14
+
+# Seconds a click can lead takeoff and still start a jump slash
+input.jump_attack_lead = 0.055
+

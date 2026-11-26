@@ -1,0 +1,14 @@
+[package]
+name = "kiln-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bytemuck = "1"
+glam = "0.29"
+kiln-core = { version = "0.1.0", path = "../core" }
+kiln-formats = { version = "0.1.0", path = "../formats" }
+png = "0.17"
+pollster = "0.4"
+wgpu = "=24.0.5"
+winit = "=0.30.12"

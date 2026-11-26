@@ -1,0 +1,193 @@
+# Decision log
+
+Newest first. One entry per real choice, with the reason.
+
+## 2026-11-25 — Preserve the farm and castle between the near cells and the horizon
+
+From Honningbrew the farmhouse roof was visible while its fence, crops and the painted ground beneath it disappeared. Retain reduced material detail for those source placements and share their geometry across regions. Store the original LAND paint and colour in compact controls so the eye can move across the province without loading a full-detail neighborhood for each visible field. Use the authored horizon atlas beyond the distance where the ground tiles read.
+
+Whiterun has a second failure mode. Its exterior castle is a silhouette assembled for distant viewing. Match a child-world building to the exact triangles it replaces and verify the bounds of the whole assembly. The first Dragonsreach replacement was missing the pitched upper roof because the main hall and its towers are separate placements. The repeatable road, river and eastern-wall cameras catch different errors at the same daylight settings.
+
+## 2026-11-25 — Give fine foliage partial coverage in ambient occlusion
+
+On the forest slope north of Riverwood, switching off screen-space occlusion revealed individual blades in a nearly black patch. Turning up skylight alone brought out bark but left the patch dark. Give a depth sample on grass or a cutout spray of needles 30% of a solid surface's weight when estimating the local occlusion horizon. Trunks and rocks still cast full contact shade. A 1.6× gain on diffuse skylight brings out the bark and trail at the existing daylight exposure. The sun, sky image and specular reflections keep their original calibration.
+
+## 2026-11-25 — Preserve a landmark through a tile change
+
+Some Whiterun walls and towers extend across the boundary of the cell that placed them. Skyrim's finest distant object meshes record that owner for each group of triangles. Follow the owner through the transition so the full wall changes detail together. For large exterior buildings with no authored distant mesh, reuse the installed model and small diffuse mips in spatial batches. This gives the gatehouses and approach bridge a silhouette before the detailed tile arrives.
+
+Collision becomes usable as soon as its tile is ready. Rendering blends according to distance and elapsed time, including when the player reverses direction. The Whiterun regression deliberately delays and withdraws real tiles with the eye held still. It checks changes between consecutive images, and compares the settled result with a direct upload. A second pass follows the cobbles in both directions through the normal loader.
+
+## 2026-11-25 — Let the clear sky light the valley
+
+The old height fog hid the edge of the first 400 m of scenery. Below the world's zero height it grew dense enough to turn the Whiterun watchtower and the mountain behind it nearly white. With the province backdrop in place, use the sky model's aerial perspective for land and water. Four metres of optical path per scene metre give the compressed ridgelines some depth. The integral starts at the eye so nearby surfaces stay clear.
+
+The pale streaks in sun-facing grass persisted when shadows were switched off. They came from lighting fine groundcover ribbons as individually reflective surfaces. Both sides now share a clump normal with a broad, low-coverage sheen. Shadow cascades also blend their filtered results through the overlap so a surface receives a continuous shadow as it moves between maps.
+
+## 2026-11-25 — Stream playable cells and divide exterior verification by region
+
+Prepare one incoming tile at a time, upload it on a worker and publish its draw list and collision in the same update. The coarse landscape stays visible until that update. A second eviction distance gives the player room to turn around without immediately reloading the ground they just left.
+
+Derive 12 × 12 verification regions from the installed base game's actual Tamriel LAND records. Each worker can reproduce its own signed region coordinates. The regional audit compares both sides of an edge to the source records so a gap already in Skyrim can be distinguished from a loader error. Keep the timed road as a separate windowed reference with an identical preloaded control.
+
+## 2026-11-25 — Give world streaming a measured road to match
+
+The first reference route follows six placed cobbles through cells `(6, -8)` and `(6, -7)`. Save the actual player inputs from a static round trip and replay them against the candidate collision. The raised road surface and LAND have independent height checks so a missing cobble cannot pass just because the ground underneath still holds the player.
+
+The routine check opens the install index once and builds one 3 × 3 collision neighborhood at a time. It shares reference placement, mesh solidity, terrain triangles and water bounds with the game loader. Skipping textures, grass and distant scenery reduced this local release check from 4.90 s and 2,002 MiB peak working set to 0.38 s and 309 MiB on warm filesystem reads. These timings cover the headless check. In-game crossing frame times belong to the streaming milestone.
+
+## 2026-11-25 — Build toward Tamriel, starting in Skyrim
+
+The owner wants Skyrim, Morrowind, the content of Oblivion and eventually an original Hammerfell to share Kiln's Rust engine. Riverwood stays the reference for movement, combat and graphics. Expanding the playable world gives those systems more places to prove themselves while existing stories can wait for their runtimes. The proposed sequence is in the [world roadmap](ROADMAP.md).
+
+## 2026-11-25 — Read a jump attack at takeoff and show the whole downcut
+
+- Waiting for negative vertical speed turned early taps into ground attacks. The first neutral jump tap now raises the sword immediately and can release at the crest. Jump and click can arrive in either order around the same movement tick. The light downward cuts include more of Skyrim’s shoulder motion before and after contact. A clean stroke finishes low, and an obstruction can still cut it short.
+
+## 2026-11-25 — Carry the jump slash through landing
+
+- A second neutral tap used to choose a different cut on adjacent ticks around touchdown. Descent now selects the opener, and the follow-up uses the finishing side of the blade. A clear cut can flow straight into the return. On contact the sword takes the first quarter of its rebound before the buffered cut can start. An explicit flick can still choose a different direction.
+
+## 2026-11-25 — Use regular one-handed cuts for the descending stroke
+
+- The light down slash waited until release to raise the sword, then stretched two frames of a power attack across the strike. It now starts gathering on the press and uses the installed one-handed diagonal takes. The same takes give the third cut of a chain a visible downward finish on either side. Holding the button can still carry the preparation into the power attack.
+
+## 2026-11-25 — Give a tap its own downward cut
+
+- A downward flick selects a light shoulder-to-low cut. A tap after the jump apex defaults to the same stroke so the player can keep sight of a target below. An explicit side flick wins in the air. The press remembers the choice across landing. The quick cut uses a shorter part of the installed power-attack clip and the regular attack force. Jump height, steering and sword contact still come from physics.
+
+## 2026-11-25 — Let a deliberate camera flick choose a slash
+
+- Walking forward used to select a thrust even when the player swept the mouse to cut. A brief lateral flick now chooses the side on a tap, including buffered taps. A steady camera leaves movement openers available. A held press still selects the overhead.
+- Skyrim provides a first-person stab and a standing power attack. The shorter jab uses the stab over a planted stance and the advancing thrust pairs its longer extension with a forward step. Retargeting the stab directly put the armored elbow in front of the opponent. The arm can swivel and the hilt can roll around the blade while its point stays on aim. Both cameras use the equipped body, and all attacks drive the same constrained sword.
+
+## 2026-11-25 — Use Skyrim’s player motion for one-handed combat
+
+- The equipped player uses the installed skeleton and one-handed clips for ready, side cuts and block. A fixed grip alone could hold the sword correctly while the arm still moved awkwardly. The first-person takes frame the hand where the player can see it. The third-person takes keep the stance and gaze suitable for a full body. The resulting pose supplies the unconstrained motion. Kiln retains the physical blade, planted feet and contact response so an obstruction can displace the sword and the arm together.
+
+## 2026-11-25 — Pose the wrist and weapon together
+
+- The old raised pose put the pommel along the forearm and folded the wrist back. Five fingertip distances missed the overlap between the sleeve, cuff and hilt. The overhead now starts beside the shoulder, and the physical sword carries the wrist through a continuous roll on the way down. We check the posed gauntlet from the side as well as from the game camera.
+- The thumb closes across the index while the other four fingers hold the wrap. Grip checks use the posed glove and the actual handle, guard and pommel surfaces. The combat filmstrips draw the same equipped player as the game.
+
+## 2026-11-24 — Movement openers and close-up arms
+
+- The player liked the steadier carry and wanted faster, more varied attacks. A tap samples held movement keys on the press. Strafe wins on diagonals, advance chooses the thrust, and standing or retreating keeps the side slash. The shortened windup leaves time to read the blade crossing. A rising return and descending finish reward repeated taps while a hold or middle click can branch out of the chain.
+- First-person armour needs a readable silhouette as well as texture detail. We compared six installed kits at the same grip pose and chose the Blades gauntlets and sleeves for their separate finger plates and leather palm. The player material path carries the installed normal map and skinned tangent frame through the same poses as the physical grip.
+
+## 2026-11-24 — Player body and repeatable sword attacks
+
+- Playtesting exposed two separate problems. Camera motion changed which attack started, and the physical blade lagged behind the intended cut even in open space. Taps now alternate sides, a hold chooses an overhead, and the free blade tracks the hand path. Solid scenery contact can end a strike at the blade's actual position.
+- Both cameras draw the same installed armour on a grounded player skeleton. The sword socket drives the right wrist, so the player can see the body that is holding the blade.
+
+## 2026-11-24 — Sword handling and blocking
+
+- Sprinting lowers the physical sword and carries it with the player's motion. The original guard could keep spinning after the player stopped. The carry check repeats a sprint, turn and stop both near the bandit and 120 m away.
+- A fresh flick chooses the cut. Once it starts, the shoulder keeps the strike heading while the camera remains free. Side and overhead cuts have a compact hand path and a longer blade arc so the player can read the windup and follow-through.
+- Held right mouse raises a frontal guard. Its coverage comes from blade contact. A scripted incoming strike lets us check that coverage while the bandit remains passive, as requested.
+
+## 2026-11-24: High-resolution materials (docs/MATERIALS.md)
+
+- **Hybrid route, chosen by the user:** CC0 photo-scanned materials for big tileable surfaces, local AI upscales of the player's own textures for the rest, generated art later where something new is wanted. Everything lands in an override folder outside the repo, keyed by Skyrim texture path. The layout was agreed with the renderer.
+- **Tools outside the dependency list:** `matkit` is its own crate with its own lockfile, with no new crates and only a path dependency on `kiln-formats`, so the engine's locked build is untouched. `matkit.py` needs only Pillow and numpy. `texconv` (Microsoft, MIT, signed) and `realesrgan-ncnn-vulkan` (BSD-3) live in `E:\KilnCache\tools`, never installed system-wide; the user approved both downloads.
+- **Budgets after SNARK:** per-material size and MB caps, upscales capped by texel density (1024 px/m on the surfaces that use them), one heavy job at a time (a lock), builds keyed by their inputs, and a check that fails on what would draw wrong.
+- **Upscales back-project to their source.** Real-ESRGAN alone drifted colour (the check measured 22 dB on pine bark). After two back-projection rounds an upscale shrinks back to its source within 30 dB or better (46 dB on the bark): the model adds detail but never changes colour.
+- **Upscale model: UltraSharp,** by side-by-side on thatch, bark, wood, rock and a barrel. realesrgan-x4plus smoothed fibres (thatch read softer than vanilla at 4K), while Remacri and NMKD Siax turned Skyrim's BC compression blocks into visible squares. UltraSharp's licence is non-commercial (CC BY-NC-SA 4.0), which fits outputs that stay on the player's PC. The model files live in `E:\KilnCache\tools` and never ship.
+- **Upscales keep Skyrim's shading.** The normal map stays RGB with Skyrim's specular mask in alpha (BC7), and there's no ORM, so the renderer shades them like vanilla, NIF gloss included. An invented gloss-to-roughness map was dropped.
+- **Scans only as detail layers, and only where they win a side-by-side.** Replacing a texture outright lost every time: mountains (17 m per UV) looked like clay, and Skyrim's architecture art is chunkier than real scale (0.4 m painted stones against 0.17 m real ones). With the renderer's detail mode, Skyrim's colour and shapes stay and the scan adds fine relief at its true size. That won on the mountains and was neutral to slightly better on land (`detail_albedo` 0.7 keeps Skyrim's ground debris readable). The riverbed lost, with dark blotches through shallow water, so it's upscaled instead. Terrain scans carry `terrain_only`, so mesh decals that share the path keep their cut-outs.
+- **Detail scans keep the photo's colour.** The renderer uses only the scan's variation, so no colour match is needed. A colour match (luminance detail around Skyrim's mean, Skyrim's hue) exists in matkit for replace-mode scans, but no live set uses it.
+- **Walls stay as they are,** after a 4K test. A rock-grain detail layer on `stonewall01` flattened its painted stones at full strength and barely changed them at half strength. Wood-grain detail would have had to replace the UltraSharp upscale, and the upscale looked better. Running UltraSharp over the 4K wall and shrinking it back only cleaned compression noise. Making walls sharper needs new art, not more processing of Skyrim's.
+- **Result for Riverwood:** 91 sets, 2.55 GB on disk. The 86 used in the loaded cells take 2.37 GB of the renderer's 3.7 GB budget, all at full size. Load time is 2.6 s against 1.7 s for vanilla.
+
+## 2026-11-24: How we work
+
+- **Tripwires over rules, after SNARK.** `AGENTS.md` is capped at 40 lines. What must hold is a check in `tools/tripwires.sh`: the core stays libm-only and clock-free, layers point inward, and every dependency is on an allowlist, so a new one needs an entry here.
+- **One gate, `tools/check.sh`:** tripwires, core tests, the format probe and the walk test, in order. `--quick` skips the two that need the install.
+- **The model rule is enforced in config.** `.claude/settings.json` sets Fable as advisor, and Opus at medium effort as the subagent default. A PreToolUse hook (`.claude/hooks/agent-model.ps1`) refuses any Agent call that doesn't state Opus or Fable and medium effort or higher. The default model isn't forced, because forcing it would rule out Fable. The hook doesn't see forks (they inherit the parent's model), Workflow agents, or side sessions. The user asked for this: "no dumb models".
+- **Codex works here too, on the same AGENTS.md.** It has no advisor tool, so it asks Fable through `claude -p --model fable`. The hook doesn't apply to it, so its model bar is written in AGENTS.md.
+- **Three docs, one job each.** `DESIGN.md` says what Kiln should be, `ENGINE.md` what is built, and this log why. `BRIEF.md` is the pitch. `CHANGELOG.md` is for players.
+
+## 2026-11-24: Renderer, toward a 2026 look at 4K
+
+- **Deferred, not forward.** Shadows, sky and AO are sampled once per pixel in one compute lighting pass, and the alpha-tested pines only pay for G-buffer writes. Water stays forward, over a copy of the lit frame.
+- **Reverse-Z with an infinite far plane.** Depth precision holds at kilometres, which AO, fog and SSR reconstruction need.
+- **Physical units, pre-exposed.** The sun is 120 klx above the atmosphere and the exposure is a fixed EV100 (13.2, chosen by looking after the bloom fix), so before and after shots compare. Auto-exposure waits for interiors.
+- **Hillaire's atmosphere plus an analytic height fog.** The physical atmosphere barely hazes the 400 m we load, so the fog supplies the valley haze until distant terrain exists.
+- **AgX, not ACES.** It keeps hue on bright foliage and sky instead of skewing to yellow and cyan. A mild look (contrast 1.12, saturation 1.1) is a taste setting.
+- **Skyrim's specular mapped to GGX** (roughness from glossiness, the normal map's alpha as the mask). The data is Blinn-Phong, and this keeps its intent.
+- **NIF tangent and bitangent stored swapped**, verified against UV gradients. The normal-map green channel was settled by a pair of shots.
+- **Terrain blends are averaged across quadrant edges**, so the CK's per-quadrant data shows no seams. Up to 14 textures meet in one quadrant, so there are 16 slots.
+- **Land textures go in one texture array per block format,** at the smallest size in each group; larger ones drop their top mips. There's no CPU decoding.
+- **Offscreen captures render 16 frames**, so a shot shows the converged TAA image, as the screen does.
+- **Never dynamically index a `let` array in WGSL:** NVIDIA's Vulkan compiler crashes on what naga emits for it. Use `var`.
+- **No new dependencies.** It's still wgpu, glam, bytemuck and png. Shaders are concatenated with a shared `common.wgsl`.
+- **Distant land from the install's LOD, terrain from LAND.** The BTO object LOD and BTT tree billboards are Skyrim's own, read as-is. Distant terrain is rebuilt from LAND heights rather than the BTR meshes, because only exact heights meet the loaded terrain without gaps. The LOD terrain textures are kept.
+- **Material overrides by texture path, from a folder outside the repo.** Higher-resolution PBR sets (albedo, normal, ORM, material.json) stand in for any Skyrim texture path, meshes and terrain alike, with no mesh edits. Whatever a set lacks falls back to Skyrim's own texture. The layout was agreed with the texture session: DDS only, ORM packing R = AO, G = roughness, B = metal, A = height. A small built-in JSON reader keeps it dependency-free.
+- **Detail blending rather than replacing big rock.** Scans at their real size can't stand in for Skyrim's mountain slabs: at the 8.7× tiling they need, the macro cracks become clay. So detail sets keep Skyrim's albedo and normal and add the scan's normal (UDN), an albedo high-pass and roughness. Meshes project it triplanar in world space; terrain projects it planar.
+- **Override textures load under a byte budget, ranked by coverage, after SNARK's tiers** (texture share 0.6 of a GPU budget). There's a floor for everyone first, then upgrades by surface area, and Skyrim's own texture wherever the budget runs short. Riverwood's full override set is 4.45 GB against 258 MB of vanilla textures. LRU eviction and a per-frame upload cap wait for streaming; the world loads once today.
+- **Dense grass and loose stones are Kiln's call, on top of Skyrim's data** (superseding "grass follows Skyrim's data"). The user wants Crimson Desert ground, not printed textures, and Skyrim's GRAS lists leave Riverwood's main fields bare.
+  - Grass: GPU blades where the ground's layers read as grassy, by name: field and tundra grass 1, pine forest 0.85, dirt 0.3, never on roads, rock, river or snow.
+  - Stones: on rocks, riverbank, paths and dirt.
+  - Skyrim's own GRAS tufts, flowers and ferns still grow on top. The weights live in `land_grass` and `land_stones` in world.rs.
+- **Grass placement on the GPU, from a top-down bake, culled by compute.** The bake captures what the terrain shader actually draws (height blend, overrides, vertex colours), which CPU-side blend weights can't. Blades hash from world cells, so they're stable under TAA. A first stateless version, with placement in the vertex shader, worked but repeated placement in all 9 vertices of every candidate; the compute cull draws only survivors.
+- **GPU timestamps in the bench.** With other sessions sharing the machine, wall-clock frame times swung from 6 to 10 ms between identical runs. Per-pass timestamps are steady.
+- **Snow follows Skyrim's own data and formula, at physical brightness.** Rocks and mountains get snow from their STAT's directional material (MATO), using the weight formula from Skyrim's lighting shader as Community Shaders reconstructs it. A hand-tuned "snow on upward faces" would have ignored the artists' vertex-alpha masks and per-rock falloffs.
+  - **Inferred, not observed:** whether the projection vector's sign matters (most point down, a few up; both are taken as snow on top), the noise and texture periods (the record's UV scales read as game units), how the normal dampener applies (as how far snow flattens the rock's relief), and the values for distant snowy objects (the most common rock MATO's).
+  - **The STAT's max angle is ignored.** Reading it as "how far the reference may lean" took snow off 12 of 189 refs, and no source we could reach says what it limits.
+  - **Brightness:** Skyrim's snow textures are as dark as its rock, so the snow is lifted to the brightness of snow in Skyrim's own distant-land textures. That also hides the seam where loaded land meets distant land. A first lift by absolute brightness also lifted the rock inside snowy-rock textures and made those patches look like camouflage; mixed layers now lift only their snow fully.
+- **Vertex alpha cuts out only without Tree_Anim.** Hay and rock overlays need it. Ferns and shrubs carry wind weight in vertex alpha, and using it there made them vanish.
+- **(Superseded above.) At first, grass followed Skyrim's data, not a look.** It used the GRAS densities on Skyrim's 20-unit grid, placed once on the CPU for the loaded cells and culled per 16 m tile. Riverwood's main field texture lists no grass in Skyrim.esm or Update.esm, so that ground stayed bare, as in the original. The GRAS tufts still work this way.
+- **Water flow from the per-cell flow maps,** two-phase advection of Skyrim's own river normal map. Direction is read as rg = east and north. A debug view (`KILN_DEBUG=flow`) settled the sign: stripes follow the banks on diagonal reaches, and flipping green makes them cross. Downstream versus upstream still wants a look in motion.
+- **Bloom is an energy-conserving average of its six levels** (a 4% mix). Summing them first lifted and veiled the whole frame, and the first exposure pick was made on top of that bug.
+
+## 2026-11-24: Milestone 1, walking around Riverwood
+
+- **Direction: a new engine for the player's own Skyrim SE, OpenMW-style.** Native PC, single-player first. SNARK supplies ideas only. The goal is Skyrim that moves and feels right; mods can't get there inside the old engine.
+- **Rust, GNU toolchain, no Visual Studio.** Installed rustup with the `x86_64-pc-windows-gnu` host.
+- **No extra toolchain install. Four crates are pinned instead:** `libloading 0.8.6`, `parking_lot 0.12.3`, `parking_lot_core 0.9.10`, `winapi-util 0.1.9`. Newer releases use raw-dylib imports, which need a full MinGW `dlltool` plus assembler. These versions ship import libraries. `build.sh` passes `--locked`, so `cargo update` can't undo this.
+- **Short build directory** (`%TEMP%\kiln-target`). The session folder's path is long enough to break Windows' 260-character limit inside cargo.
+- **Few dependencies.** Formats: `lz4_flex`, `miniz_oxide`. App: `wgpu 24.0.5` and `winit 0.30.12` (exact pins), `glam`, `bytemuck`, `pollster`, `png`. The GPU and window layers aren't worth owning. The small ones (`lz4`, `png`, `pollster`) could become our own code later.
+- **Formats from public docs, verified on the install.** niftools nif.xml, OpenMW's loaders. UESP blocks automated reads.
+- **Settled by looking:** reference rotation order and NIF matrix layout, each settled by a pair of screenshots (see ENGINE.md).
+- **Skinned trees drawn in bind pose.** Wind sway comes later with our own animation.
+- **Collision from render triangles,** not Havok data. It's simpler and already loaded. Havok shapes may come in for physics props later.
+- **The browser prototype was removed:** JS, three.js, the wasm build and the library models. The core keeps its procedural world as a test map that needs no install.
+- **60 Hz movement tick** (was 30 Hz from the browser plan): a feel-first native game can afford it, and the walk test passes at 60.
+- **Terrain is always a floor**, whatever its slope; steep terrain pushes back as a wall. Before this, a slope steeper than the walkable limit had no floor and you could sink into a mountainside.
+- **Walk speed 5.4 m/s** (was 4.6): the first playtest said walking was a little slow.
+- **Cut-out shapes are solid unless they are foliage.** Walkway planks, stair treads and fences are alpha-tested, so excluding every alpha-tested shape left stairs with no treads. Only trees, plants and grass now skip collision.
+- **Camera step smoothing:** a critically damped spring from eye toward feet while grounded (13 rad/s, at most 0.6 m of lag). Plain exponential easing still lurched after each step. Jumps and falls are followed exactly.
+
+## 2026-11-24: Milestone 2, part 1: a physical bandit
+
+- **Bodies come from Skyrim's own ragdoll data** in `skeleton.nif`: 18 capsule bodies (masses, damping, friction), 9 ragdoll joints (cone and twist limits) and 8 limited hinges. Havok units are metres. The plane limits aren't read yet; cone and twist are.
+- **Skinning convention, settled by measurement:** bone world × NiSkinData bone offset. Raw positions are relative to the mesh's own origin. SSE's shared vertex buffer stores global bone indices, so remapping through partition bone lists changes nothing.
+- **Physics: XPBD rigid bodies in `kiln-core`** (Müller 2020, following the author's joint code). Pure Rust on libm, deterministic, 32 substeps, two joint passes. Simulated in a per-character local frame, because f32 at Riverwood's coordinates would make XPBD velocities noisy.
+- **Compliant constraints (pose drives, root spring) are three rows on fixed axes,** each with its own accumulated λ and XPBD damping (Macklin 2016). A single row along the error left motion around the target undamped, so a kicked joint orbited forever. Two core tests now guard this.
+- **Pose drives are set as frequency and damping ratio,** from the inertia of everything below each joint about its pivot.
+- **Gravity compensation:** each joint cancels the weight below it, scaled by muscle tone. Limbs hold their pose without being stiff, and slump when hit.
+- **Root assist:** a soft spring plus an upright drive on the pelvis, with gravity feed-forward (the anchor is held g/ω² higher). On a hit, the anchor drifts toward where the body went (`follow`), so a shove reads as a stagger. Unassisted balance is future work.
+- **Hits soften the body:** drive compliance multiplies with an impulse-scaled "softness" that decays over `recover` seconds. That's the Euphoria-style moment of lost tone.
+- **Stance:** bind pose with hinges kept a margin inside their limits and a relaxed elbow bend. Skyrim's bind rests elbows and wrists exactly on a limit, which made drives chatter. Spine twist ranges are recentred on the bind.
+- **Foot capsules are lifted to the boot soles.** Skyrim's reach about 7 cm below them.
+- **Live tuning:** `tune.txt` at the project root holds stance, hit and player values, reread within half a second of saving.
+- **Self-collision between body parts:** capsule-against-capsule contacts between every pair that isn't jointed together (136 pairs). Each pair is allowed the overlap it has at bind (Skyrim's capsules overlap at the hips and shoulders), so a contact only pushes parts apart when they go deeper than that. The playtest saw arms sink into the torso. Measured: a limp body clips 0.061 m without it, 0.000 m with it.
+- **Firmer stance defaults** after the playtest called the body "a little too much like jello": spine 6.5 Hz, legs 5, arms 4, damping ratio 1.3, root 2 Hz, upright 3 Hz, recover 0.3 s.
+- **Softening keeps the damping ratio.** Damping is stored as a time constant (2ζ/ω). A hit divides stiffness by `loose` (up to about 19), so ω drops by √loose and the effective ζ dropped with it: 1.3 fell to about 0.35, an underdamped ring in the half second after a hit. The time constants now grow by √loose while softened. Measured as the chest's lean over the pelvis: a hard hit to the head swung back 10% past upright with 2 reversals before, and 0% with none after. A shove knocks him 0.18 m and he recovers in 1.05 s. `--body` now fails if a hit swings back more than 15% or reverses more than once.
+
+## 2026-11-24: Milestone 2, part 2: your sword
+
+- **The sword is a real body in his physics world,** pulled toward the pose the swing wants by a stiff, damped, force-capped spring and drive (the arm: 9 Hz, 700 N, 90 N·m) behind a kinematic anchor. Contact with his capsules stops it and pushes him. A scripted sword sweeping through hit boxes was the alternative; it can't stop on a body or glance off one.
+- **One measured number drives the feedback:** the contact impulse the physics reports for each blade-and-body pair (`pair_impulse`). His flinch, the hit-stop, the camera kick and the sound volume all scale from it. The core test checks that the struck body gains exactly the reported momentum (within 5%).
+- **Kinematic anchors move by their velocity across the substeps,** so springs pulling on them see their true speed. An anchor teleported once per frame looks 32 times too fast to XPBD damping.
+- **A hit reaction on top of the physics:** 2.5 times the contact impulse, aimed horizontally away from you and split between the struck part and his torso. A real body recoils from a cut harder than the blade's momentum alone would move it (a 1.3 kg sword at 25 m/s carries about 15 N·s, which knocks a 70 kg man about 2 cm). Aimed along the impulse itself, a chop pushed him into the ground and read as nothing. Measured: the struck part moves 5 to 23 cm and he recovers in 0.8 to 1.3 s within the wobble limits. `--body` fails if a blow moves what it hits less than 4 cm (10 cm for a heavy one).
+- **The arm holds the sword lightly at guard** (0.2 of its strength), so walking into him with the blade raised can't shove him. Checked by the walk-in test with the sword attached.
+- **A light strike rebounds on contact; a heavy one drives through for 80 ms first** with 1.8 times the arm's force. Measured blow on the same chop: light 20 N·s, heavy 26 N·s.
+- **Directional swings are pure core code** (`kiln-core/src/swing.rs`): mouse motion over the last tenth of a second, snapped to eight directions, or a thrust when the mouse is still. Hold past 0.22 s for heavy. Cut poses use minimum-jerk easing (Flash and Hogan 1985). The grip circles a pivot close to the sword shoulder (0.3 m) and the blade's turn supplies the reach: a wide grip circle sent the hand where a right arm can't go.
+- **First-person arms are posed by our own two-bone IK onto the physical sword's grip.** No authored animation: the arm follows the sword. The elbow keeps its bind bend carried round with the arm (a fixed "down and out" hint twisted the arm even at bind). The wrist's twist is spread over the forearm twist bones. The fingers are curled once about the handle's axis.
+- **First-person meshes bind in their own pose, not the skeleton file's,** with their origin 1.65 m up at head height. The rest pose comes from the meshes' skin offsets, carried into skeleton space by the rigid move that puts Spine2 where the skeleton has it.
+- **SSE skin partitions: trust the global "triangles copy".** On the first-person meshes the partition triangles mapped through the vertex map join the wrong vertices (mean edge 5 times too long); on third-person meshes all readings agree. Settled by measuring edge lengths per reading.
+- **Sound is our own mixer on winmm's waveOut,** linked from the GNU toolchain's bundled `libwinmm.a`, so nothing to install. Three 20 ms buffers, about 60 ms latency. Skyrim's own WAV files from the install, resampled and panned. WASAPI can replace the backend without changing callers.
+- **Hit-stop and camera kick:** 35 to 110 ms of held world, and a critically damped kick against the swing, both scaled by the landed blow, once per swing. The kick spring steps in 4 ms slices, since a single explicit step at 22 rad/s diverges below about 27 fps.
+- **Skin meshes without vertex normals get smooth ones rebuilt from their triangles.** Skyrim lights bare skin with model-space normal maps, so those meshes carry no normals, and the default straight-up normal shaded them flat white.
+- **Combat values live in `tune.txt`,** and settings added since a player's file was written are appended to it with their defaults, never overwriting the player's own values.

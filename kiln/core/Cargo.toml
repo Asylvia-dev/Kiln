@@ -1,0 +1,14 @@
+[package]
+name = "kiln-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Kiln core: the shared, deterministic simulation (movement, combat, creatures). Runs natively in the engine; also builds to WebAssembly."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pure-Rust maths, so sin/cos/atan2 give the same bits in WebAssembly and natively.
+libm = "0.2"
+
