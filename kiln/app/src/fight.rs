@@ -528,6 +528,13 @@ impl Fight {
             for k in f.sword.pairs.clone().chain([self.clash]) {
                 rd.phys.self_pairs[k].2 = 1e3;
             }
+            // It leaves the hand moving as the hand does, not with the arm's last correction.
+            if let Some(hand) = rd.names.iter().position(|n| n.contains("R Hand")) {
+                let (v, w) = (rd.phys.bodies[hand].v, rd.phys.bodies[hand].w);
+                let s = &mut rd.phys.bodies[f.sword.body];
+                s.v = v;
+                s.w = w * 0.5;
+            }
         }
         died
     }
