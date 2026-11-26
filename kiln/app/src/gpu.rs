@@ -1138,11 +1138,14 @@ impl StreamUploader {
                 if pending.load(Ordering::Acquire) >= 2 { std::thread::sleep(std::time::Duration::from_millis(1)); }
             }
             pending.fetch_add(1, Ordering::AcqRel);
-            self.queue.submit(commands);
+            crate::road_trip::memory::submit(&self.queue, commands);
             let done = pending.clone();
             self.queue.on_submitted_work_done(move || { done.fetch_sub(1, Ordering::Release); });
             return;
         }
+        #[cfg(test)]
+        crate::road_trip::memory::submit(&self.queue, commands);
+        #[cfg(not(test))]
         self.queue.submit(commands);
     }
 
