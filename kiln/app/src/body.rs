@@ -100,24 +100,53 @@ fn smooth_normals(v: &mut [Vertex], idx: &[u32]) {
     }
 }
 
+/// Worn ARMA models supply the heavy endpoint. Skyrim's weight slider blends the
+/// corresponding vertices of its light sibling, leaving FaceGen's baked head alone.
+fn apply_weight(arch: &Archives, path: &str, mesh: &mut nif::Mesh, weight: f32) -> Result<(), String> {
+    let Some(stem) = path.strip_suffix("_1.nif") else { return Ok(()) };
+    let light = format!("{stem}_0.nif");
+    let Some(bytes) = arch.read(&light).map_err(|e| e.to_string())? else { return Ok(()) };
+    let source = nif::parse(&bytes).map_err(|e| format!("{light}: {e}"))?;
+    for shape in &mut mesh.shapes {
+        let Some(skin) = &mut shape.skin else { continue };
+        let other = source.shapes.iter().find(|s| s.name == shape.name)
+            .and_then(|s| s.skin.as_ref())
+            .filter(|s| s.positions.len() == skin.positions.len())
+            .ok_or_else(|| format!("{light}: incompatible weight shape {}", shape.name))?;
+        for (heavy, &thin) in skin.positions.iter_mut().zip(&other.positions) {
+            *heavy = Vec3::from(thin).lerp((*heavy).into(), weight).into();
+        }
+        for (heavy, &thin) in skin.normals.iter_mut().zip(&other.normals) {
+            *heavy = Vec3::from(thin).lerp((*heavy).into(), weight).normalize_or_zero().into();
+        }
+    }
+    Ok(())
+}
+
 impl Character {
     pub fn load(arch: &Archives, skeleton: &str, meshes: &[&str]) -> Result<Character, String> {
-        Self::load_parts(arch, skeleton, meshes, false)
+        Self::load_parts(arch, skeleton, meshes, false, 1.0)
     }
 
     /// Load the normal/specular texture pairs for callers using upload_skin and update_skin.
     /// CPU diagnostics and diffuse-only clients don't incur that memory or archive I/O.
     pub fn load_shaded(arch: &Archives, skeleton: &str, meshes: &[&str]) -> Result<Character, String> {
-        Self::load_parts(arch, skeleton, meshes, true)
+        Self::load_parts(arch, skeleton, meshes, true, 1.0)
     }
 
-    fn load_parts(arch: &Archives, skeleton: &str, meshes: &[&str], shaded: bool) -> Result<Character, String> {
+    pub(crate) fn load_weighted(arch: &Archives, skeleton: &str, meshes: &[&str], weight: f32) -> Result<Character, String> {
+        Self::load_parts(arch, skeleton, meshes, true, (weight / 100.0).clamp(0.0, 1.0))
+    }
+
+
+    fn load_parts(arch: &Archives, skeleton: &str, meshes: &[&str], shaded: bool, weight: f32) -> Result<Character, String> {
         let skel = Skeleton::load(arch, skeleton)?;
         let mut parts = Vec::new();
         let mut missing = Vec::new();
         for path in meshes {
             let bytes = arch.read(path).map_err(|e| e.to_string())?.ok_or(format!("{path} not in archives"))?;
-            let mesh = nif::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+            let mut mesh = nif::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+            if weight < 1.0 { apply_weight(arch, path, &mut mesh, weight)?; }
             for mut s in mesh.shapes {
                 let Some(sk) = s.skin.take() else { continue };
                 let mut slot_bone = Vec::with_capacity(sk.bones.len());

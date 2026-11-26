@@ -164,7 +164,7 @@ fn kv(v: Vec3) -> V3 {
 }
 
 /// Physical frames for each body of `rd` from a skeleton pose in character space at `feet` / `yaw`.
-fn body_frames(rd: &Ragdoll, pose: &[Mat4], feet: Vec3, yaw: f32, out: &mut Vec<(V3, Q)>) {
+pub(crate) fn body_frames(rd: &Ragdoll, pose: &[Mat4], feet: Vec3, yaw: f32, out: &mut Vec<(V3, Q)>) {
     let turn = Q::axis_angle(V3::Z, yaw);
     let base = to_local(rd.origin, feet);
     out.clear();

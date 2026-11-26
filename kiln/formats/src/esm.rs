@@ -3,6 +3,7 @@
 //! references, terrain.
 
 pub mod interior;
+pub mod resident;
 
 use crate::bin::{latin1, Cur};
 use std::borrow::Cow;

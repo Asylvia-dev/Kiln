@@ -12,23 +12,23 @@ const FP_CLIPS: &str = r"meshes\actors\character\_1stperson\animations";
 const CLIP_DIR: &str = r"meshes\actors\character\animations";
 
 #[derive(Clone, Copy)]
-struct Joint {
+pub(crate) struct Joint {
     scale: Vec3,
     rotation: Quat,
     translation: Vec3,
 }
 
 impl Joint {
-    fn from_matrix(matrix: Mat4) -> Self {
+    pub(crate) fn from_matrix(matrix: Mat4) -> Self {
         let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
         Self { scale, rotation: rotation.normalize(), translation }
     }
 
-    fn matrix(self) -> Mat4 {
+    pub(crate) fn matrix(self) -> Mat4 {
         Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
     }
 
-    fn between(self, next: Self, t: f32) -> Self {
+    pub(crate) fn between(self, next: Self, t: f32) -> Self {
         Self {
             scale: self.scale.lerp(next.scale, t),
             rotation: self.rotation.slerp(next.rotation, t),
@@ -124,10 +124,10 @@ impl Action {
     }
 }
 
-struct Clip {
+pub(crate) struct Clip {
     // Frame-major, in NIF bone order, already retargeted at load.
     frames: Vec<Vec<Joint>>,
-    duration: f32,
+    pub(crate) duration: f32,
 }
 
 impl Clip {
@@ -162,7 +162,7 @@ impl Clip {
         Ok(Self { frames, duration: animation.duration })
     }
 
-    fn sample(&self, fraction: f32, out: &mut [Joint]) {
+    pub(crate) fn sample(&self, fraction: f32, out: &mut [Joint]) {
         let last = self.frames.len() - 1;
         let frame = fraction.clamp(0.0, 1.0) * last as f32;
         let (a, b) = (&self.frames[frame as usize], &self.frames[(frame as usize + 1).min(last)]);
@@ -395,8 +395,13 @@ pub struct CombatMotion {
     fraction: f32,
 }
 
-impl CombatMotion {
-    pub fn load(archives: &Archives, nif: &Skeleton, fitted_socket: Mat4) -> Result<Self, String> {
+pub(crate) struct ClipRig {
+    bind: Vec<Joint>,
+    mapping: Vec<Option<(usize, Mat4)>>,
+}
+
+impl ClipRig {
+    pub(crate) fn load(archives: &Archives, nif: &Skeleton) -> Result<Self, String> {
         let source = hkx::skeleton(&read(archives, SKELETON)?).map_err(|e| format!("{SKELETON}: {e}"))?;
         let bind: Vec<_> = nif.bind_local.iter().copied().map(Joint::from_matrix).collect();
         let mapping: Vec<_> = source
@@ -418,14 +423,25 @@ impl CombatMotion {
         for bone in ["NPC COM [COM ]", "NPC Spine2 [Spn2]", "NPC R Hand [RHnd]", "Weapon"] {
             let i = source.names.iter().position(|n| n.eq_ignore_ascii_case(bone));
             if i.and_then(|i| mapping[i]).is_none() {
-                return Err(format!("incompatible combat skeleton at {bone}"));
+                return Err(format!("incompatible character skeleton at {bone}"));
             }
         }
+        Ok(Self { bind, mapping })
+    }
+
+    pub(crate) fn clip(&self, archives: &Archives, name: &str) -> Result<Clip, String> {
+        Clip::load(archives, name, &self.bind, &self.mapping)
+    }
+}
+
+impl CombatMotion {
+    pub fn load(archives: &Archives, nif: &Skeleton, fitted_socket: Mat4) -> Result<Self, String> {
+        let rig = ClipRig::load(archives, nif)?;
         // Skyrim names standing cuts for the side they start on. The strafe clips
         // include their own shoulder/torso motion, with opposite travel on A and D.
         let upper = UpperBody::load(archives, nif, fitted_socket)?;
         let load = |first, third, action| {
-            upper.combine(archives, first, Clip::load(archives, third, &bind, &mapping)?, action)
+            upper.combine(archives, first, rig.clip(archives, third)?, action)
         };
         let optional = |first, third, action| {
             load(first, third, action).map_err(|e| {
@@ -462,8 +478,8 @@ impl CombatMotion {
         }
         // The fall loop holds a split-legged pose. Take its six leg rotations.
         // The controller supplies the height and the combat clip supplies the torso.
-        let flight = Clip::load(archives, "mt_jumpfall", &bind, &mapping);
-        let mut player = Self::new(clips, bind);
+        let flight = rig.clip(archives, "mt_jumpfall");
+        let mut player = Self::new(clips, rig.bind);
         match flight {
             Ok(clip) => {
                 for name in ["NPC L Thigh [LThg]", "NPC L Calf [LClf]", "NPC L Foot [Lft ]",

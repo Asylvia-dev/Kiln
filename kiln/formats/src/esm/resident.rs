@@ -1,0 +1,324 @@
+//! Embry's ordinary Riverwood packages in Skyrim.esm. Layouts follow xEdit's
+//! Core/wbDefinitionsTES5.pas (PACK, OTFT, ARMA, FURN and IDLM).
+
+use super::{err, f32_of, sub, subrecords, u32_of, EsmError, Index, Item, Plugin, RecHeader,
+    G_TOP, REC_DELETED, REC_DISABLED, REC_IGNORED};
+use crate::bin::latin1;
+use std::{borrow::Cow, collections::{HashMap, HashSet}};
+
+const EMBRY_REF: u32 = 0x3550c;
+type Fields<'a> = [([u8; 4], &'a [u8])];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Marker {
+    pub form: u32,
+    pub base: u32,
+    /// The owning CELL group (persistent references can belong to a world's persistent CELL).
+    pub cell: u32,
+    pub world: Option<u32>,
+    /// Native game units, Z up and clockwise rotation in radians.
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+}
+
+#[derive(Debug)]
+pub struct Package {
+    pub form: u32,
+    pub editor_id: String,
+    pub template: String,
+    /// Procedure tree PNAM leaves in file order, including conditional branches.
+    pub procedures: Vec<String>,
+    pub hour: Option<u8>,
+    pub minute: u8,
+    pub duration_minutes: u32,
+    pub anchor: Marker,
+    pub radius: u32,
+    /// Eligible furniture or idle marker within the authored search, if one exists.
+    pub interaction: Option<Marker>,
+    /// IDLM.IDLA -> IDLE.ENAM, in record order.
+    pub idle_events: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Resident {
+    pub form: u32,
+    pub editor_id: String,
+    pub home: Marker,
+    pub race: u32,
+    pub outfit: u32,
+    pub female: bool,
+    pub weight: f32,
+    pub skeleton: String,
+    pub model_paths: Vec<String>,
+    /// NPC_.PKID order determines precedence when time windows overlap.
+    pub packages: Vec<Package>,
+}
+
+fn required<'a>(s: &'a Fields<'a>, tag: &[u8; 4]) -> Result<&'a [u8], EsmError> {
+    sub(s, tag).ok_or_else(|| EsmError(format!("resident: missing {}", latin1(tag))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    #[ignore = "requires the player's Skyrim.esm"]
+    fn installed_embry() {
+        let data = std::env::var_os("SKYRIM_DATA").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("E:/SteamLibrary/steamapps/common/Skyrim Special Edition/Data"));
+        let p = Plugin::open(&data.join("Skyrim.esm")).unwrap();
+        let resident = embry(&p,&Index::build(&p).unwrap()).unwrap();
+        assert_eq!((resident.form,resident.home.cell,resident.race,resident.outfit),(0x3550b,0x133c6,0x13746,0xb0108));
+        assert_eq!(resident.model_paths.len(),3);
+        let actual = resident.packages.iter().map(|p|(p.form,p.hour,p.duration_minutes,p.anchor.form,p.interaction.map(|v|v.form))).collect::<Vec<_>>();
+        assert_eq!(actual,[
+            (0x8afc3,Some(0),420,EMBRY_REF,None),
+            (0x8afc5,Some(7),60,0x8afc4,Some(0x9dce5)),
+            (0x8afc2,Some(17),480,EMBRY_REF,Some(0x9dcf9)),
+            (0x8b827,Some(8),540,0x8b823,Some(0x8b82f)),
+            (0x35535,None,0,0x8b829,None),
+        ]);
+        assert_eq!(resident.packages[3].idle_events[0],"idle_A_sway_fastTrans");
+    }
+}
+
+fn word(v: &[u8]) -> Result<u32, EsmError> {
+    u32_of(v).ok_or_else(|| EsmError("resident: short 32-bit value".into()))
+}
+
+fn id(s: &Fields, tag: &[u8; 4]) -> Result<u32, EsmError> { word(required(s, tag)?) }
+fn name(s: &Fields) -> Result<String, EsmError> { Ok(latin1(required(s, b"EDID")?)) }
+
+struct Records<'a> {
+    p: &'a Plugin,
+    heads: HashMap<u32, RecHeader>,
+}
+
+impl<'a> Records<'a> {
+    fn read(p: &'a Plugin) -> Result<Self, EsmError> {
+        let mut heads = HashMap::new();
+        p.walk(0, p.data.len(), &mut |item| match *item {
+            Item::Group { kind: G_TOP, label, .. } => matches!(&label,
+                b"NPC_" | b"RACE" | b"OTFT" | b"ARMO" | b"ARMA" | b"PACK" | b"FURN" | b"IDLM" | b"IDLE"),
+            Item::Record(h) => {
+                if h.flags & (REC_DELETED | REC_IGNORED) == 0 { heads.insert(h.form, h); }
+                false
+            }
+            _ => false,
+        })?;
+        Ok(Self { p, heads })
+    }
+
+    fn data(&self, form: u32, tag: &[u8; 4]) -> Result<Cow<'a, [u8]>, EsmError> {
+        let h = self.heads.get(&form).filter(|h| &h.tag == tag)
+            .ok_or_else(|| EsmError(format!("resident: missing {} {form:08x}", latin1(tag))))?;
+        self.p.record_data(h)
+    }
+
+    fn outfit(&self, outfit: u32, race: u32, female: bool) -> Result<Vec<String>, EsmError> {
+        let data = self.data(outfit, b"OTFT")?;
+        let f = subrecords(&data);
+        let items = required(&f, b"INAM")?;
+        if items.len() % 4 != 0 { return err("resident: partial outfit form".into()); }
+        let mut models = Vec::new();
+        for item in items.chunks_exact(4) {
+            let data = self.data(word(item)?, b"ARMO")?;
+            let armor = subrecords(&data);
+            let before = models.len();
+            for (_, addon) in armor.iter().filter(|(t, _)| t == b"MODL") {
+                let data = self.data(word(addon)?, b"ARMA")?;
+                let a = subrecords(&data);
+                if a.iter().any(|(t,v)| matches!(t,b"RNAM"|b"MODL") && u32_of(v) == Some(race)) {
+                    models.push(latin1(required(&a, if female { b"MOD3" } else { b"MOD2" })?));
+                }
+            }
+            if models.len() == before { return err(format!("resident: no wearable mesh for {}", name(&armor)?)); }
+        }
+        Ok(models)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Placement {
+    marker: Marker,
+    owner: u32,
+    rank: i32,
+}
+
+/// Only the inn, the referenced world-persistent group and the cells intersecting an actual
+/// search radius are needed. No permanent additions to the world or streaming indices.
+fn placements(p: &Plugin, group: (usize,usize), world: Option<u32>, out: &mut Vec<Placement>) -> Result<(), EsmError> {
+    let Item::Group { label, .. } = p.item_at(group.0)? else { return err("resident: expected CELL group".into()) };
+    let cell = u32::from_le_bytes(label);
+    let mut result = Ok(());
+    p.walk(group.0+24, group.1, &mut |item| {
+        if let Item::Record(h) = item {
+            if result.is_ok() && matches!(&h.tag,b"REFR"|b"ACHR")
+                && h.flags & (REC_DELETED | REC_IGNORED | REC_DISABLED) == 0 {
+                result = (|| {
+                    let bytes = p.record_data(h)?;
+                    let s = subrecords(&bytes);
+                    // This slice does not evaluate conditional enable parents or ownership globals.
+                    if sub(&s,b"XESP").is_some() || sub(&s,b"XGLB").is_some() { return Ok(()); }
+                    let d = required(&s,b"DATA")?;
+                    if d.len() != 24 { return err(format!("resident: invalid reference pose {:08x}",h.form)); }
+                    let marker = Marker { form: h.form, base: id(&s,b"NAME")?, cell, world,
+                        pos: [f32_of(d,0),f32_of(d,1),f32_of(d,2)], rot: [f32_of(d,3),f32_of(d,4),f32_of(d,5)] };
+                    out.push(Placement { marker, owner: sub(&s,b"XOWN").and_then(u32_of).unwrap_or(0),
+                        rank: sub(&s,b"XRNK").and_then(u32_of).unwrap_or(0) as i32 });
+                    Ok(())
+                })();
+            }
+        }
+        true
+    })?;
+    result
+}
+
+#[derive(Clone, Copy)]
+enum Search { None, Bed, Chair, Sandbox { idle: bool, sit: bool } }
+
+fn package(db: &Records, form: u32, home: Marker, placed: &[Placement]) -> Result<(Package, Search), EsmError> {
+    let data = db.data(form,b"PACK")?;
+    let s = subrecords(&data);
+    let schedule = required(&s,b"PSDT")?;
+    if schedule.len() != 12 || schedule[..3] != [255,255,0] || sub(&s,b"CTDA").is_some() {
+        return err(format!("resident: conditional or non-daily package {form:08x}"));
+    }
+    let any = |v: u8, max| -> Result<Option<u8>,EsmError> {
+        match v { 255 => Ok(None), n if n <= max => Ok(Some(n)), _ => err("resident: invalid package time".into()) }
+    };
+    let template_form = word(required(&s,b"PKCU")?.get(4..).unwrap_or_default())?;
+    let template_data = db.data(template_form,b"PACK")?;
+    let tree = subrecords(&template_data);
+    let template = name(&tree)?;
+    let procedures = tree.iter().skip_while(|(t,_)| t != b"XNAM").take_while(|(t,_)| t != b"UNAM")
+        .filter(|(t,_)| t == b"PNAM").map(|(_,v)| latin1(v)).collect::<Vec<_>>();
+    if procedures.is_empty() { return err(format!("resident: empty procedure tree for {template}")); }
+
+    // ANAM values appear in order before XNAM. The parallel UNAM array assigns each its
+    // template input slot. Slot numbers can jump; the child's order differs from its template.
+    let values: Vec<_> = s.iter().skip_while(|(t,_)| t != b"PKCU").take_while(|(t,_)| t != b"XNAM")
+        .filter(|(t,_)| matches!(t,b"PLDT"|b"PTDA"|b"CNAM")).collect();
+    let slots: Vec<_> = s.iter().take_while(|(t,_)| t != b"XNAM").filter(|(t,_)| t == b"UNAM").collect();
+    if slots.len() != values.len() || values.len() != id(&s,b"PKCU")? as usize {
+        return err(format!("resident: incomplete input table in {form:08x}"));
+    }
+    let at = |slot: u8, tag: &[u8;4]| slots.iter().position(|(_,v)| *v == [slot])
+        .and_then(|i| values.get(i)).filter(|(t,_)| t == tag).map(|(_,v)| *v);
+    let target_kind = |slot, expected| at(slot,b"PTDA").is_some_and(|v| v.len()==12 &&
+        u32_of(v)==Some(2) && u32_of(&v[4..])==Some(expected));
+    let search = match template.as_str() {
+        "Eat" if target_kind(5,27) => Search::Chair,
+        "Sleep" if target_kind(1,26) => Search::Bed,
+        "Sandbox" => Search::Sandbox { idle: at(5,b"CNAM")==Some(&[1]), sit: at(6,b"CNAM")==Some(&[1]) },
+        "Patrol" => Search::None,
+        _ => return err(format!("resident: unsupported {template} package inputs")),
+    };
+    let loc = sub(&s,b"PLDT").or_else(||sub(&s,b"PTDA")).filter(|v| v.len()==12)
+        .ok_or_else(|| EsmError(format!("resident: missing target on {form:08x}")))?;
+    let anchor = match word(loc)? {
+        3 if sub(&s,b"PLDT").is_some() => home,
+        0 => {
+            let target = word(&loc[4..])?;
+            placed.iter().find(|p|p.marker.form==target).map(|p|p.marker)
+                .ok_or_else(||EsmError(format!("resident: missing package reference {target:08x}")))?
+        }
+        n => return err(format!("resident: unsupported location {n} on {form:08x}")),
+    };
+    Ok((Package { form, editor_id: name(&s)?, template, procedures, hour: any(schedule[3],23)?,
+        minute: any(schedule[4],59)?.unwrap_or(0), duration_minutes: word(&schedule[8..])?,
+        anchor, radius: word(&loc[8..])?, interaction: None, idle_events: Vec::new() },search))
+}
+
+fn find_interaction(db: &Records, pkg: &mut Package, search: Search, placed: &[Placement],
+    npc: u32, factions: &HashMap<u32,i32>) -> Result<(),EsmError> {
+    if matches!(search,Search::None) { return Ok(()); }
+    let mut best = None;
+    for &Placement { marker,owner,rank } in placed {
+        if marker.world != pkg.anchor.world || (marker.world.is_none() && marker.cell != pkg.anchor.cell)
+            || (owner != 0 && owner != npc && !factions.get(&owner).is_some_and(|r| *r >= rank)) { continue; }
+        let d2 = marker.pos.iter().zip(pkg.anchor.pos).map(|(a,b)|(a-b)*(a-b)).sum::<f32>();
+        if !(d2 <= (pkg.radius as f32).powi(2)) { continue; }
+        let Some(h) = db.heads.get(&marker.base) else { continue };
+        let priority = match (&h.tag, search) {
+            (b"IDLM", Search::Sandbox { idle:true,.. }) => 0,
+            (b"FURN", Search::Chair|Search::Bed|Search::Sandbox{sit:true,..}) => {
+                let desired = if matches!(search,Search::Bed) { 2u16 } else { 1u16 };
+                let data = db.p.record_data(h)?;
+                if !subrecords(&data).iter().any(|(t,v)| t == b"FNPR" && v.starts_with(&desired.to_le_bytes())) { continue; }
+                1
+            }
+            _ => continue,
+        };
+        // Prefer an authored idle before ordinary seats; ties are stable across file iteration.
+        let key = (priority,d2.to_bits(),marker.form);
+        if best.is_none_or(|(old,_)| key < old) { best = Some((key,marker)); }
+    }
+    if let Some((_,marker)) = best {
+        pkg.interaction = Some(marker);
+        if db.heads[&marker.base].tag == *b"IDLM" {
+            let data = db.data(marker.base,b"IDLM")?;
+            let s = subrecords(&data);
+            let list = required(&s,b"IDLA")?;
+            if list.len() % 4 != 0 { return err("resident: partial idle form".into()); }
+            for idle in list.chunks_exact(4) {
+                let data = db.data(word(idle)?,b"IDLE")?;
+                pkg.idle_events.push(latin1(required(&subrecords(&data),b"ENAM")?));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn embry(p: &Plugin, index: &Index) -> Result<Resident, EsmError> {
+    let db = Records::read(p)?;
+    let inn = index.interior_by_edid.get("RiverwoodSleepingGiantInn").and_then(|i| index.interiors.get(i))
+        .and_then(|c|c.children).ok_or_else(||EsmError("resident: missing Sleeping Giant Inn".into()))?;
+    let world = *index.world_by_edid.get("Tamriel").ok_or_else(||EsmError("resident: missing Tamriel".into()))?;
+    let persistent = *index.persistent.get(&world).ok_or_else(||EsmError("resident: missing Tamriel persistent cell".into()))?;
+    let mut placed = Vec::new();
+    placements(p,inn,None,&mut placed)?;
+    let home = placed.iter().find(|p|p.marker.form==EMBRY_REF).map(|p|p.marker)
+        .ok_or_else(||EsmError("resident: missing Embry's placed actor".into()))?;
+    placements(p,persistent,Some(world),&mut placed)?;
+    let data = db.data(home.base,b"NPC_")?;
+    let s = subrecords(&data);
+    let female = id(&s,b"ACBS")? & 1 != 0;
+    let weight = f32::from_bits(id(&s,b"NAM7")?);
+    let race = id(&s,b"RNAM")?;
+    let outfit = id(&s,b"DOFT")?;
+    let race_data = db.data(race,b"RACE")?;
+    let race_fields = subrecords(&race_data);
+    let skeleton = race_fields.windows(2).find(|a| a[0].0 == *if female { b"FNAM" } else { b"MNAM" } && a[1].0 == *b"ANAM")
+        .map(|a|latin1(a[1].1)).ok_or_else(||EsmError("resident: race missing sex-specific skeleton".into()))?;
+    let mut factions = HashMap::new();
+    for (_,v) in s.iter().filter(|(t,_)|t==b"SNAM") {
+        factions.insert(word(v)?, *v.get(4).ok_or_else(||EsmError("resident: missing faction rank".into()))? as i8 as i32);
+    }
+    let mut packages = Vec::new();
+    let mut visited = HashSet::new();
+    for (_,v) in s.iter().filter(|(t,_)| t==b"PKID") {
+        let (mut pkg,search) = package(&db,word(v)?,home,&placed)?;
+        if let Some(world) = pkg.anchor.world {
+            let radius = pkg.radius as f32;
+            let cells = |center:f32| ((center-radius)/4096.).floor() as i32..=((center+radius)/4096.).floor() as i32;
+            for x in cells(pkg.anchor.pos[0]) {
+                for y in cells(pkg.anchor.pos[1]) {
+                    if visited.insert((world,x,y)) {
+                        if let Some(group) = index.cells.get(&(world,x,y)).and_then(|c|c.children) {
+                            placements(p,group,Some(world),&mut placed)?;
+                        }
+                    }
+                }
+            }
+        }
+        find_interaction(&db,&mut pkg,search,&placed,home.base,&factions)?;
+        packages.push(pkg);
+    }
+    if packages.is_empty() { return err("resident: no packages".into()); }
+    Ok(Resident { form:home.base, editor_id:name(&s)?, home,race,outfit,female,weight,skeleton,
+        model_paths:db.outfit(outfit,race,female)?, packages })
+}
