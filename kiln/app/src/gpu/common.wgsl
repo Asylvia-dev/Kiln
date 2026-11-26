@@ -320,7 +320,8 @@ fn upper_cloud(tex: texture_2d<f32>, s: sampler, p: vec2<f32>, strip: vec2<f32>,
     let edge = min(min(p.x, p.y), min(1.0 - p.x, 1.0 - p.y));
     let taper = 1.0 - smoothstep(0.69, 1.07, length((p - 0.5) * vec2<f32>(2.04,1.84)));
     let sample = textureSampleLevel(tex, s, vec2<f32>(uv.x, strip.x + uv.y * strip.y), lod);
-    return vec4<f32>(sample.rgb, sample.a * taper * smoothstep(0.0, 0.13, edge));
+    // A wide, art-modulated fade: a thin one leaves the strip's straight border visible as a wall of cloud.
+    return vec4<f32>(sample.rgb, sample.a * taper * smoothstep(0.0, 0.32, edge * (0.6 + 0.8 * sample.a)));
 }
 
 fn horizon_cloud(tex: texture_2d<f32>, s: sampler, sector: f32, u: f32, v: f32, lod: f32) -> vec4<f32> {
