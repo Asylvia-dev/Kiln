@@ -42,6 +42,7 @@ mod body;
 mod collision;
 mod fight;
 mod gpu;
+mod hud;
 mod ragdoll;
 mod sword;
 mod tuning;
@@ -98,6 +99,7 @@ struct Args {
     player: bool,
     sound: bool,
     fight: bool,
+    live_shot: bool,
     frames: Option<u32>,
 }
 
@@ -109,7 +111,7 @@ fn args() -> Args {
         road_crossing: false, road_play: false, road_bench: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
-        body: false, player: false, sound: false, fight: false, frames: None,
+        body: false, player: false, sound: false, fight: false, live_shot: false, frames: None,
     };
     let num = |i: usize| -> f32 { v.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0) };
     let mut i = 0;
@@ -162,6 +164,7 @@ fn args() -> Args {
             "--player" => a.player = true,
             "--sound" => a.sound = true,
             "--fight" => { a.fight = true; a.body = true; }
+            "--live-shot" => a.live_shot = true,
             "--frames" => { a.frames = Some(num(i + 1) as u32); i += 1; }
             other => eprintln!("kiln: unknown argument {other}"),
         }
@@ -450,7 +453,7 @@ fn main() {
         std::process::exit(if pass { 0 } else { 1 });
     }
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
-    let play_shot = a.frames.is_some() && (a.whiterun_play || a.road_play || region_play);
+    let play_shot = a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
     let files = (live || region_play).then(|| world::WorldFiles::open(&data).expect("index Skyrim exterior"));
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
@@ -1313,7 +1316,7 @@ fn main() {
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
         sounds: kiln_formats::bsa::Archives::open_data_dir(&data).ok().map(|arch| audio::Sounds::load(&arch)),
         noise: 0, swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(),
-        last_pose: initial_pose, hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false,
+        last_pose: initial_pose, hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, hud: None,
     };
     app.swing.tune = app.tune.value.swing;
     event_loop.run_app(&mut app).expect("run");
@@ -1716,6 +1719,8 @@ struct App {
     kick_v: (f32, f32),
     /// This swing has landed (hit-stop and kick happen once per swing).
     landed: bool,
+    /// The fight's health bars, drawn over the finished frame.
+    hud: Option<hud::Hud>,
 }
 
 impl App {
@@ -1898,6 +1903,7 @@ impl ApplicationHandler for App {
         config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         let mut gpu = Gpu::new(&adapter, config.format);
+        self.hud = Some(hud::Hud::new(&gpu.device, config.format));
         surface.configure(&gpu.device, &config);
         let files = self.files.take().expect("exterior files");
         let mut uploader = gpu.stream_uploader();
@@ -2109,6 +2115,12 @@ impl ApplicationHandler for App {
                 }
                 let cam = Camera { pos: self.cam.pos, yaw: self.cam.yaw + self.kick.0, pitch: self.cam.pitch + self.kick.1, fov_y: self.cam.fov_y };
                 s.gpu.render(&view, &s.depth, &cam, s.config.width as f32 / s.config.height as f32);
+                if let (Some(hud), Some(f)) = (&mut self.hud, self.bandit.as_ref().and_then(|b| b.fight.as_ref())) {
+                    let (you, him) = (self.body.feet(1.0), f.foe.walker.feet(1.0));
+                    let engaged = (you - him).with_y(0.0).length() < 6.0 || f.over.is_some();
+                    hud.bars.update(f.you.fraction(), f.foe.health.fraction(), engaged, dt);
+                    hud.draw(&s.gpu.device, &s.gpu.queue, &view, s.config.width, s.config.height);
+                }
                 let rendered = stamp();
                 frame.present();
                 let end = stamp();
@@ -2147,10 +2159,22 @@ impl ApplicationHandler for App {
                     if self.replay.is_some() {
                         self.failure = Some("frame limit truncated the road benchmark".into());
                     } else if let Some(path) = &self.shot_path {
-                        match s.gpu.screenshot(&cam, s.config.width, s.config.height, std::path::Path::new(path)) {
+                        let (w, h) = (s.config.width, s.config.height);
+                        let bars = self.hud.as_ref().map(|hud| hud.bars.rects(w as f32, h as f32)).unwrap_or_default();
+                        let written = if bars.is_empty() { s.gpu.screenshot(&cam, w, h, std::path::Path::new(path)) } else {
+                            // The health bars are an overlay on the window; stamp them into the capture too.
+                            let mut rgba = s.gpu.capture(&cam, w, h);
+                            hud::stamp(&mut rgba, w, h, &bars);
+                            gpu::write_png(std::path::Path::new(path), w, h, &rgba)
+                        };
+                        match written {
                             Ok(()) => println!("kiln: playable view written to {path}"),
                             Err(e) => self.failure = Some(e.to_string()),
                         }
+                    }
+                    if let Some(f) = self.bandit.as_ref().and_then(|b| b.fight.as_ref()) {
+                        let (you, him) = (self.body.feet(1.0), f.foe.walker.feet(1.0));
+                        println!("kiln: the bandit is {:.2} m away ({:?}), health you {:.0}, him {:.0}", (you - him).with_y(0.0).length(), f.foe.brain.plan, f.you.hp, f.foe.health.hp);
                     }
                     println!("kiln: window ran {} frames, exiting", self.frames);
                     el.exit();

@@ -162,7 +162,7 @@ fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &
         let mid = (f.you.1 + f.him.1) * 0.5;
         let across = (f.him.1 - f.you.1).with_y(0.0).normalize_or(Vec3::X);
         let side = Vec3::new(across.z, 0.0, -across.x);
-        let eye = mid + (side * orbit.cos() - across * orbit.sin()) * 3.4 + Vec3::Y * 1.45;
+        let eye = mid + (side * orbit.cos() - across * orbit.sin()) * 2.8 + Vec3::Y * 1.35;
         let to = mid + Vec3::Y * 1.0 - eye;
         let cam = Camera { pos: eye, yaw: (-to.x).atan2(-to.z), pitch: (to.y / to.length()).asin(), fov_y: 55f32.to_radians() };
         shots.push(g.capture(&cam, fw, fh));

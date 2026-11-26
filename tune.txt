@@ -138,3 +138,102 @@ swing.thrust_strike = 0.14
 # Seconds a click can lead takeoff and still start a jump slash
 input.jump_attack_lead = 0.055
 
+# Health of each fighter, you and the bandit
+health.max = 100
+
+# Health lost per N·s of blade contact above the floor, on the torso
+damage.per_impulse = 2.2
+
+# Blade contact (N·s) that does no harm
+damage.floor = 2
+
+# Damage multiplier for a blow to the head or neck
+damage.head = 1.7
+
+# Damage multiplier for a blow to an arm
+damage.arm = 0.6
+
+# Damage multiplier for a blow to a hand
+damage.hand = 0.35
+
+# Damage multiplier for a blow to a leg
+damage.leg = 0.7
+
+# Most one blow can take, as a share of full health
+damage.cap = 0.6
+
+# Blow (N·s) that staggers whoever takes it (a heavy always does)
+fight.stagger_blow = 16
+
+# Shortest stagger (s)
+fight.stagger_time = 0.55
+
+# How far a staggering blow pushes the feet (m/s per N·s)
+fight.knockback = 0.05
+
+# Seconds after a death before the fight starts over
+fight.restart = 4
+
+# His footwork speed in a fight (m/s)
+bandit.walk_speed = 3
+
+# How fast he turns to face you (rad/s)
+bandit.turn_rate = 5
+
+# Distance he likes to fight from (m)
+bandit.engage = 2
+
+# Distance he strikes from; he steps in to it while winding up (m)
+bandit.reach = 1.45
+
+# Seconds before he reads your swing
+bandit.reaction = 0.22
+
+# Share of your attacks he raises his guard against (0..1)
+bandit.block_chance = 0.5
+
+# Share of your attacks he steps back from (0..1)
+bandit.evade_chance = 0.2
+
+# Seconds his attacks take to wind up
+bandit.telegraph = 0.42
+
+# How much his wind-up varies either way (s)
+bandit.telegraph_spread = 0.12
+
+# His quicker wind-up when you leave an opening (s)
+bandit.press_telegraph = 0.3
+
+# How often he punishes an opening (0..1)
+bandit.press_chance = 0.7
+
+# Share of his attacks that are overheads (0..1)
+bandit.heavy_chance = 0.2
+
+# Share of his attacks that are thrusts (0..1)
+bandit.thrust_chance = 0.12
+
+# Shortest rest between his attacks (s)
+bandit.rest_min = 0.9
+
+# Longest rest between his attacks (s)
+bandit.rest_max = 2
+
+# How long he keeps his guard up after your attack (s)
+bandit.guard_hold = 0.35
+
+# His sideways drift while circling (share of walk speed)
+bandit.strafe = 0.35
+
+# How tightly his body follows his moves: spine (Hz)
+bandit.track_hz = 9
+
+# How tightly his body follows his moves: legs (Hz)
+bandit.track_leg_hz = 9
+
+# How tightly his body follows his moves: arms (Hz)
+bandit.track_arm_hz = 8
+
+# How tightly his body follows his feet (Hz)
+bandit.track_root_hz = 4
+

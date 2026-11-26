@@ -516,7 +516,14 @@ impl Fight {
             f.walker.cur.vx += push.x;
             f.walker.cur.vz -= push.y;
         }
-        was_alive && f.health.dead()
+        let died = was_alive && f.health.dead();
+        if died {
+            // His sword drops from a limp hand: it falls to the ground and no longer meets you.
+            for k in f.sword.pairs.clone().chain([self.clash]) {
+                rd.phys.self_pairs[k].2 = 1e3;
+            }
+        }
+        died
     }
 
     /// After the step: his blade's contacts, his balance, deaths and the restart.
