@@ -1697,7 +1697,7 @@ fn scenery_kind(path: &str) -> Option<SceneryKind> {
 
 /// Use authored positions for the lines and masses visible across a valley. Province-wide
 /// instances of a shape share mesh and material buffers; the GPU submits only nearby batches.
-fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::Stands, cutout: Option<CellRect>) -> Result<(usize, usize, HashSet<(i32, i32)>), esm::EsmError> {
+fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::Stands, loaded: impl Fn(i32, i32) -> bool) -> Result<(usize, usize, HashSet<(i32, i32)>), esm::EsmError> {
     let mut models: BTreeMap<u32, Vec<Mat4>> = BTreeMap::new();
     let candidates: HashMap<_,_> = files.ix.scenery_without_lod.iter().filter_map(|(&id,&dims)| {
         let path = kiln_formats::norm_path(&files.ix.models[&id]);
@@ -1713,7 +1713,7 @@ fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::S
     cells.sort_unstable();
     cells.dedup();
     for (x, y) in cells {
-        if cutout.is_some_and(|r| r.contains((x, y))) { continue; }
+        if loaded(x, y) { continue; }
         for r in files.references(CellRect::square(x, y, 0))? {
             if trees.observe(files, &r) { continue; }
             if city_stand_ins.contains(&r.base) && files.visible(&r) {
@@ -1783,7 +1783,8 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
     let grass = active.flags() & space::NO_GRASS == 0;
     let draw_water = active.flags() & space::NO_LOD_WATER == 0;
     let (cx, cy) = centre;
-    let loaded = |x: i32, y: i32| cutout.is_some_and(|r| (x - cx).abs() <= r && (y - cy).abs() <= r);
+    let rect = cutout.map(|r| CellRect::square(cx, cy, r));
+    let loaded = |x, y| rect.is_some_and(|r| r.contains((x, y))) && (own_lod || active.has_land((x, y)));
     // Leaves of a quadtree over 32-cell blocks: subdivide while the block is closer than its size.
     let mut leaves: Vec<(i32, i32, i32)> = Vec::new();
     let mut stack: Vec<(i32, i32, i32)> = Vec::new();
@@ -1810,7 +1811,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
         let dx = (x0 - cx).max(cx - (x0 + l - 1)).max(0);
         let dy = (y0 - cy).max(cy - (y0 + l - 1)).max(0);
         let d = dx.max(dy);
-        if x0 > bounds.1 || x0 + l <= bounds.0 || y0 > bounds.3 || y0 + l <= bounds.2 || (loaded(x0, y0) && loaded(x0 + l - 1, y0 + l - 1)) {
+        if x0 > bounds.1 || x0 + l <= bounds.0 || y0 > bounds.3 || y0 + l <= bounds.2 || (y0..y0 + l).all(|y| (x0..x0 + l).all(|x| loaded(x, y))) {
             continue;
         }
         if l > 4 && d < l {
@@ -1827,7 +1828,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
     if let Some(radius) = cutout {
         for y in cy - radius..=cy + radius {
             for x in cx - radius..=cx + radius {
-                if files.has_land((x, y)) { cells.push((x, y, 0)); }
+                if loaded(x, y) && files.has_land((x, y)) { cells.push((x, y, 0)); }
             }
         }
     }
@@ -1857,9 +1858,6 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
 
     let c = game_to_render();
     let cell = 4096.0f32;
-    let radius = cutout.unwrap_or(0);
-    let (lx0, lx1) = ((cx - radius) as f32 * cell, (cx + radius + 1) as f32 * cell);
-    let (ly0, ly1) = ((cy - radius) as f32 * cell, (cy + radius + 1) as f32 * cell);
     let (mut tris, mut objects, mut water_cells) = (0usize, 0usize, 0usize);
     for &(l, x0, y0) in &leaves {
         // Terrain: a grid per cell at a stride that grows with the block, plus skirts that hide
@@ -1978,7 +1976,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
         by += 4;
     }
     let mut stands = tree::Stands::new(&tree_refs);
-    let (landmarks, scenery, districts) = settlement_landmarks(ld, files, &mut stands, cutout.map(|r| CellRect::square(cx, cy, r)))?;
+    let (landmarks, scenery, districts) = settlement_landmarks(ld, files, &mut stands, loaded)?;
     let matched_trees = stands.upload(ld, files);
     let mut districts = districts;
     districts.extend(files.city.blocks.keys().copied());
@@ -2016,7 +2014,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
                     // Coarser aggregate BTOs have no per-cell segments.
                     keep.extend(sh.indices.chunks_exact(3).filter(|t| {
                         let (mx, my) = t.iter().fold((0.0, 0.0), |a, &i| (a.0 + sh.positions[i as usize][0] / 3.0, a.1 + sh.positions[i as usize][1] / 3.0));
-                        !(mx >= lx0 && mx < lx1 && my >= ly0 && my < ly1)
+                        !loaded((mx / cell).floor() as i32, (my / cell).floor() as i32)
                     }).flatten().copied());
                 }
                 if let Some(split) = split {

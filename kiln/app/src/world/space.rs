@@ -143,6 +143,32 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "checks a sparse static Whiterun view against the installed Tamriel backdrop"]
+    fn southern_city_edge_keeps_parent_lod_in_missing_cells() {
+        let parent = Arc::new(WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap());
+        let city = parent.child_world("WhiterunWorld").unwrap();
+        let view = city.load_static(4, -5, 1).unwrap();
+        let to_render = game_to_render();
+        // The southern row of this nominal 3x3 block has no child cells.
+        // Its parent LAND must remain visible right up to the child grid.
+        for x in 3..=5 {
+            for (y, far) in [(-5, false), (-6, true)] {
+                assert_eq!(view.terrain.contains_key(&(x, y)), !far);
+                let land = parent.source_land((x, y)).unwrap().unwrap();
+                let mid = to_render.transform_point3(Vec3::new(
+                    (x as f32 + 0.5) * 4096., (y as f32 + 0.5) * 4096., land.heights[16 * 33 + 16],
+                ));
+                let found = view.parts.iter().filter(|p| p.surface.flags & surf::LAND_PAINT != 0)
+                    .any(|p| p.vertices.iter().any(|v| Vec3::from(v.pos).distance(mid) < 0.001));
+                assert_eq!(found, far, "parent LOD midpoint at ({x}, {y})");
+            }
+        }
+        assert!(view.parts.iter().flat_map(|p| &p.lod_cells)
+            .any(|(indices, (x, y))| *y == -6 && (3..=5).contains(x) && !indices.is_empty()),
+            "missing native Tamriel object LOD in the uncovered southern row");
+    }
+
+    #[test]
     #[ignore = "checks the local Whiterun LAND overrides and water against Skyrim.esm"]
     fn child_inherits_only_missing_land_and_preserves_its_water() {
         let parent = Arc::new(WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap());
