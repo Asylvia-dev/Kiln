@@ -207,7 +207,7 @@ mod tests {
             body.tick(&ground, 0., 0., cam.yaw, 0);
             let mut you = You { body: &mut body, swing: &mut swing, cut_aim: &mut aim, last_pose: &mut last,
                 landed: &mut landed, cam_yaw: cam.yaw, cam_pitch: cam.pitch, sprint_held: false };
-            cast.tick_indoor(&mut avatar, &mut you, &ground, &t, [direction; 2]);
+            cast.tick_unopposed(&mut avatar, &mut you, &ground, &t, [direction; 2]);
             if let Some(burst) = cast.bursts.first() {
                 assert!(burst.impact.hits.is_empty());
                 contact = Some(burst.impact.point);
@@ -234,7 +234,7 @@ mod tests {
             body.tick(&ground, 0., 0., cam.yaw, 0);
             let mut you = You { body: &mut body, swing: &mut swing, cut_aim: &mut aim, last_pose: &mut last,
                 landed: &mut landed, cam_yaw: cam.yaw, cam_pitch: cam.pitch, sprint_held: false };
-            cast.tick_indoor(&mut avatar, &mut you, &ground, &t, [direction; 2]);
+            cast.tick_unopposed(&mut avatar, &mut you, &ground, &t, [direction; 2]);
         }
         let basis = aim.render(sword::view_basis(cam.yaw, cam.pitch), 1.);
         let eye = to_local(avatar.rig.origin, body.eye(1.));

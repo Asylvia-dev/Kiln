@@ -124,17 +124,26 @@ pub struct Item {
     pub count: u32,
 }
 
+/// Absolute simulation time identifies even a point partway along a resident's route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentState {
+    pub actor: u32,
+    pub package: u32,
+    pub tick: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
     pub place: Place,
     pub position: [f32; 3],
     pub yaw: f32,
     pub inventory: BTreeMap<ObjectId, Item>,
+    pub resident: Option<ResidentState>,
 }
 
 impl Save {
     pub fn new(place: Place, position: [f32; 3], yaw: f32) -> Self {
-        Self { place, position, yaw, inventory: BTreeMap::new() }
+        Self { place, position, yaw, inventory: BTreeMap::new(), resident: None }
     }
 
     pub fn is_taken(&self, id: &ObjectId) -> bool {
@@ -161,6 +170,11 @@ impl Save {
         let mut text = String::from(HEADER);
         let [x, y, z] = self.position;
         writeln!(text, "player\t{}\t{x}\t{y}\t{z}\t{}", self.place, self.yaw).unwrap();
+        if let Some(r) = self.resident {
+            Form::skyrim(r.actor).validate()?;
+            Form::skyrim(r.package).validate()?;
+            writeln!(text, "resident\t{}\t{:06x}\t{}", Form::skyrim(r.actor), r.package, r.tick).unwrap();
+        }
         for (id, item) in &self.inventory {
             id.place.form.validate()?;
             id.form.validate()?;
@@ -197,6 +211,15 @@ impl Save {
         let mut save = Self::new(Place::parse(source, kind, plugin, local)?, [float(x)?, float(y)?, float(z)?], float(yaw)?);
         for line in lines {
             let fields: Vec<_> = line.splitn(11, '\t').collect();
+            if let ["resident", plugin, actor, package, tick] = fields.as_slice() {
+                let state = ResidentState {
+                    actor: Form::parse(plugin, actor)?.local,
+                    package: Form::parse(plugin, package)?.local,
+                    tick: tick.parse().map_err(|_| invalid("invalid resident tick"))?,
+                };
+                if save.resident.replace(state).is_some() { return Err(invalid("duplicate resident")); }
+                continue;
+            }
             let ["taken", source, kind, plugin, local, ref_plugin, reference, base_plugin, base, count] = fields.as_slice() else {
                 return Err(invalid("malformed taken item record"));
             };

@@ -32,6 +32,9 @@ pub struct Shape {
     /// Alpha-test threshold (0..=255) when the shape cuts out (leaves, grass, fences).
     pub alpha_test: Option<u8>,
     pub alpha_blend: bool,
+    /// FaceGen shader slots 3 and 6 (complexion detail and the NPC's baked tint).
+    pub face_maps: Option<[String; 2]>,
+    pub hair_tint: Option<[f32; 3]>,
     pub two_sided: bool,
     pub name: String,
     /// Present for skinned shapes (characters, armour, swaying trees).
@@ -235,6 +238,52 @@ fn read_header(bytes: &[u8]) -> Result<(Vec<Block<'_>>, Vec<String>), Eof> {
         blocks.push(Block { kind, data: c.bytes(sizes[i])? });
     }
     Ok((blocks, strings))
+}
+
+/// An SSE BSFurnitureMarkerNode slot, in model coordinates (niftools/nifxml FurniturePosition).
+pub struct FurnitureSlot {
+    pub offset: [f32; 3],
+    pub heading: f32,
+    pub animation: u16,
+    pub entries: u16,
+}
+
+pub fn furniture_slots(bytes: &[u8]) -> Result<Vec<FurnitureSlot>, Eof> {
+    let (blocks, _) = read_header(bytes)?;
+    let mut slots = Vec::new();
+    for block in blocks.iter().filter(|b| b.kind == "BSFurnitureMarkerNode") {
+        let mut c = Cur::new(block.data);
+        c.i32()?; // extra data name
+        let count = c.u32()? as usize;
+        if count != c.left() / 20 || c.left() % 20 != 0 { return Err(Eof(c.p)); }
+        for _ in 0..count {
+            slots.push(FurnitureSlot { offset: c.vec3()?, heading: c.f32()?, animation: c.u16()?, entries: c.u16()? });
+        }
+    }
+    Ok(slots)
+}
+
+/// A rigid animation object replaces its exported root placement with this parent
+/// bone on the actor. Child shapes retain their transforms relative to the root.
+pub fn attachment(bytes: &[u8]) -> Result<Option<(String, Xf)>, Eof> {
+    let (blocks, strings) = read_header(bytes)?;
+    let root = blocks.first().ok_or(Eof(0))?;
+    let mut c = Cur::new(root.data);
+    let xf = read_av(&mut c, false)?.xf;
+    let mut extra = Cur::new(root.data);
+    extra.i32()?; // root name
+    let count = extra.u32()?;
+    for _ in 0..count {
+        let index = extra.i32()?;
+        let Some(block) = blocks.get(index as usize).filter(|b| b.kind == "NiStringExtraData") else { continue };
+        let mut data = Cur::new(block.data);
+        let name = data.i32()? as usize;
+        if strings.get(name).is_some_and(|s| s == "Prn") {
+            let bone = strings.get(data.i32()? as usize).ok_or(Eof(data.p))?;
+            return Ok(Some((bone.clone(), xf)));
+        }
+    }
+    Ok(None)
 }
 
 /// The node tree of a skeleton file: every node with its parent and bind transform.
@@ -770,6 +819,9 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             shape.diffuse = slot(0);
             shape.normal_map = slot(1);
             shape.glow = slot(2);
+            if shader_type == 4 {
+                shape.face_maps = slot(3).zip(slot(6)).map(|(detail, tint)| [detail, tint]);
+            }
             shape.two_sided = f2 & 0x10 != 0;
             // nif.xml, BS version 100: emissive colour and multiple, clamp mode, alpha, refraction,
             // glossiness, specular colour and strength, then two lighting-effect floats.
@@ -781,6 +833,10 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             let glossiness = sc.f32()?;
             let specular = sc.vec3()?;
             let specular_strength = sc.f32()?;
+            if shader_type == 6 {
+                sc.skip(8)?; // lighting-effect scalars precede the hair tint RGB
+                shape.hair_tint = Some(sc.vec3()?);
+            }
             shape.mat = Material { flags1: f1, flags2: f2, uv_offset, uv_scale, emissive, emissive_mult, alpha, glossiness, specular, specular_strength, shader_type };
         }
         Some(sb) if sb.kind == "BSEffectShaderProperty" => {

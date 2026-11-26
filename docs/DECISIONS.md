@@ -6,7 +6,21 @@ Newest first. One entry per real choice, with the reason.
 
 The window queues equipment and mouse edges in order. The fixed tick poses each hand, samples the palm and launches its equipped recipe on release. This keeps a short click distinct from a charged cast and preserves the physical sword in the other hand. The spellmaker pauses the encounter while the player compares cost and chooses equipment. Both camera views choose a target ahead of the casting palms. The collision sweep from shoulder to palm handles anything touching the arm at release.
 
+Crossing a door carries both equipped hands, current magicka and its regeneration delay. Loading a save after the player falls starts one fresh round immediately, including when the destination parks the fight in Whiterun. Both equipped hands carry into that round.
+
 For the first playable trial Kiln uses 2.24 kg as the effective carrier mass. At Fireball’s installed speed this transfers 80.01 N·s, reproducing the existing ragdoll shove. The torso moved 24.9 cm relative to the unstruck control within ten ticks. The proof compares the same moving opponent and sword inputs with and without the bolt. Standing balance depends on the character's stance and velocity, so the acceptance distance is a game feel choice measured on Kiln's tracked body. [Hof, Gazendam and Sinke, The condition for dynamic stability](https://pubmed.ncbi.nlm.nih.gov/15519333/)
+
+## 2026-11-26 — Embry's day follows his own package order
+
+Alvor's smithing schedule depends on MQ102's stage. Faendal also has quest-dependent packages. Embry's five unconditional NPC_ packages cover a whole day within two places the player can visit. Use their PKID priority, including the midnight overlap. The sleep template runs Sandbox while searching for a bed. The nearest of the inn's three beds is 1,019 game units away, outside his 500-unit radius. Kiln lets him wait at the editor location during that search. For the daytime sandbox, use the nearby permitted drunk idle marker and one of its installed sways. Breakfast pairs Eat with Sit on the permitted side of the table bench. The evening sandbox can sit, so use the nearby chair. Skyrim supplies a front entry and exit for the chair. For the backless bench Kiln blends into its installed seated pose on the permitted rear approach. Quest aliases, general sandbox activity selection and dynamic daylight remain open.
+
+A package starts the journey at its recorded hour. Walk at the installed unarmed gait's root-motion speed, 1.178 m/s. The PACK preferred-speed field reads Run. The walking milestone deliberately uses the civilian walk for these short trips. Tick and placed actor identity survive a save, with the active package as a cross-check. A distant resident samples the same path through the inn's doors and over the same triangle surfaces. Earlier saves start the clock at the requested hour, noon by default. [xEdit Skyrim PACK definitions](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas)
+
+## 2026-11-26 — Walk through Whiterun's authored gate into its own world
+
+WhiterunWorld and Tamriel share map coordinates. The city has its own houses, gates and persistent references. Give each exterior stream one WRLD for its lifetime and use the existing load-door transition in both directions. A reciprocal pair of persistent doors identifies the main gate. Each source XTEL supplies the destination pose. The city uses the equipped player from unopposed rooms, with outdoor collision and daylight. The v1 save already identifies the worldspace.
+
+Use the child LAND where it exists and inherit the parent's grid elsewhere within the city's authored cells. Twelve raw joins disagree. At a shared vertex where the child sculpts a different height, carry its height to every incident grid when decoding for rendering and collision. This keeps the sculpted city and leaves the source files untouched. Tamriel supplies the distant skyline. [Child and parent worldspace behavior](https://dyndolod.info/Help/Child-Parent-Worldspace-Copies)
 
 ## 2026-11-26 — Resolve a Skyrim record in the file that supplies it
 

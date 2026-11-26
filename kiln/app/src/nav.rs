@@ -62,11 +62,20 @@ impl Nav {
         drop(plugin);
         let near = |p: &Parent| matches!(*p, Parent::Grid { world, x, y } if world == TAMRIEL && (x as i32 - centre.0).abs() <= radius && (y as i32 - centre.1).abs() <= radius);
         let meshes: Vec<&Navmesh> = all.iter().filter(|m| near(&m.parent)).collect();
+        let kept = meshes.len();
+        let (mesh, joined, dropped) = assemble(&meshes);
+        Ok(Nav { mesh, read, kept, joined, dropped, broken, broken_meshes, seconds: start.elapsed().as_secs_f32() })
+    }
+}
+
+/// Join installed meshes in file order. Interior cells and bounded exterior routes use
+/// the same link and clearance rules as the bandit's exterior search.
+pub(super) fn assemble(meshes: &[&Navmesh]) -> (NavMesh, usize, usize) {
         // Every kept mesh's triangles get one index range, in file order.
         let mut base = HashMap::new();
         let (mut verts, mut tris, mut next) = (Vec::new(), Vec::new(), Vec::new());
         let mut vbase = Vec::new();
-        for m in &meshes {
+        for &m in meshes {
             base.insert(m.form, (tris.len() as u32, m.tris.len() as u32));
             vbase.push(verts.len() as u32);
             verts.extend(m.verts.iter().map(|v| v3(v[0], v[1], v[2]) * UNIT_M));
@@ -108,7 +117,5 @@ impl Nav {
                 next.push(n);
             }
         }
-        let kept = meshes.len();
-        Ok(Nav { mesh: NavMesh::new(verts, tris, next), read, kept, joined, dropped, broken, broken_meshes, seconds: start.elapsed().as_secs_f32() })
-    }
+        (NavMesh::new(verts, tris, next), joined, dropped)
 }

@@ -7,6 +7,7 @@ mod surface;
 mod vegetation;
 mod tree;
 mod interior;
+mod space;
 pub(crate) use interior::ActivationMeshes;
 
 use crate::collision::Collision;
@@ -1146,17 +1147,18 @@ impl CellRect {
 }
 
 pub(crate) struct WorldFiles {
-    arch: Archives,
-    plugin: esm::Plugin,
-    ix: esm::Index,
+    arch: Arc<Archives>,
+    plugin: Arc<esm::Plugin>,
+    ix: Arc<esm::Index>,
     city: city::Architecture,
     world: u32,
-    land_cells: HashSet<(i32, i32)>,
+    landscape: space::Landscape,
+    parent: Option<Arc<WorldFiles>>,
     persistent: HashMap<(i32, i32), Vec<esm::Reference>>,
     persistent_ids: HashSet<u32>,
-    disabled: HashSet<u32>,
-    overrides: Option<Overrides>,
-    texture_cache: Mutex<TextureCache>,
+    disabled: Arc<HashSet<u32>>,
+    overrides: Option<Arc<Overrides>>,
+    texture_cache: Arc<Mutex<TextureCache>>,
 }
 
 impl WorldFiles {
@@ -1165,20 +1167,6 @@ impl WorldFiles {
         let plugin = esm::Plugin::open(&data.join("Skyrim.esm"))?;
         let ix = esm::Index::build(&plugin)?;
         let world = *ix.world_by_edid.get("Tamriel").ok_or("no Tamriel worldspace")?;
-        let mut land_cells = HashSet::new();
-        for (&(w, x, y), cell) in &ix.cells {
-            if w != world { continue; }
-            if let Some((start, end)) = cell.children {
-                plugin.walk(start + 24, end, &mut |item| {
-                    if let esm::Item::Record(h) = item {
-                        if h.tag == *b"LAND" && h.flags & esm::REC_DELETED == 0 {
-                            land_cells.insert((x, y));
-                        }
-                    }
-                    true
-                })?;
-            }
-        }
         // Enable parents may be in another cell, including outside the current near area.
         let mut disabled = HashSet::new();
         plugin.walk(0, plugin.data.len(), &mut |item| {
@@ -1187,15 +1175,14 @@ impl WorldFiles {
             }
             true
         })?;
-        let mut persistent = HashMap::<_, Vec<_>>::new();
-        let mut persistent_ids = HashSet::new();
-        if let Some(&group) = ix.persistent.get(&world) {
-            for r in esm::Index::references(&plugin, group)? {
-                let key = ((r.pos[0] / 4096.0).floor() as i32, (r.pos[1] / 4096.0).floor() as i32);
-                if persistent_ids.insert(r.form) { persistent.entry(key).or_default().push(r); }
-            }
-        }
-        let mut files = Self { arch, plugin, ix, world, city: city::Architecture::default(), land_cells, persistent, persistent_ids, disabled, overrides: Overrides::open(), texture_cache: Mutex::default() };
+        let landscape = space::Landscape::read(&ix, &plugin, world, None)?;
+        let mut files = Self {
+            arch: Arc::new(arch), plugin: Arc::new(plugin), ix: Arc::new(ix), world,
+            parent: None, landscape, city: Default::default(), persistent: Default::default(),
+            persistent_ids: Default::default(), disabled: Arc::new(disabled),
+            overrides: Overrides::open().map(Arc::new), texture_cache: Default::default(),
+        };
+        files.index_persistent()?;
         files.city = city::Architecture::read(&files)?;
         Ok(files)
     }
@@ -1222,7 +1209,7 @@ impl WorldFiles {
 
     fn cell_water(&self, (x, y): (i32, i32)) -> Option<f32> {
         let cell = self.ix.cells.get(&(self.world, x, y))?;
-        cell.water.or_else(|| self.ix.world_water.get(&self.world).copied().filter(|_| cell.has_water))
+        cell.water.or_else(|| self.default_water().filter(|_| cell.has_water))
     }
 
     pub(crate) fn cell_water_m(&self, cell: (i32, i32)) -> Option<f32> {
@@ -1230,19 +1217,18 @@ impl WorldFiles {
     }
 
     pub(crate) fn source_land(&self, cell: (i32, i32)) -> Result<Option<esm::Land>, Box<dyn std::error::Error>> {
-        let Some(group) = self.ix.cells.get(&(self.world, cell.0, cell.1)).and_then(|c| c.children) else { return Ok(None) };
-        Ok(esm::Index::land(&self.plugin, group)?)
+        Ok(self.landscape.land(&self.plugin, cell)?)
     }
 
     pub(crate) fn land_cells(&self) -> Vec<(i32, i32)> {
-        let mut cells: Vec<_> = self.land_cells.iter().copied().collect();
+        let mut cells: Vec<_> = self.landscape.groups.keys().copied().collect();
         cells.sort_unstable();
         cells
     }
 
     /// The interactive start includes the far backdrop under the detailed area, so it can be revealed on eviction.
     pub(crate) fn load_start(&self, cx: i32, cy: i32, radius: i32) -> Result<WorldData, Box<dyn std::error::Error>> {
-        load_scene(self, cx, cy, radius, Backdrop::Full)
+        load_scene(self, cx, cy, self.stream_radius((cx, cy), radius), Backdrop::Full)
     }
 
     pub(crate) fn load_chunk(&self, cx: i32, cy: i32, radius: i32) -> Result<Option<(WorldData, Collision)>, Box<dyn std::error::Error>> {
@@ -1253,7 +1239,7 @@ impl WorldFiles {
     }
 
     pub(crate) fn load_chunk_scene(&self, cx: i32, cy: i32, radius: i32) -> Result<Option<WorldData>, Box<dyn std::error::Error>> {
-        let has_land = (cy - radius..=cy + radius).any(|y| (cx - radius..=cx + radius).any(|x| self.land_cells.contains(&(x, y))));
+        let has_land = (cy - radius..=cy + radius).any(|y| (cx - radius..=cx + radius).any(|x| self.has_land((x, y))));
         if !has_land { return Ok(None); }
         let w = load_scene(self, cx, cy, radius, Backdrop::None)?;
         if w.terrain.is_empty() { return Ok(None); }
@@ -1304,7 +1290,7 @@ fn hidden_model(path: &str) -> bool {
 /// Place the same native meshes in a terrain block or an isolated interior cell.
 fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: bool, mut interior_instances: Option<&mut Vec<Vec<u32>>>) -> (Loader<'a>, Vec<Placed>, usize, usize, usize) {
     let WorldFiles { arch, ix, .. } = files;
-    let mut ld = Loader { render, interior: interior_instances.is_some(), arch, textures: Vec::new(), texture_keys: Vec::new(), cache: &files.texture_cache, tex_ids: HashMap::new(), parts: Vec::new(), meshes: HashMap::new(), bounds: HashMap::new(), missing_tex: 0, overrides: files.overrides.as_ref().filter(|_| render), override_ids: HashMap::new(), sets: Vec::new(), overridden: 0 };
+    let mut ld = Loader { render, interior: interior_instances.is_some(), arch, textures: Vec::new(), texture_keys: Vec::new(), cache: &files.texture_cache, tex_ids: HashMap::new(), parts: Vec::new(), meshes: HashMap::new(), bounds: HashMap::new(), missing_tex: 0, overrides: files.overrides.as_deref().filter(|_| render), override_ids: HashMap::new(), sets: Vec::new(), overridden: 0 };
     let mut placed_list = Vec::new();
     // Texture 0: plain white.
     if render {
@@ -1358,7 +1344,7 @@ fn load_near<'a>(files: &'a WorldFiles, area: CellRect, render: bool) -> Result<
     let halo = i32::from(render);
     for y in area.lo.1 - halo..=area.hi.1 + halo {
         for x in area.lo.0 - halo..=area.hi.0 + halo {
-            if !files.land_cells.contains(&(x, y)) { continue; }
+            if !files.has_land((x, y)) { continue; }
             if let Some(land) = files.source_land((x, y))? { lands.insert((x, y), land); }
         }
     }
@@ -1473,8 +1459,7 @@ enum Backdrop { None, Cutout, Full }
 fn load_scene(files: &WorldFiles, cx: i32, cy: i32, radius: i32, backdrop: Backdrop) -> Result<WorldData, Box<dyn std::error::Error>> {
     let t0 = std::time::Instant::now();
     let NearBlock { mut ld, terrain, water, lands, shared, mut land_textures, max_palette, placed_list, placed, hidden, no_model } = load_near(files, CellRect::square(cx, cy, radius), true)?;
-    let WorldFiles { arch, ix, world, .. } = files;
-    let world_water = ix.world_water.get(world).copied();
+    let WorldFiles { arch, ix, .. } = files;
     let cells_with_land = terrain.len();
     let cell = 4096.0;
 
@@ -1482,7 +1467,12 @@ fn load_scene(files: &WorldFiles, cx: i32, cy: i32, radius: i32, backdrop: Backd
     // density and slope limits (GRAS). A jittered grid covers the loaded cells; at each point a
     // land texture is drawn by its blend weight there, then one of its grasses by chance.
     let t_grass = std::time::Instant::now();
-    let grass = grow_grass(&mut ld, ix, &lands, &shared, (cx, cy), radius);
+    let grass = if files.flags() & space::NO_GRASS == 0 {
+        grow_grass(&mut ld, ix, &lands, &shared, (cx, cy), radius)
+    } else {
+        for texture in &mut land_textures { texture.grass = 0.0; }
+        "disabled by worldspace".into()
+    };
     let grass = format!("{grass} in {:?}", t_grass.elapsed());
 
     // Water's flow maps (64x64 per cell, BGRA) packed north-up, and its normal maps.
@@ -1525,8 +1515,8 @@ fn load_scene(files: &WorldFiles, cx: i32, cy: i32, radius: i32, backdrop: Backd
     let t_lod = std::time::Instant::now();
     let lod = match backdrop {
         Backdrop::None => "none".into(),
-        Backdrop::Cutout => distant(&mut ld, files, (cx, cy), Some(radius), world_water)?,
-        Backdrop::Full => distant(&mut ld, files, (cx, cy), None, world_water)?,
+        Backdrop::Cutout => distant(&mut ld, files, (cx, cy), Some(radius))?,
+        Backdrop::Full => distant(&mut ld, files, (cx, cy), None)?,
     };
     let lod = format!("{lod} in {:?}", t_lod.elapsed());
 
@@ -1707,7 +1697,7 @@ fn scenery_kind(path: &str) -> Option<SceneryKind> {
 
 /// Use authored positions for the lines and masses visible across a valley. Province-wide
 /// instances of a shape share mesh and material buffers; the GPU submits only nearby batches.
-fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::Stands, cutout: Option<CellRect>) -> Result<(usize, usize, HashSet<(i32, i32)>), esm::EsmError> {
+fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::Stands, loaded: impl Fn(i32, i32) -> bool) -> Result<(usize, usize, HashSet<(i32, i32)>), esm::EsmError> {
     let mut models: BTreeMap<u32, Vec<Mat4>> = BTreeMap::new();
     let candidates: HashMap<_,_> = files.ix.scenery_without_lod.iter().filter_map(|(&id,&dims)| {
         let path = kiln_formats::norm_path(&files.ix.models[&id]);
@@ -1723,7 +1713,7 @@ fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::S
     cells.sort_unstable();
     cells.dedup();
     for (x, y) in cells {
-        if cutout.is_some_and(|r| r.contains((x, y))) { continue; }
+        if loaded(x, y) { continue; }
         for r in files.references(CellRect::square(x, y, 0))? {
             if trees.observe(files, &r) { continue; }
             if city_stand_ins.contains(&r.base) && files.visible(&r) {
@@ -1786,11 +1776,15 @@ const LOD_RADIUS: i32 = 96;
 /// near the camera. Terrain comes from LAND heights (exact, so it meets the loaded terrain) with
 /// the LOD terrain texture of its block. Objects (mountains, cliffs, large buildings) come from the
 /// block's BTO mesh with the loaded area cut out. Cells with water get a water plane.
-fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Option<i32>, world_water: Option<f32>) -> Result<String, esm::EsmError> {
-    let WorldFiles { plugin, ix, world, .. } = files;
-    let world = *world;
+fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Option<i32>) -> Result<String, esm::EsmError> {
+    let files = active.lod_source();
+    let ix = &files.ix;
+    let own_lod = files.world == active.world;
+    let grass = active.flags() & space::NO_GRASS == 0;
+    let draw_water = active.flags() & space::NO_LOD_WATER == 0;
     let (cx, cy) = centre;
-    let loaded = |x: i32, y: i32| cutout.is_some_and(|r| (x - cx).abs() <= r && (y - cy).abs() <= r);
+    let rect = cutout.map(|r| CellRect::square(cx, cy, r));
+    let loaded = |x, y| rect.is_some_and(|r| r.contains((x, y))) && (own_lod || active.has_land((x, y)));
     // Leaves of a quadtree over 32-cell blocks: subdivide while the block is closer than its size.
     let mut leaves: Vec<(i32, i32, i32)> = Vec::new();
     let mut stack: Vec<(i32, i32, i32)> = Vec::new();
@@ -1798,7 +1792,7 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
     if cutout.is_none() {
         // A walk can start at any edge. Include every authored LAND and its neighbouring LOD,
         // even if it is farther from the initial camera than the static screenshot horizon.
-        for &(x, y) in &files.land_cells {
+        for &(x, y) in files.landscape.groups.keys() {
             bounds = (bounds.0.min(x - 8), bounds.1.max(x + 8), bounds.2.min(y - 8), bounds.3.max(y + 8));
         }
     }
@@ -1817,7 +1811,7 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
         let dx = (x0 - cx).max(cx - (x0 + l - 1)).max(0);
         let dy = (y0 - cy).max(cy - (y0 + l - 1)).max(0);
         let d = dx.max(dy);
-        if x0 > bounds.1 || x0 + l <= bounds.0 || y0 > bounds.3 || y0 + l <= bounds.2 || (loaded(x0, y0) && loaded(x0 + l - 1, y0 + l - 1)) {
+        if x0 > bounds.1 || x0 + l <= bounds.0 || y0 > bounds.3 || y0 + l <= bounds.2 || (y0..y0 + l).all(|y| (x0..x0 + l).all(|x| loaded(x, y))) {
             continue;
         }
         if l > 4 && d < l {
@@ -1830,11 +1824,11 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
     // One parallel decode supplies ground heights, painted materials and vegetation roots.
     let tiles = surface::Tiles::load(ld, ix);
     let mut cells: Vec<_> = leaves.iter().flat_map(|&(l, x0, y0)| (0..l * l).map(move |k| (x0 + k % l, y0 + k / l, l)))
-        .filter(|&(x, y, _)| !loaded(x, y) && in_range(x, y) && files.land_cells.contains(&(x, y))).collect();
+        .filter(|&(x, y, _)| !loaded(x, y) && in_range(x, y) && files.has_land((x, y))).collect();
     if let Some(radius) = cutout {
         for y in cy - radius..=cy + radius {
             for x in cx - radius..=cx + radius {
-                if files.land_cells.contains(&(x, y)) { cells.push((x, y, 0)); }
+                if loaded(x, y) && files.has_land((x, y)) { cells.push((x, y, 0)); }
             }
         }
     }
@@ -1843,9 +1837,9 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
         let tiles = &tiles;
         let chunks: Vec<_> = cells.chunks(cells.len().div_ceil(threads).max(1)).map(|ch| {
             sc.spawn(move || ch.iter().filter_map(|&(x, y, l)| {
-                let g = ix.cells.get(&(world, x, y))?.children?;
-                let land = esm::Index::land(plugin, g).ok()??;
-                let plants = vegetation::sample(files, (x, y), &land, l.clamp(1, 8) as usize);
+                let g = *files.landscape.groups.get(&(x, y))?;
+                let land = esm::Index::land(&files.plugin, g).ok()??;
+                let plants = if grass { vegetation::sample(files, (x, y), &land, l.clamp(1, 8) as usize) } else { Vec::new() };
                 let paint = (l > 0).then(|| tiles.cell(&land, surface::steps(l)));
                 Some(((x, y), land.heights, paint, plants))
             }).collect::<Vec<_>>())
@@ -1864,9 +1858,6 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
 
     let c = game_to_render();
     let cell = 4096.0f32;
-    let radius = cutout.unwrap_or(0);
-    let (lx0, lx1) = ((cx - radius) as f32 * cell, (cx + radius + 1) as f32 * cell);
-    let (ly0, ly1) = ((cy - radius) as f32 * cell, (cy + radius + 1) as f32 * cell);
     let (mut tris, mut objects, mut water_cells) = (0usize, 0usize, 0usize);
     for &(l, x0, y0) in &leaves {
         // Terrain: a grid per cell at a stride that grows with the block, plus skirts that hide
@@ -1947,7 +1938,7 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
         let mut wi: Vec<u32> = Vec::new();
         for cyy in y0..y0 + l {
             for cxx in x0..x0 + l {
-                if loaded(cxx, cyy) || !in_range(cxx, cyy) {
+                if !draw_water || loaded(cxx, cyy) || !in_range(cxx, cyy) {
                     continue;
                 }
                 let Some(h) = files.cell_water((cxx, cyy)) else { continue };
@@ -1985,11 +1976,13 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
         by += 4;
     }
     let mut stands = tree::Stands::new(&tree_refs);
-    let (landmarks, scenery, districts) = settlement_landmarks(ld, files, &mut stands, cutout.map(|r| CellRect::square(cx, cy, r)))?;
+    let (landmarks, scenery, districts) = settlement_landmarks(ld, files, &mut stands, loaded)?;
     let matched_trees = stands.upload(ld, files);
     let mut districts = districts;
     districts.extend(files.city.blocks.keys().copied());
-    files.city.place(ld, files);
+    // The parent BTO yields to resident child cells. The extra approach geometry
+    // replaces that BTO only while the player is in the parent worldspace.
+    if own_lod { files.city.place(ld, files); }
     let mut object_blocks = leaves.clone();
     while let Some((l, x0, y0)) = object_blocks.pop() {
         if l > 4 && districts.iter().any(|&(x, y)| (x0..x0 + l).contains(&x) && (y0..y0 + l).contains(&y)) {
@@ -2001,7 +1994,7 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
         let bto = format!("meshes\\terrain\\tamriel\\objects\\tamriel.{l}.{x0}.{y0}.bto");
         if let Some(mesh) = ld.arch.read(&bto).ok().flatten().and_then(|b| nif::parse(&b).ok()) {
             for (si, sh) in mesh.shapes.iter().enumerate() {
-                let split = files.city.blocks.get(&(x0, y0)).filter(|_| l == 4).and_then(|b| b.get(&si));
+                let split = files.city.blocks.get(&(x0, y0)).filter(|_| own_lod && l == 4).and_then(|b| b.get(&si));
                 let (mut keep, mut lod_cells) = (Vec::new(), Vec::new());
                 if l == 4 && !sh.segments.is_empty() && sh.segments.len() <= 16 {
                     for (slot, indices) in sh.segments.iter().enumerate() {
@@ -2021,7 +2014,7 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
                     // Coarser aggregate BTOs have no per-cell segments.
                     keep.extend(sh.indices.chunks_exact(3).filter(|t| {
                         let (mx, my) = t.iter().fold((0.0, 0.0), |a, &i| (a.0 + sh.positions[i as usize][0] / 3.0, a.1 + sh.positions[i as usize][1] / 3.0));
-                        !(mx >= lx0 && mx < lx1 && my >= ly0 && my < ly1)
+                        !loaded((mx / cell).floor() as i32, (my / cell).floor() as i32)
                     }).flatten().copied());
                 }
                 if let Some(split) = split {
@@ -2051,7 +2044,7 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
     }
     // The sea: the worldspace's default water as one plane past everything, as the game draws it.
     // Land hides it wherever land stands higher.
-    if let Some(h) = world_water {
+    if let Some(h) = files.default_water().filter(|_| draw_water) {
         let sea_radius = (cx - bounds.0).max(bounds.1 - cx).max(cy - bounds.2).max(bounds.3 - cy) + 64;
         let half = sea_radius as f32 * cell * UNIT_M;
         let (mx, mz) = ((cx as f32 + 0.5) * cell * UNIT_M, -(cy as f32 + 0.5) * cell * UNIT_M);

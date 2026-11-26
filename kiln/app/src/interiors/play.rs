@@ -26,6 +26,7 @@ impl App {
         let mut save = self.visits.as_ref().expect("playable visits").save.clone();
         save.position = self.body.feet(1.0).into();
         save.yaw = self.cam.yaw;
+        save.resident = self.resident.as_ref().map(|r| r.snapshot());
         save
     }
 
@@ -81,8 +82,15 @@ impl App {
         let eye = if self.body.third {
             player_body::first_eye(self.body.eye(1.0), self.cam.yaw, self.cam.pitch)
         } else { self.cam.pos };
-        let Some(form) = visits.meshes.pick_from_camera(self.cam.pos, self.cam.dir(), eye, REACH, &self.ground) else { return Ok(false) };
-        let (next, message) = visits.use_target(form, self.body.feet(1.0), self.cam.yaw)?;
+        let Some(form) = visits.meshes.pick_from_camera(self.cam.pos, self.cam.dir(), eye, REACH, &self.ground) else {
+            if let Some(name) = self.resident.as_ref().and_then(|r| r.identify(self.cam.pos, self.cam.dir(), eye, REACH, &self.ground)) {
+                self.notice(&name.to_owned());
+                return Ok(true);
+            }
+            return Ok(false)
+        };
+        let (mut next, message) = visits.use_target(form, self.body.feet(1.0), self.cam.yaw)?;
+        next.resident = self.resident.as_ref().map(|r| r.snapshot());
         if let Some(line) = message {
             let w = self.world.as_mut().ok_or("item has no resident room")?;
             let changed = w.remove_interior_reference(form);
@@ -109,31 +117,47 @@ impl App {
     /// Dropping the worker joins it, so a queued exterior result cannot reach an interior.
     pub(crate) fn restore(&mut self, next: Save) -> Result<()> {
         let visits = self.visits.as_ref().ok_or("no active place")?;
-        let files = self.files.as_ref().ok_or("no Skyrim world loaded")?;
         visits.validate(&next)?;
-        let w = scene(files, &next, self.initial.radius, true)?;
+        let tick = self.resident.as_ref().map(|r| r.restore_tick(next.resident)).transpose()?;
+        let files = visits.files_for(next.place).clone();
+        let unopposed = visits.unopposed(next.place);
+        let w = scene(&files, &next, self.initial.radius, true)?;
         let ground = Collision::build(&w);
         let mut body = restored_body(&ground, &next)?;
         body.third = self.body.third;
         self.tune.value.apply_to(&mut body.tune);
-        let meshes = visits.targets(files, &next)?;
+        let meshes = visits.targets(&files, &next)?;
         let state = self.state.as_mut().ok_or("place change before window initialization")?;
         let gpu = &mut state.gpu;
         let mut cam = Camera { yaw: next.yaw, pitch: 0.0, pos: body.eye(1.0), fov_y: self.cam.fov_y };
         cam.pos = player_body::first_eye(cam.pos, cam.yaw, cam.pitch);
-        let new_avatar = if body.interior && self.avatar.is_none() {
+        let new_avatar = if unopposed && self.avatar.is_none() {
             Some(IndoorAvatar::load(files.archives(), &ground, &body, &cam, &self.tune.value)?)
         } else { None };
         drop(self.stream.take());
         self.world = None;
         if body.interior {
+            gpu.upload(&w);
+            self.world = Some(w);
+        } else {
+            gpu.clear_static_scene();
+            self.initial.centre = w.centre;
+            let mut uploader = gpu.stream_uploader();
+            gpu.set_chunk(w.centre, uploader.prepare(&w));
+            self.stream = Some(stream::Stream::new(files.clone(), uploader, self.initial));
+        }
+        // F9 can leave a fallen fight. Start its new round before the destination parks it.
+        if let Some(b) = self.bandit.as_mut().filter(|b| fight::you_fell(b).is_some()) {
+            let fight_ground = if unopposed { &self.ground } else { &ground };
+            fight::restart(b, fight_ground, &self.tune.value);
+            if let Some(magic) = &mut self.magic { magic.cast.reset(); }
+        }
+        if unopposed {
             if let Some(b) = self.bandit.take() {
                 let visible = gpu.dynamic_visibility();
                 for id in 0..visible.len() { gpu.set_dynamic_visible(id, false); }
                 self.parked = Some((b, visible));
             }
-            gpu.upload(&w);
-            self.world = Some(w);
             if let Some(mut avatar) = new_avatar {
                 avatar.upload(gpu);
                 self.avatar = Some(avatar);
@@ -144,11 +168,6 @@ impl App {
             if let Some(hud) = &mut self.hud { hud.bars = Default::default(); }
         } else {
             if let Some(a) = &self.avatar { a.hide(gpu); }
-            gpu.clear_static_scene();
-            self.initial.centre = w.centre;
-            let mut uploader = gpu.stream_uploader();
-            gpu.set_chunk(w.centre, uploader.prepare(&w));
-            self.stream = Some(stream::Stream::new(files.clone(), uploader, self.initial));
             if let Some((b, visibility)) = self.parked.take() {
                 for (id, visible) in visibility.into_iter().enumerate() { gpu.set_dynamic_visible(id, visible); }
                 self.bandit = Some(b);
@@ -157,22 +176,27 @@ impl App {
                 if let Some(b) = &mut self.bandit { b.upload(gpu); }
             }
             if let Some(b) = &mut self.bandit {
-                if fight::you_fell(b).is_some() { fight::restart(b, &ground, &self.tune.value); }
                 b.carry = Default::default();
                 if let Some(p) = &mut b.player { p.reset(); }
                 let eye = crate::to_local(b.rd.origin, body.eye(1.0));
                 b.sword.teleport(&mut b.rd, sword::place(eye, sword::view_basis(cam.yaw, cam.pitch), guard()));
                 b.rd.save_pose();
+            } else if let Some(avatar) = &mut self.avatar {
+                avatar.enter(&ground, &body, &cam);
             }
         }
         if let Some(magic) = &mut self.magic {
             magic.cast.enter_scene(body.feet(1.0));
             gpu.set_spell_frame(&crate::gpu::SpellFrame::default());
         }
+        self.files = Some(files);
         gpu.reset_history();
         self.body = body;
         self.cam = cam;
         self.ground = ground;
+        if let Some((r, tick)) = self.resident.as_mut().zip(tick) {
+            r.restore(tick, next.place, self.body.feet(1.0));
+        }
         self.hit_queued = None;
         self.jump_queued = false;
         self.reset_queued = false;

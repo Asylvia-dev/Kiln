@@ -9,13 +9,20 @@ What changed for someone playing, newest first. One line per change, in a player
 - A charged release reports when the player hand model is unavailable and keeps your magicka.
 - Switching the off hand to a spell mid-cut releases guard and leaves the next sword attack available.
 - The spellmaker skips installed effects and carriers with invalid damage or flight data.
+- Cast with either hand inside Whiterun and keep your equipped spell and remaining magicka when you cross the gate.
+- Loading a save after you fall restores full magicka along with your health for the new round.
 - The chase camera stays above the ground when you look up, and a nearby wall or fighter behind your casting hand can no longer pull your shot backward.
 - Equip a sword or a charged spell in either hand. Aim and release a bolt from your palm while the other hand keeps its own pose and action.
 - Open the spellmaker with M to combine two installed damage effects, choose their carrier, compare the cost with your magicka and equip the result.
 - If a release costs more magicka than you have, the HUD shows the cost and the amount available.
 - Spell hits take health and can stagger the bandit. The charge, flying missile and impact illuminate nearby surfaces.
+- Embry eats at the Sleeping Giant Inn, spends the day outside and walks back in the evening. His day continues while you are away and resumes when you load your save.
+- Start at a particular hour with `--start-hour 0..23` and add `--clock` to show the in-game time.
+- Press E within reach of Embry to see his name.
 - The bandit finds his way to you: he walks round fences, rocks and houses on Skyrim's own navigation paths, and once he has taken you on he chases you through Riverwood.
 - When you die, your body falls limp through the same physics as his, and the camera rides your head down so you see the fall and watch him from the ground.
+- Press E at Whiterun’s main gate to enter the city. Walk through the Plains District to the market, look up at Dragonsreach, and use the gate to return to the tundra.
+- Save inside Whiterun with F5. F9 or a fresh launch with `--load` restores your spot and heading inside the walls.
 - Walk past the textured lighthouse, boardwalks and houses of Seyda Neen with `--world morrowind`.
 - Explore the wooded shore at the Imperial Prison sewer exit with `--world oblivion`. Both worlds accept `--cell X Y` and use your usual movement controls.
 - Walk through the doors of the Riverwood Trader and Sleeping Giant Inn and return where Skyrim places you outside.

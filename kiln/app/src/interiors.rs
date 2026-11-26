@@ -1,4 +1,4 @@
-//! Resolve the Riverwood stops once against Skyrim.esm. The XTEL on the door being
+//! Resolve the playable doors once against Skyrim.esm. The XTEL on the door being
 //! used owns the destination transform, in the other place's coordinate frame.
 mod play;
 mod avatar;
@@ -12,6 +12,7 @@ use kiln_formats::esm::{self, Reference};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::path::Path;
+use std::sync::Arc;
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(super) const REACH: f32 = 2.0;
@@ -27,6 +28,8 @@ struct Target {
 }
 
 pub(super) struct Visits {
+    pub(super) tamriel: Arc<WorldFiles>,
+    city: Arc<WorldFiles>,
     objects: BTreeMap<Place, Vec<Target>>,
     names: HashMap<u32, String>,
     pub save: Save,
@@ -35,7 +38,7 @@ pub(super) struct Visits {
 }
 
 impl Visits {
-    pub fn open(files: &WorldFiles, data: &Path, save: Save) -> Result<Self> {
+    pub fn open(files: &Arc<WorldFiles>, data: &Path, save: Save) -> Result<Self> {
         let ix = files.index();
         let names = ix.item_names(files.archives(), data, files.plugin())?;
         let exterior = Place::world(files.world_id());
@@ -49,11 +52,7 @@ impl Visits {
                 if let Some(link) = r.teleport {
                     // An interior door can also open into another interior. Only a reciprocal
                     // reference in Tamriel establishes an exterior destination.
-                    let at = world::game_to_render().transform_point3(link.pos.into());
-                    let reverse = files.references_at(world::terrain_cell(at.x, at.z), 1)?.into_iter()
-                        .find(|other| other.form == link.door && files.visible(other) &&
-                              other.teleport.is_some_and(|back| back.door == r.form));
-                    if let Some(other) = reverse {
+                    if let Some(other) = reciprocal(files, r.form, link)? {
                         objects.get_mut(&exterior).unwrap().push(Target { reference: other, destination: Some(inside) });
                         contents.push(Target { reference: r, destination: Some(exterior) });
                     }
@@ -66,10 +65,45 @@ impl Visits {
             }
             objects.insert(inside, contents);
         }
-        let mut visits = Self { objects, names, save, meshes: Default::default(), inventory_cursor: 0 };
+        let city = files.child_world("WhiterunWorld")?;
+        let city_place = Place::world(city.world_id());
+        let parent_doors: HashMap<_, _> = files.persistent_doors().map(|r| (r.form, r)).collect();
+        let mut gates = Vec::new();
+        for door in city.persistent_doors() {
+            let Some(&other) = door.teleport.and_then(|link| parent_doors.get(&link.door)) else { continue };
+            if other.teleport.is_some_and(|back| back.door == door.form) {
+                objects.get_mut(&exterior).unwrap().push(Target { reference: other.clone(), destination: Some(city_place) });
+                gates.push(Target { reference: door.clone(), destination: Some(exterior) });
+            }
+        }
+        if gates.is_empty() { return Err("WhiterunWorld has no reciprocal Tamriel gate".into()); }
+        objects.insert(city_place, gates);
+        let mut visits = Self { tamriel: files.clone(), city, objects, names, save, meshes: Default::default(), inventory_cursor: 0 };
         visits.validate(&visits.save)?;
-        visits.meshes = visits.targets(files, &visits.save)?;
+        visits.meshes = visits.targets(visits.files_for(visits.save.place), &visits.save)?;
         Ok(visits)
+    }
+
+    /// Reciprocal XTEL arrival markers, each in its own coordinate frame.
+    pub fn passage(&self, outside: Place, inside: Place) -> Result<(&Reference, &Reference)> {
+        for t in &self.objects[&outside] {
+            if t.destination != Some(inside) { continue; }
+            let entry = t.reference.teleport.ok_or("missing entry XTEL")?;
+            let back = self.objects[&inside].iter().find(|r| r.reference.form == entry.door)
+                .ok_or("missing linked exit XTEL")?;
+            if back.reference.teleport.is_some_and(|link| link.door == t.reference.form) {
+                return Ok((&t.reference, &back.reference));
+            }
+        }
+        Err(format!("no reciprocal passage from {outside} to {inside}").into())
+    }
+
+    pub fn files_for(&self, place: Place) -> &Arc<WorldFiles> {
+        if place == Place::world(self.city.world_id()) { &self.city } else { &self.tamriel }
+    }
+
+    pub fn unopposed(&self, place: Place) -> bool {
+        place != Place::world(self.tamriel.world_id())
     }
 
     /// Browse the carried stacks in the same brief HUD line as pickup feedback.
@@ -127,6 +161,12 @@ impl Visits {
     }
 }
 
+fn reciprocal(files: &WorldFiles, source: u32, link: esm::interior::Teleport) -> Result<Option<Reference>> {
+    let at = world::game_to_render().transform_point3(link.pos.into());
+    Ok(files.references_at(world::terrain_cell(at.x, at.z), 1)?.into_iter()
+        .find(|r| r.form == link.door && files.visible(r) && r.teleport.is_some_and(|back| back.door == source)))
+}
+
 pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32, streaming: bool) -> Result<WorldData> {
     if save.place.is_interior() {
         let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).map(|id| id.local()).collect();
@@ -138,7 +178,7 @@ pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32, streaming: boo
         let [x, _, z] = save.position;
         let cell = world::terrain_cell(x, z);
         // Check membership before doing arithmetic on arbitrary coordinates supplied by a save.
-        if !files.index().cells.contains_key(&(files.world_id(), cell.0, cell.1)) { return Err("saved position outside Tamriel".into()); }
+        if !files.has_land(cell) { return Err("saved position outside playable worldspace LAND".into()); }
         if streaming { files.load_start(cell.0, cell.1, radius) }
         else { files.load_static(cell.0, cell.1, radius) }
     }

@@ -30,9 +30,9 @@ impl LiveMagic {
         let events = if let Some(b) = bandit {
             let aim = aim(&self.cast, Some(b), ground, eye, cam);
             self.cast.tick(b, you, ground, tune, aim)
-        } else if let Some(avatar) = avatar.filter(|_| you.body.interior) {
+        } else if let Some(avatar) = avatar {
             let aim = aim(&self.cast, None, ground, eye, cam);
-            self.cast.tick_indoor(avatar, you, ground, tune, aim)
+            self.cast.tick_unopposed(avatar, you, ground, tune, aim)
         } else { Vec::new() };
         self.previous_shoulder = self.shoulder;
         self.shoulder += (shoulder_side(&self.cast) - self.shoulder) * 0.18;

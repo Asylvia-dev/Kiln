@@ -109,6 +109,41 @@ impl NavMesh {
         best.map(|b| b.1)
     }
 
+    /// Nearest point on the walkable surface within a sphere around an authored marker. Beds
+    /// and doors can be beside the polygon or above it. Equal distances use the lower index.
+    pub fn project(&self, p: V3, reach: f32) -> Option<(u32, V3)> {
+        if !p.is_finite() || !reach.is_finite() || reach < 0.0 { return None; }
+        let bucket = |v: f32, origin: f32, count: usize| (((v - origin) / BUCKET) as usize).min(count - 1);
+        let xs = bucket(p.x - reach, self.origin.0, self.size.0)..=bucket(p.x + reach, self.origin.0, self.size.0);
+        let ys = bucket(p.y - reach, self.origin.1, self.size.1)..=bucket(p.y + reach, self.origin.1, self.size.1);
+        let mut best: Option<(f32, u32, V3)> = None;
+        for y in ys {
+            for x in xs.clone() {
+                for &tri in &self.buckets[y * self.size.0 + x] {
+                    let [a, b, c] = self.corners(tri);
+                    let normal = (b - a).cross(c - a);
+                    if normal.z.abs() < 1e-9 { continue; }
+                    let projection = p - normal * ((p - a).dot(normal) / normal.len_sq());
+                    let mut consider = |q: V3| {
+                        let dist = (q - p).len_sq();
+                        if dist <= reach * reach && best.is_none_or(|(d, t, _)| dist < d || (dist == d && tri < t)) {
+                            best = Some((dist, tri, q));
+                        }
+                    };
+                    if self.over(tri, projection).is_some() {
+                        consider(projection);
+                    } else {
+                        for (v, w) in [(a, b), (b, c), (c, a)] {
+                            let edge = w - v;
+                            consider(v + edge * ((p - v).dot(edge) / edge.len_sq()).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, t, q)| (t, q))
+    }
+
     /// Whether the straight line from `a` (on triangle `from`) to `b` stays on the mesh: it
     /// crosses only edges that have a triangle beyond them, until it reaches the one under `b`,
     /// at `b`'s height within `reach` (not a deck above or the ground below).
@@ -163,7 +198,60 @@ impl NavMesh {
     /// was found within `budget` triangle expansions.
     pub fn path(&self, a: V3, ta: u32, b: V3, tb: u32, radius: f32, budget: usize, out: &mut Vec<V3>) -> Option<f32> {
         out.clear();
+        let portals = self.corridor(a, ta, b, tb, radius, budget)?;
+        let mut corners = Vec::new();
+        funnel(&portals, &mut corners);
+        // A taut path turns only at the mesh's outer edge. A turn at an inner vertex means the
+        // search's corridor was not the shortest: walk straight past it where the mesh allows.
+        let mut i = 0;
+        while i + 1 < corners.len() {
+            let (_, free) = corners[i];
+            let prev = if i == 0 { a } else { corners[i - 1].0 };
+            let next = corners[i + 1].0;
+            let shortcut = free && self.locate(prev, 2.0).is_some_and(|t| self.clear(t, prev, next, 2.0));
+            if shortcut {
+                corners.remove(i);
+                i = i.saturating_sub(1);
+            } else {
+                i += 1;
+            }
+        }
+        out.extend(corners.iter().map(|c| c.0));
+        let mut len = 0.0;
+        let mut prev = a;
+        for &p in out.iter() {
+            len += (p - prev).len();
+            prev = p;
+        }
+        Some(len)
+    }
+
+    /// A surface polyline including both endpoints and every crossed triangle edge. The
+    /// horizontal funnel can cross a crest between corners: each crossing takes its height
+    /// from the portal, so distant walkers follow exactly the same slopes as nearby walkers.
+    pub fn grounded_path(&self, a: V3, ta: u32, b: V3, tb: u32, radius: f32, budget: usize) -> Option<Vec<V3>> {
+        let portals = self.corridor(a, ta, b, tb, radius, budget)?;
+        let mut out = vec![a];
+        let mut first = 1;
+        let mut to_corner = |corner, i, _| {
+            // Successive turns can land on the same portal when the path grazes a vertex.
+            if i < first { return; }
+            let start = *out.last().unwrap();
+            for portal in &portals[first..i] {
+                let crossing = portal.toward(start, corner);
+                if out.last() != Some(&crossing) { out.push(crossing); }
+            }
+            if out.last() != Some(&corner) { out.push(corner); }
+            first = i + 1;
+        };
+        if !funnel_turns(&portals, &mut to_corner) { return None; }
+        to_corner(b, portals.len() - 1, false);
+        Some(out)
+    }
+
+    fn corridor(&self, a: V3, ta: u32, b: V3, tb: u32, radius: f32, budget: usize) -> Option<Vec<Portal>> {
         let n = self.tris.len();
+        if ta as usize >= n || tb as usize >= n { return None; }
         let (ta, tb) = (ta as usize, tb as usize);
         let mut g = vec![f32::MAX; n];
         let mut from = vec![NONE; n];
@@ -218,32 +306,7 @@ impl NavMesh {
             portals.push(self.portal(w[0], k, radius).unwrap());
         }
         portals.push(Portal::point(b));
-        let mut corners = Vec::new();
-        funnel(&portals, &mut corners);
-        // A taut path turns only at the mesh's outer edge. A turn at an inner vertex means the
-        // search's corridor was not the shortest: walk straight past it where the mesh allows.
-        let mut i = 0;
-        while i + 1 < corners.len() {
-            let (c, free) = corners[i];
-            let prev = if i == 0 { a } else { corners[i - 1].0 };
-            let next = corners[i + 1].0;
-            let shortcut = free && self.locate(prev, 2.0).is_some_and(|t| self.clear(t, prev, next, 2.0));
-            if shortcut {
-                corners.remove(i);
-                i = i.saturating_sub(1);
-            } else {
-                let _ = c;
-                i += 1;
-            }
-        }
-        out.extend(corners.iter().map(|c| c.0));
-        let mut len = 0.0;
-        let mut prev = a;
-        for &p in out.iter() {
-            len += (p - prev).len();
-            prev = p;
-        }
-        Some(len)
+        Some(portals)
     }
 
     /// Edge `k` of triangle `t` as a portal seen from inside `t`: its left and right ends, each
@@ -297,6 +360,14 @@ impl Portal {
 /// corners where it turns, each with whether it is an inner vertex, ending at the last point
 /// (the start is left out).
 pub fn funnel(portals: &[Portal], out: &mut Vec<(V3, bool)>) {
+    funnel_turns(portals, |corner, _, free| out.push((corner, free)));
+    let goal = portals[portals.len() - 1].l;
+    if out.last().is_none_or(|p| flat(p.0 - goal).len_sq() > 1e-12) {
+        out.push((goal, false));
+    }
+}
+
+fn funnel_turns(portals: &[Portal], mut turn: impl FnMut(V3, usize, bool)) -> bool {
     let mut apex = portals[0].l;
     let (mut left, mut right) = (portals[0].l, portals[0].r);
     let (mut li, mut ri) = (0usize, 0usize);
@@ -313,7 +384,7 @@ pub fn funnel(portals: &[Portal], out: &mut Vec<(V3, bool)>) {
             } else {
                 // It crossed the left side: the left end is a corner.
                 apex = left;
-                out.push((apex, portals[li].free_l));
+                turn(apex, li, portals[li].free_l);
                 ri = li;
                 right = apex;
                 i = li + 1;
@@ -326,7 +397,7 @@ pub fn funnel(portals: &[Portal], out: &mut Vec<(V3, bool)>) {
                 li = i;
             } else {
                 apex = right;
-                out.push((apex, portals[ri].free_r));
+                turn(apex, ri, portals[ri].free_r);
                 li = ri;
                 left = apex;
                 i = ri + 1;
@@ -335,10 +406,7 @@ pub fn funnel(portals: &[Portal], out: &mut Vec<(V3, bool)>) {
         }
         i += 1;
     }
-    let goal = portals[portals.len() - 1].l;
-    if out.last().is_none_or(|p| flat(p.0 - goal).len_sq() > 1e-12) {
-        out.push((goal, false));
-    }
+    i == portals.len()
 }
 
 #[cfg(test)]
@@ -412,6 +480,26 @@ mod tests {
         let mut again = Vec::new();
         assert_eq!(m.path(a, ta, b, tb, r, 1000, &mut again).unwrap().to_bits(), len.to_bits());
         assert_eq!(again, out);
+    }
+
+    #[test]
+    fn grounded_funnel_follows_a_crest_and_projects_off_mesh_markers() {
+        let mut mesh = grid(4, &[]);
+        for v in &mut mesh.verts { v.z = (2.0 - (v.x - 2.0).abs()).max(0.0); }
+        let a = v3(0.25, 1.4, 0.25);
+        let b = v3(3.75, 2.6, 0.25);
+        let (ta, tb) = (mesh.locate(a, 0.01).unwrap(), mesh.locate(b, 0.01).unwrap());
+        let out = mesh.grounded_path(a, ta, b, tb, 0.2, 1000).unwrap();
+        assert_eq!((out[0], *out.last().unwrap()), (a, b));
+        assert!(out.iter().any(|p| (p.z - 2.0).abs() < 1e-5));
+        for pair in out.windows(2) {
+            let mid = (pair[0] + pair[1]) * 0.5;
+            assert!((mid.z - (2.0 - (mid.x - 2.0).abs())).abs() < 1e-5, "{mid:?}");
+        }
+        let marker = v3(-0.4, 1.5, 0.1);
+        assert!(mesh.project(marker, 0.3).is_none());
+        assert_eq!(mesh.project(marker, 0.5).unwrap().1, v3(0.0, 1.5, 0.0));
+        assert!(mesh.project(marker, f32::INFINITY).is_none());
     }
 
     #[test]

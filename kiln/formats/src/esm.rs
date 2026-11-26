@@ -3,6 +3,7 @@
 //! references, terrain.
 
 pub mod interior;
+pub mod resident;
 
 use crate::bin::{latin1, Cur};
 use std::borrow::Cow;
@@ -265,6 +266,10 @@ pub struct Index {
     pub location_by_edid: HashMap<String, u32>,
     pub world_by_edid: HashMap<String, u32>,
     pub world_parent: HashMap<u32, u32>,
+    /// WRLD PNAM selects which data a child inherits from WNAM.
+    pub world_parent_flags: HashMap<u32, u16>,
+    /// WRLD DATA, including small-world, no LOD water and no grass.
+    pub world_flags: HashMap<u32, u8>,
     pub interiors: HashMap<u32, CellLoc>,
     pub interior_by_edid: HashMap<String, u32>,
     lighting_templates: HashMap<u32, RecHeader>,
@@ -346,6 +351,12 @@ impl Index {
                         b"LCTN" => { if let Some(e) = sub(&subs, b"EDID") { ix.location_by_edid.insert(latin1(e), h.form); } }
                         b"WRLD" => {
                             if let Some(parent) = sub(&subs, b"WNAM").and_then(u32_of) { ix.world_parent.insert(h.form, parent); }
+                            if let Some(raw) = sub(&subs, b"PNAM").and_then(|b| b.get(..2)) {
+                                ix.world_parent_flags.insert(h.form, u16::from_le_bytes([raw[0], raw[1]]));
+                            }
+                            if let Some(&flags) = sub(&subs, b"DATA").and_then(|b| b.first()) {
+                                ix.world_flags.insert(h.form, flags);
+                            }
                             if let Some(e) = sub(&subs, b"EDID") { ix.world_by_edid.insert(latin1(e), h.form); }
                             if let Some(d) = sub(&subs, b"DNAM").filter(|d| d.len() >= 8) { ix.world_water.insert(h.form, f32_of(d, 1)); }
                         }
@@ -360,6 +371,13 @@ impl Index {
                                 if let Some(edid) = sub(&subs, b"EDID") { ix.interior_by_edid.insert(latin1(edid), h.form); }
                             }
                             last_cell_xy = xy;
+                            // A spatial CELL may carry water or location without any child GRUP.
+                            // Keep the metadata here; G_CELL_CHILDREN fills its optional range later.
+                            if block_end.last().is_some_and(|&end| h.offset < end) {
+                                if let (Some(&(world, _)), Some((x, y))) = (world_stack.last(), xy) {
+                                    ix.cells.insert((world, x, y), last_cell.unwrap());
+                                }
+                            }
                         }
                         b"MATO" => {
                             if let Some(m) = sub(&subs, b"MODL") {
