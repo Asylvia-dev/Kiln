@@ -2,6 +2,8 @@
 //!   kiln-app [--data <Skyrim\Data>] [--cell X Y] [--radius N] [--spawn x z]
 //!   kiln-app --shot out.png [--top] [--cam x y z yawDeg pitchDeg]   offscreen frame, for checks
 //!   kiln-app --world morrowind|oblivion [--cell X Y] [--shot out.png | --check-textures]
+//!   kiln-app --npc-day [--shot shots/npc-day.png]                     Embry's full day and the Trader return
+//!   kiln-app --start-hour H [--clock]                                start the daily simulation at H (0..23)
 //!   kiln-app --interior-trip [--shot shots/trader.png]               Riverwood door, pickup and fresh-process reload
 //!   kiln-app --whiterun-trip [--shot shots/whiterun-plains.png]      walk the gate, market and cold-load return
 //!   kiln-app --load <file>                                          resume a Kiln save
@@ -55,13 +57,18 @@ mod stream_edges;
 #[cfg(test)]
 mod texture_return;
 mod body;
+mod collapse;
 mod collision;
 mod fight;
+mod nav;
+mod pursuit;
 mod gpu;
 mod hud;
 mod save;
 mod interiors;
 mod interior_trip;
+mod resident;
+mod resident_actor;
 mod whiterun_trip;
 mod ragdoll;
 mod sword;
@@ -99,6 +106,8 @@ enum RegionCommand {
 struct Args {
     data: Option<String>,
     load: Option<std::path::PathBuf>,
+    start_hour: u8,
+    show_clock: bool,
     trip: Option<interior_trip::Phase>,
     cell: (i32, i32),
     radius: i32,
@@ -136,7 +145,7 @@ fn args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args {
         cell: (5, -11), radius: 3, spawn: None,
-        load: None, trip: None, data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
+        start_hour: 12, show_clock: false, load: None, trip: None, data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
         world: None, check_textures: false,
         road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
@@ -148,6 +157,13 @@ fn args() -> Args {
     while i < v.len() {
         match v[i].as_str() {
             "--load" => { a.load = Some(v.get(i + 1).filter(|s| !s.starts_with("--")).unwrap_or_else(|| { eprintln!("--load requires a save file"); std::process::exit(2) }).into()); i += 1; }
+            "--npc-day" => a.trip = Some(interior_trip::Phase::Resident),
+            "--clock" => a.show_clock = true,
+            "--start-hour" => {
+                a.start_hour = v.get(i+1).and_then(|s| s.parse().ok()).filter(|&h| h < 24)
+                    .unwrap_or_else(|| { eprintln!("--start-hour requires an integer from 0 to 23"); std::process::exit(2) });
+                i += 1;
+            }
             "--whiterun-trip" => a.trip = Some(interior_trip::Phase::CityParent),
             "--whiterun-trip-enter" => a.trip = Some(interior_trip::Phase::CityEnter),
             "--whiterun-trip-return" => a.trip = Some(interior_trip::Phase::CityReturn),
@@ -619,7 +635,7 @@ fn main() {
     let ground = Collision::build(&w);
     println!("kiln: collision: {} triangles in {:?}", ground.triangle_count(), t.elapsed());
     if let Some(r) = replay.as_mut().filter(|_| a.static_bench) { r.static_baseline(); }
-    let route_start = if a.trip == Some(interior_trip::Phase::Write) {
+    let route_start = if matches!(a.trip, Some(interior_trip::Phase::Write | interior_trip::Phase::Resident)) {
         let wp = &road_trip::ROUTE[0];
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
     } else if a.trip == Some(interior_trip::Phase::CityEnter) { Some(whiterun_trip::player_start(&ground)) }
@@ -659,7 +675,7 @@ fn main() {
         }
         if a.fight {
             let f0 = body.feet(1.0);
-            let ok = fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+            let ok = fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
             std::process::exit(if ok { 0 } else { 1 });
         }
         let ch = body::Character::load(&arch, SKELETON, &BANDIT).expect("load bandit");
@@ -1384,7 +1400,7 @@ fn main() {
         }
         // He fights back: scripted fights through the same tick the window runs.
         let f0 = body.feet(1.0);
-        ok &= fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+        ok &= fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -1428,13 +1444,27 @@ fn main() {
     if a.world.is_none() && !unopposed && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
     }
+    // Skyrim's navigation meshes for the cells around you, so he can walk round a fence to you.
+    let mut bandit = bandit;
+    if let Some(f) = bandit.as_mut().and_then(|b| b.fight.as_mut()) {
+        match nav::Nav::load(&data, a.cell, a.radius.max(3)) {
+            Ok(n) => {
+                println!("kiln: navigation: {} meshes, {} triangles around the start in {:.1} s", n.kept, n.mesh.tris.len(), n.seconds);
+                f.pursuit.nav = Some(Arc::new(n));
+            }
+            Err(e) => eprintln!("kiln: no navigation meshes, he walks straight at you: {e}"),
+        }
+    }
     let initial_pose = bandit.as_ref().map_or_else(guard_pose, |b| {
         let (g, q) = b.sword.pose(&b.rd, 1.0);
         sword::unplace(to_local(b.rd.origin, body.eye(1.0)), sword::view_basis(cam.yaw, cam.pitch), g, q)
     });
+    let resident = visits.as_ref().map(|v|
+        resident::ResidentPlay::open(&v.tamriel, v, a.start_hour, a.show_clock, &tune.value)
+    ).transpose().unwrap_or_else(|e| interiors::start_error("load Riverwood resident", e));
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
-        files, visits, trip: a.trip, parked: None, avatar: None, stream: None, initial: stream::Tile { centre: a.cell, radius: a.radius },
+        files, visits, resident, trip: a.trip, parked: None, avatar: None, stream: None, initial: stream::Tile { centre: a.cell, radius: a.radius },
         replay, static_bench: a.static_bench, failure: None, started,
         window_size: a.size, shot_path: a.shot, world: Some(w), ground, body, cam,
         state: None, keys: HashSet::new(), grabbed: false, last: std::time::Instant::now(),
@@ -1844,6 +1874,7 @@ fn to_local(origin: Vec3, p: Vec3) -> kiln_core::m::V3 {
 struct App {
     files: Option<Arc<world::WorldFiles>>,
     visits: Option<interiors::Visits>,
+    resident: Option<resident::ResidentPlay>,
     trip: Option<interior_trip::Phase>,
     parked: Option<(Bandit, Vec<bool>)>,
     avatar: Option<interiors::IndoorAvatar>,
@@ -1983,6 +2014,11 @@ impl App {
             let p = self.body.cur;
             let np = Vec3::new(p.x, p.y, p.z) + (f * mz + right * mx + Vec3::Y * up).normalize_or_zero() * speed * dt;
             self.body.set(np);
+            self.body.acc += dt;
+            while self.body.acc >= DT {
+                self.body.acc -= DT;
+                self.resident_tick();
+            }
         } else {
             // A hit can start or finish its pause in the middle of a render frame.
             // Spend only the paused portion, even when several physics ticks fit in one frame.
@@ -2020,6 +2056,7 @@ impl App {
                     if let Some(r) = &mut self.replay { r.blocked(); }
                     continue;
                 }
+                self.resident_tick();
                 let mut you = fight::You {
                     body: &mut self.body, swing: &mut self.swing, cut_aim: &mut self.cut_aim, last_pose: &mut self.last_pose,
                     landed: &mut self.landed, cam_yaw: self.cam.yaw, cam_pitch: self.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
@@ -2037,10 +2074,9 @@ impl App {
         }
         let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
         let mut eye = self.body.eye(alpha);
-        // Fallen in the fight: the view sinks to the ground until the restart.
-        if let Some(t) = self.bandit.as_ref().and_then(fight::you_fell) {
-            let u = (t / 0.9).min(1.0);
-            eye.y -= 1.3 * u * u * (3.0 - 2.0 * u);
+        // Fallen in the fight: the view rides your falling head until the restart.
+        if let Some(head) = self.bandit.as_ref().and_then(|b| fight::fallen_eye(b, alpha)) {
+            eye = head;
         }
         // Camera kick: a stiff, critically damped spring back to centre, stepped in 4 ms slices so
         // it stays stable at any frame rate.
@@ -2123,6 +2159,7 @@ impl ApplicationHandler for App {
                 adapter.get_info().name, config.width, config.height, config.present_mode, self.static_bench);
         }
         if let Some(b) = &mut self.bandit { b.upload(&mut gpu); }
+        if let Some(r) = &mut self.resident { r.upload(&mut gpu); }
         let depth = gpu.depth_view(config.width, config.height);
         self.state = Some(State { window, surface, config, gpu, depth });
         if let Some(phase) = self.trip {
@@ -2262,7 +2299,7 @@ impl ApplicationHandler for App {
                         s.gpu.update_dynamic(*id, &b.sword_mesh.parts[k].0, sm);
                     }
                     if let (Some(player), Some(fight::YouDrawn { pose, feet, yaw, .. })) = (&b.player, drawn) {
-                        if !self.body.third && !self.body.fly {
+                        if !self.body.third && !self.body.fly && fight::you_fell(b).is_none() {
                             self.cam.pos = player.clear_collar(self.cam.pos, self.cam.yaw, &pose, feet, yaw);
                         }
                         player.draw(&s.gpu, &pose, feet, yaw, !self.body.third, self.body.fly);
@@ -2271,6 +2308,10 @@ impl ApplicationHandler for App {
                 if let Some(avatar) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
                     let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
                     avatar.draw(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha);
+                }
+                if let Some(r) = &self.resident {
+                    r.draw(&s.gpu, self.body.acc / DT);
+                    if let Some((time, hud)) = r.clock().zip(self.hud.as_mut()) { hud.clock(time); }
                 }
                 // Grass bends around your feet, his feet and his body (render space, metres).
                 {

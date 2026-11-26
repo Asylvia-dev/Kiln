@@ -28,7 +28,7 @@ struct Target {
 }
 
 pub(super) struct Visits {
-    tamriel: Arc<WorldFiles>,
+    pub(super) tamriel: Arc<WorldFiles>,
     city: Arc<WorldFiles>,
     objects: BTreeMap<Place, Vec<Target>>,
     names: HashMap<u32, String>,
@@ -82,6 +82,20 @@ impl Visits {
         visits.validate(&visits.save)?;
         visits.meshes = visits.targets(visits.files_for(visits.save.place), &visits.save)?;
         Ok(visits)
+    }
+
+    /// Reciprocal XTEL arrival markers, each in its own coordinate frame.
+    pub fn passage(&self, outside: Place, inside: Place) -> Result<(&Reference, &Reference)> {
+        for t in &self.objects[&outside] {
+            if t.destination != Some(inside) { continue; }
+            let entry = t.reference.teleport.ok_or("missing entry XTEL")?;
+            let back = self.objects[&inside].iter().find(|r| r.reference.form == entry.door)
+                .ok_or("missing linked exit XTEL")?;
+            if back.reference.teleport.is_some_and(|link| link.door == t.reference.form) {
+                return Ok((&t.reference, &back.reference));
+            }
+        }
+        Err(format!("no reciprocal passage from {outside} to {inside}").into())
     }
 
     pub fn files_for(&self, place: Place) -> &Arc<WorldFiles> {

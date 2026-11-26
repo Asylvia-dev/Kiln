@@ -57,6 +57,10 @@ pub struct Senses {
     /// Physics has him: a hard hit knocked him off balance.
     pub staggered: bool,
     pub down: bool,
+    /// The straight walk to the foe is cut off (a fence, a wall): he is following a path round,
+    /// `dist` is that path's length and `sight` the straight distance, by which he notices you.
+    pub blocked: bool,
+    pub sight: f32,
 }
 
 /// What his body should do this tick.
@@ -129,6 +133,8 @@ pub struct AiTune {
     pub strafe: f32,
     /// Farther away than this he loses interest and waits where he is.
     pub aggro: f32,
+    /// Once he has engaged, how far he follows before he gives up.
+    pub give_up: f32,
 }
 
 impl Default for AiTune {
@@ -138,7 +144,7 @@ impl Default for AiTune {
             block_chance: 0.5, evade_chance: 0.2, guard_hold: 0.35, evade_time: 0.4,
             telegraph: 0.42, telegraph_spread: 0.12, press_telegraph: 0.3, press_chance: 0.7,
             heavy_chance: 0.2, thrust_chance: 0.12, heavy_hold: 0.25, rest_min: 0.9, rest_max: 2.0,
-            recover_step: 0.35, strafe: 0.35, aggro: 12.0,
+            recover_step: 0.35, strafe: 0.35, aggro: 12.0, give_up: 30.0,
         }
     }
 }
@@ -170,6 +176,8 @@ pub struct Brain {
     exposure_seen: bool,
     last_side: Option<CutSide>,
     hold_left: f32,
+    /// He has taken you on (within `aggro`) and follows until `give_up`.
+    engaged: bool,
 }
 
 impl Brain {
@@ -179,7 +187,7 @@ impl Brain {
         Brain {
             tune, plan: Plan::Approach, tally: Tally::default(), rng, timer: 0.0, rest,
             seen: [Read::default(); MEMORY], tick: 0, strafe: 0.0, strafe_timer: 0.0,
-            threat_seen: false, exposure_seen: false, last_side: None, hold_left: 0.0,
+            threat_seen: false, exposure_seen: false, last_side: None, hold_left: 0.0, engaged: false,
         }
     }
 
@@ -227,10 +235,13 @@ impl Brain {
         }
         // You are down, or gone: he lowers his sword and waits. A strike already under way finishes.
         let busy = matches!(self.plan, Plan::Windup | Plan::Strike) && s.attacking;
-        if s.foe.down || (s.dist > t.aggro && !busy) {
+        let far = if self.engaged { s.dist > t.give_up } else { (if s.blocked { s.sight } else { s.dist }) > t.aggro };
+        if s.foe.down || (far && !busy) {
             self.plan = Plan::Stand;
+            self.engaged = false;
             return act;
         }
+        self.engaged = true;
         if s.staggered {
             // His body is busy staying upright. Nothing is decided until he has it back.
             self.plan = Plan::Reel;
@@ -240,6 +251,13 @@ impl Brain {
         if matches!(self.plan, Plan::Reel | Plan::Stand | Plan::Down) {
             self.plan = Plan::Spacing;
             self.rest = self.rest.max(t.rest_min * 0.6);
+        }
+        if s.blocked && !busy {
+            // Round the obstacle first: there is nothing to cut at or guard against through it.
+            self.plan = Plan::Approach;
+            self.threat_seen = false;
+            act.forward = 1.0;
+            return act;
         }
 
         // Defence: answer each attack he sees once, unless his own strike is already committed.
@@ -345,7 +363,7 @@ impl Brain {
         for v in [self.timer, self.rest, self.strafe, self.strafe_timer, self.hold_left] {
             h = h.rotate_left(5) ^ v.to_bits();
         }
-        h ^ self.tick.wrapping_mul(2_654_435_761) ^ (self.tally.attacks << 8) ^ self.tally.blocks
+        h ^ self.tick.wrapping_mul(2_654_435_761) ^ (self.tally.attacks << 8) ^ self.tally.blocks ^ ((self.engaged as u32) << 31)
     }
 }
 
@@ -386,8 +404,34 @@ mod tests {
         assert!(far.forward > 0.9 && b.plan == Plan::Approach);
         let near = b.think(&Senses { dist: 0.6, ready: true, ..Senses::default() }, DT);
         assert!(near.forward < -0.5);
-        let gone = b.think(&Senses { dist: 30.0, ready: true, ..Senses::default() }, DT);
+        let gone = b.think(&Senses { dist: 31.0, ready: true, ..Senses::default() }, DT);
         assert!(gone.forward == 0.0 && gone.start.is_none() && b.plan == Plan::Stand, "he lets a distant foe go");
+    }
+
+    #[test]
+    fn once_engaged_he_follows_until_his_give_up_range() {
+        let tune = AiTune::default();
+        let mut b = Brain::new(1, tune);
+        let far = b.think(&Senses { dist: tune.aggro + 5.0, ready: true, ..Senses::default() }, DT);
+        assert!(far.forward == 0.0 && b.plan == Plan::Stand, "a foe beyond aggro range is left alone");
+        b.think(&Senses { dist: 6.0, ready: true, ..Senses::default() }, DT);
+        let chase = b.think(&Senses { dist: tune.aggro + 5.0, ready: true, ..Senses::default() }, DT);
+        assert!(chase.forward > 0.9 && b.plan == Plan::Approach, "once engaged he follows past aggro range");
+        let lost = b.think(&Senses { dist: tune.give_up + 1.0, ready: true, ..Senses::default() }, DT);
+        assert!(lost.forward == 0.0 && b.plan == Plan::Stand, "past give-up range he stops");
+        let again = b.think(&Senses { dist: tune.aggro + 5.0, ready: true, ..Senses::default() }, DT);
+        assert!(again.forward == 0.0 && b.plan == Plan::Stand, "and needs you within aggro range again");
+    }
+
+    #[test]
+    fn blocked_he_walks_the_path_and_starts_nothing() {
+        let mut b = Brain::new(3, AiTune { rest_min: 0.0, rest_max: 0.0, ..AiTune::default() });
+        for _ in 0..120 {
+            let act = b.think(&Senses { dist: 14.0, sight: 1.2, ready: true, blocked: true, ..Senses::default() }, DT);
+            assert!(act.start.is_none() && !act.block && act.forward == 1.0, "no attack through a fence");
+        }
+        let open = b.think(&Senses { dist: 1.2, ready: true, ..Senses::default() }, DT);
+        assert!(open.forward < 1.0, "in the open at 1.2 m he fights");
     }
 
     #[test]

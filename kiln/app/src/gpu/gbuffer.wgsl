@@ -15,6 +15,7 @@ struct Mat {
     snow_dir: vec4<f32>,  // snow direction (render space), unused
     snow_fall: vec4<f32>, // falloff scale, falloff bias, noise and texture repeats per metre
     snow_tint: vec4<f32>, // snow albedo tint (linear), normal dampener
+    skin: vec4<u32>,     // FaceGen complexion maps, blended face-card coverage
 };
 @group(1) @binding(0) var t_diff: texture_2d<f32>;
 @group(1) @binding(1) var t_norm: texture_2d<f32>;
@@ -471,6 +472,8 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> GOut {
         // The atlas has straight alpha and colour-dilated edges. Its filtered
         // mip already measures the remaining needles within a distant pixel.
         if (hide_coverage(smoothstep(0.06, 0.87, t.a), false, i.clip.xy, lod_phase())) { discard; }
+    } else if (mat.skin.y != 0u) {
+        if (hide_coverage(vertex_alpha(t.a, i.color), false, i.clip.xy, lod_phase())) { discard; }
     } else if (mat.alpha_test > 0.0 && a < mat.alpha_test) {
         discard;
     }
@@ -490,6 +493,15 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> GOut {
         if (all(mapped == mapped)) { n = mapped; }
     }
     var albedo = t.rgb * mat.tint.rgb;
+    if (mat.skin.x != 0u) {
+        // Skyrim's FaceGen overlay combines unorm colour maps. The G-buffer expects
+        // linear albedo, while the sampled diffuse has already passed through sRGB decode.
+        let base = select(1.055 * pow(t.rgb, vec3<f32>(1.0 / 2.4)) - 0.055, 12.92 * t.rgb, t.rgb <= vec3<f32>(0.0031308));
+        let tint = textureSampleGrad(t_dnrm, samp, uv, dx, dy).rgb;
+        let detail = textureSampleGrad(t_dalb, samp, uv, dx, dy).rgb;
+        let skin = clamp((base * base + 2.0 * tint * base * (1.0 - base)) * ((255.0 * detail + 1.0) / 64.0), vec3<f32>(0.0), vec3<f32>(1.0));
+        albedo = select(pow((skin + 0.055) / 1.055, vec3<f32>(2.4)), skin / 12.92, skin <= vec3<f32>(0.04045));
+    }
     if ((mat.flags & F_VCOL) != 0u) {
         albedo *= i.color.rgb;
     }

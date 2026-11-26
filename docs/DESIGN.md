@@ -28,7 +28,7 @@ When the correct approach and a quick stand-in differ, take the correct one, and
 | **1. Movement** | Weight and momentum. Feet that plant. Real climbing, jumping and sprinting, not a floaty capsule. | `--walk` on Riverwood's real geometry, then the user playing it |
 | **2. Combat** | Hits land with impact and enemies react. No swinging at air. | scripted hit checks, film strips, play |
 | **3. Bodies** | Euphoria-style: bodies stumble, brace and get knocked around. Muscle tone drops on a hit and comes back. The bandit keeps his balance through physical responses. | `--body` checks and film strips |
-| **4. World and AI** | NPCs with goals and lives, and a world that keeps moving when you're not looking. | not built yet |
+| **4. World and AI** | NPCs with goals and lives, and a world that keeps moving when you're not looking. | `--npc-day` follows Embry through a full Riverwood day, a Trader visit and a mid-walk reload |
 
 The feel comes first. A pillar higher in the list wins a conflict with one below it.
 
