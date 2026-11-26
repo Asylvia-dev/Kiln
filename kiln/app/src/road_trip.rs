@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod memory;
+
 /// Streamed and direct ground must agree within 2 cm, well below the 0.45 m step.
 pub(crate) const LIMIT: f32 = 0.02;
 const CELL_M: f32 = 4096.0 * kiln_formats::UNIT_M;
@@ -226,7 +229,10 @@ pub(crate) fn record(ground: &Collision) -> Result<Recording, String> {
     trace[0].waypoint = Some(0);
     let mut leg_ends = Vec::new();
     let mut sprinting = false;
-    for (trip, legs) in TRIPS.iter().enumerate() {
+    let trips = TRIPS.iter();
+    #[cfg(test)]
+    let trips = trips.chain(std::iter::repeat_n(&TRIPS[2], if memory::six_trips() { 3 } else { 0 }));
+    for (trip, legs) in trips.enumerate() {
         for leg in legs {
             let order: Vec<usize> = if leg.outbound { (1..ROUTE.len()).collect() } else { (0..ROUTE.len() - 1).rev().collect() };
             let mut reversal: Option<usize> = None;
@@ -677,6 +683,7 @@ mod tests {
         gpu_bytes: u64,
         working_set: u64,
         private: u64,
+        live_heap: usize,
     }
 
     fn residency(r: &Replayer) -> Residency {
@@ -686,9 +693,12 @@ mod tests {
             (-k..=k).flat_map(|dy| (-k..=k).map(move |dx| (t.centre.0 + dx, t.centre.1 + dy)))
                 .filter(|&c| r.ground.land_heights(c).is_some()).count()
         }).sum();
+        let live_heap = memory::live_bytes();
         let (working_set, private, _) = process_memory().unwrap_or_default();
+        println!("road memory: live Rust {:.3} MiB, collision buffers {:.3} MiB",
+            live_heap as f64 / MIB, r.ground.buffer_bytes() as f64 / MIB);
         Residency { tiles, land_cells, triangles: r.ground.triangle_count(), draws: r.gpu.tile_counts(),
-            gpu_bytes: r.gpu.resident_bytes(), working_set, private }
+            gpu_bytes: r.gpu.resident_bytes(), working_set, private, live_heap }
     }
 
     /// The gate: three recorded round trips replayed through the game's streaming worker on a
