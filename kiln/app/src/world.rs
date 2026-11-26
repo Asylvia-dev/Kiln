@@ -1246,12 +1246,18 @@ impl WorldFiles {
     }
 
     pub(crate) fn load_chunk(&self, cx: i32, cy: i32, radius: i32) -> Result<Option<(WorldData, Collision)>, Box<dyn std::error::Error>> {
+        Ok(self.load_chunk_scene(cx, cy, radius)?.map(|scene| {
+            let collision = Collision::build(&scene);
+            (scene, collision)
+        }))
+    }
+
+    pub(crate) fn load_chunk_scene(&self, cx: i32, cy: i32, radius: i32) -> Result<Option<WorldData>, Box<dyn std::error::Error>> {
         let has_land = (cy - radius..=cy + radius).any(|y| (cx - radius..=cx + radius).any(|x| self.land_cells.contains(&(x, y))));
         if !has_land { return Ok(None); }
         let w = load_scene(self, cx, cy, radius, Backdrop::None)?;
         if w.terrain.is_empty() { return Ok(None); }
-        let collision = Collision::build(&w);
-        Ok(Some((w, collision)))
+        Ok(Some(w))
     }
 
     /// Load one playable block's solids and water using the already-open install.

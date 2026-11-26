@@ -6,6 +6,8 @@ Newest first. One entry per real choice, with the reason.
 
 Load a fixed five-by-five block around the lighthouse or sewer. Build the walking floor from the same painted triangles the player sees. Keeping each title's grid spacing, tile repetition, water levels and mesh transforms in its reader lets both places use Kiln's existing camera, equipped player, collision and lighting. Walking stops at the last loaded ground. Further travel needs a province-aware streaming worker.
 
+Kiln lights both places with its shared daylight. Its water shader gets a ripple normal from Morrowind's first installed water frame. Oblivion's DefaultWater record supplies no exterior surface map, so the lake uses a periodic ripple normal at its authored water height.
+
 Oblivion's TREE records supply the dimensions of its installed tree billboards. Draw these with Kiln's camera-facing foliage path. The cards have no solid canopy or trunk. Full SpeedTree geometry, animated particles and native weather are later work.
 
 ## 2026-11-26 — Keep the placed reference when taking an item

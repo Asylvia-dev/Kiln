@@ -40,14 +40,17 @@ impl Collision {
     }
 
     pub(crate) fn from_parts(centre: (i32, i32), parts: &[Part], water: Vec<(f32, f32, f32, f32, f32)>, terrain: HashMap<(i32, i32), Vec<f32>>) -> Collision {
-        let mut tris = Vec::new();
+        let faces = parts.iter().filter(|p| p.solid).map(|p| (p.indices.len() / 3) * p.instances.len()).sum();
+        let mut tris = Vec::with_capacity(faces);
         let native = terrain.is_empty() && parts.iter().any(|p| p.solid && p.land.is_some());
-        let mut native_land = Vec::new();
+        let mut native_land = Vec::with_capacity(if native { faces } else { 0 });
+        let mut vertices = Vec::new();
         for p in parts.iter().filter(|p| p.solid) {
             for m in &p.instances {
-                let v: Vec<Vec3> = p.vertices.iter().map(|v| m.transform_point3(Vec3::from(v.pos))).collect();
+                vertices.clear();
+                vertices.extend(p.vertices.iter().map(|v| m.transform_point3(Vec3::from(v.pos))));
                 for t in p.indices.chunks_exact(3) {
-                    let (a, b, c) = (v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]);
+                    let (a, b, c) = (vertices[t[0] as usize], vertices[t[1] as usize], vertices[t[2] as usize]);
                     let n = (b - a).cross(c - a);
                     if n.length_squared() < 1e-10 {
                         continue;
