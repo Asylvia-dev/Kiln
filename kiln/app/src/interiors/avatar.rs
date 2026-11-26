@@ -222,6 +222,25 @@ mod tests {
         assert!(cast.bolts.is_empty() && cast.bursts.is_empty());
         assert!(cast.caster.hands[0].charge().is_none() && matches!(cast.caster.hands[0].equipped(), Equipped::Spell(_)));
         assert_eq!(cast.caster.magicka, mana);
+        cast.queue(Edge::Equip(0, Equipped::Sword));
+        for returning in [false, true] {
+            if returning {
+                // A restored physical rig starts in right guard. The saved left sword must
+                // reach its actual grip before the first contact or interpolated draw.
+                let eye = to_local(avatar.rig.origin, body.eye(1.));
+                avatar.blade.teleport(&mut avatar.rig, sword::place(eye, sword::view_basis(cam.yaw, cam.pitch), guard()));
+                cast.enter_scene(feet);
+            }
+            body.tick(&ground, 0., 0., cam.yaw, 0);
+            let mut you = You { body: &mut body, swing: &mut swing, cut_aim: &mut aim, last_pose: &mut last,
+                landed: &mut landed, cam_yaw: cam.yaw, cam_pitch: cam.pitch, sprint_held: false };
+            cast.tick_indoor(&mut avatar, &mut you, &ground, &t, [direction; 2]);
+        }
+        let basis = aim.render(sword::view_basis(cam.yaw, cam.pitch), 1.);
+        let eye = to_local(avatar.rig.origin, body.eye(1.));
+        let wanted = sword::place(eye, basis, last).0;
+        assert!((wanted - sword::place(eye, basis, guard()).0).len() > 0.08);
+        assert!((avatar.blade.pose(&avatar.rig, 0.).0 - wanted).len() < 0.001, "left blade crossed the body on arrival");
         println!("Trader scenery hit at {contact:?}, cost {:.2} magicka, door preserved the equipped recipe and resources", spell.cost());
     }
 

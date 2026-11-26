@@ -4,6 +4,11 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- A spell that lands after you fall can still kill the bandit while your death camera and restart timer continue.
+- Your left-hand sword returns to its grip after a door or debug flight, and restarting indoors no longer refills magicka.
+- A charged release reports when the player hand model is unavailable and keeps your magicka.
+- Switching the off hand to a spell mid-cut releases guard and leaves the next sword attack available.
+- The spellmaker skips installed effects and carriers with invalid damage or flight data.
 - The chase camera stays above the ground when you look up, and a nearby wall or fighter behind your casting hand can no longer pull your shot backward.
 - Equip a sword or a charged spell in either hand. Aim and release a bolt from your palm while the other hand keeps its own pose and action.
 - Open the spellmaker with M to combine two installed damage effects, choose their carrier, compare the cost with your magicka and equip the result.

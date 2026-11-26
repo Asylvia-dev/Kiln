@@ -72,6 +72,7 @@ pub enum Event {
     /// You were knocked off balance: your swing is cut short and your feet pushed.
     YouStaggered,
     LowMagicka { cost: f32, available: f32 },
+    NoCastingHands,
     FoeDown,
     YouDown,
     Restart,
@@ -542,7 +543,8 @@ impl Fight {
         self.last_blow = Some((true, name.clone(), hit.impulse.len(), lost));
         rd.soften(hit.impulse.len() / t.stance.hit_reference);
         let died = self.react_to_hit(rd, hit.impulse.len(), false, None, lost, &t.fight);
-        if died { self.over = Some((0.0, false)); }
+        // A bolt can still be airborne when the player falls. Keep the first death's timer and camera.
+        if died { self.over.get_or_insert((0.0, false)); }
         died
     }
 

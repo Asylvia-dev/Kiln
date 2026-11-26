@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub const BANDIT_ACTOR: u32 = 1;
 const PLAYER_ACTOR: u32 = 0;
 const POOL: f32 = 200.0;
+const SKILL: f32 = 15.0;
 const SEED: u32 = 0x4b494c4e;
 const RELEASE_TICKS: u32 = 50; // 25 frames at 30 fps in both installed releases
 
@@ -44,6 +45,8 @@ pub struct Casting {
     pub bolts: Vec<Bolt>,
     pub bursts: Vec<Burst>,
     pub palms: [Input; 2],
+    // The blade is placed in right guard when a world or debug flight restores it.
+    blade_hand: Option<usize>,
     edges: Vec<Edge>,
     release: [Option<u32>; 2],
     parts: Vec<usize>,
@@ -64,25 +67,27 @@ impl Casting {
             ("Icy Spear", "IcySpear"), ("Incinerate", "Incinerate")] {
             let ingredient = records.spells.values().find(|s| s.editor_id == editor).and_then(|donor|
                 donor.effects.iter().filter_map(|e| records.effects.get(&e.effect))
-                    .find_map(|e| magic_data::ingredient(records, editor, &e.editor_id).ok()));
+                    .filter_map(|e| magic_data::ingredient(records, editor, &e.editor_id).ok())
+                    // The panel permits two copies. If even that cost is finite, this effect can
+                    // pair with any other admitted effect. Composition also validates its carrier.
+                    .find(|c| Spell::compose(vec![c.effect; 2], c.missile, c.charge_s, SKILL).is_ok()));
             if let Some(ingredient) = ingredient {
                 let carrier_name = records.projectiles[&ingredient.missile.form].editor_id.clone();
                 catalog.push(Choice { name, carrier_name, ingredient });
-            } else if catalog.len() < 2 {
-                return Err(format!("missing aimed damage ingredient in {name}"));
             }
         }
+        if catalog.len() < 2 { return Err("spellmaker needs two valid installed aimed damage ingredients".into()); }
         let mut caster = Caster::new(PLAYER_ACTOR, POOL, SEED);
         caster.hands[1].equip(Equipped::Sword);
         Ok(Self { catalog, caster, origin, bolts: Vec::new(), bursts: Vec::new(), palms: [Input::default(); 2],
-            edges: Vec::new(), release: [None; 2], parts: Vec::new() })
+            blade_hand: Some(1), edges: Vec::new(), release: [None; 2], parts: Vec::new() })
     }
 
     pub fn recipe(&self, effects: [usize; 2], carrier: usize) -> Result<Arc<Spell>, String> {
         let choice = |i| self.catalog.get(i).map(|c: &Choice| &c.ingredient).ok_or("unknown ingredient");
         let a = choice(effects[0])?;
         let b = choice(effects[1])?;
-        Ok(Arc::new(Spell::compose(vec![a.effect, b.effect], choice(carrier)?.missile, a.charge_s.max(b.charge_s), 15.0)?))
+        Ok(Arc::new(Spell::compose(vec![a.effect, b.effect], choice(carrier)?.missile, a.charge_s.max(b.charge_s), SKILL)?))
     }
 
     pub fn queue(&mut self, edge: Edge) { self.edges.push(edge); }
@@ -110,7 +115,8 @@ impl Casting {
                         self.caster.hands[other].equip(Equipped::Empty);
                         you.swing.cancel_input(*you.last_pose);
                     }
-                    if matches!(self.caster.hands[i].equipped(), Equipped::Sword) || i == 0 && you.swing.block_engaged() {
+                    if i == 0 { you.swing.set_block(false, *you.last_pose); }
+                    if matches!(self.caster.hands[i].equipped(), Equipped::Sword) {
                         you.swing.cancel_input(*you.last_pose);
                     }
                     self.caster.hands[i].equip(item);
@@ -151,8 +157,6 @@ impl Casting {
 
     fn tick_scene(&mut self, mut scene: Scene<'_>, you: &mut fight::You, ground: &Collision, tune: &Tuning,
         aim: [V3; 2]) -> Vec<fight::Event> {
-        let sword_hand = |c: &Caster| c.hands.iter().position(|h| matches!(h.equipped(), Equipped::Sword));
-        let before = sword_hand(&self.caster);
         let pending = self.edges(you);
         let dead = matches!(&scene, Scene::Outdoors(b) if b.fight.as_ref().is_some_and(|f| f.you_down()));
         if dead { self.cancel(you); }
@@ -176,8 +180,10 @@ impl Casting {
                 },
             }
         });
-        let equipped = self.has_sword();
-        let regrip = equipped && before != sword_hand(&self.caster);
+        let sword_hand = self.caster.hands.iter().position(|h| matches!(h.equipped(), Equipped::Sword));
+        let equipped = sword_hand.is_some();
+        let regrip = equipped && self.blade_hand != sword_hand;
+        self.blade_hand = sword_hand;
         let mut events = match &mut scene {
             Scene::Outdoors(b) => {
                 if let Some(p) = &mut b.player { p.set_hands(poses, aim); }
@@ -226,6 +232,8 @@ impl Casting {
                     }
                 }
             }
+        } else if !dead && pending.iter().any(|spells| !spells.is_empty()) {
+            events.push(fight::Event::NoCastingHands);
         }
         self.caster.advance(tune_magic, spent);
         for burst in &mut self.bursts { burst.age_ticks += 1; }
@@ -262,8 +270,11 @@ impl Casting {
         events
     }
 
+    pub fn blade_in_right_guard(&mut self) { self.blade_hand = Some(1); }
+
     /// Crossing a door carries equipment, mana and regeneration delay into a new local frame.
     pub fn enter_scene(&mut self, origin: Vec3) {
+        self.blade_in_right_guard();
         self.origin = origin;
         for hand in &mut self.caster.hands { hand.cancel(); }
         // Keep pending equipment choices across a door, discard old-space attack commands.

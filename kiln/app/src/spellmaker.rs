@@ -75,6 +75,7 @@ impl Spellmaker {
             }
             ArrowUp | ArrowDown => self.row = (self.row + if key == ArrowDown { 1 } else { 4 }) % 5,
             ArrowLeft | ArrowRight => {
+                let previous = self.edit;
                 let next = |n: usize, count: usize| (n + if key == ArrowRight { 1 } else { count - 1 }) % count;
                 match self.row {
                     0 | 1 => self.edit.slots[self.row] = next(self.edit.slots[self.row], cast.catalog.len()),
@@ -85,7 +86,12 @@ impl Spellmaker {
                         if self.edit.hands == [Item::Sword; 2] { self.edit.hands[1 - hand] = Item::Empty; }
                     }
                 }
-                self.preview = cast.recipe(self.edit.slots, self.edit.carrier).expect("validated installed ingredients");
+                if self.row <= 2 {
+                    match cast.recipe(self.edit.slots, self.edit.carrier) {
+                        Ok(spell) => self.preview = spell,
+                        Err(_) => self.edit = previous,
+                    }
+                }
             }
             _ => return true,
         }

@@ -286,7 +286,18 @@ impl Scene<'_> {
         assert_eq!(hits, usize::from(trial != Trial::Hold), "each aimed cast must affect the bandit exactly once");
         if trial != Trial::Hold { assert!(airborne >= 2, "must sweep through multiple flight ticks"); }
         if trial != Trial::Dual { assert!(sword_started, "right sword must strike while the left spell fires"); }
-        if trial == Trial::Lethal { assert_eq!((deaths, restarts), (1, 1), "one death and normal round restart"); }
+        if trial == Trial::Lethal {
+            assert_eq!((deaths, restarts), (1, 1), "one death and normal round restart");
+            // A bolt already in flight may kill the opponent after the player has fallen.
+            let f = b.fight.as_mut().unwrap();
+            f.you.damage_once(f.you.hp);
+            f.over = Some((0.25, true));
+            let hit = kiln_core::magic::MagicHit { target: crate::casting::BANDIT_ACTOR, body: chest,
+                point: b.rd.phys.bodies[chest].x, impulse: V3::Y, direct: true,
+                amounts: vec![(spell.effects()[0].id, spell.effects()[0].kind, 1000.)] };
+            assert!(f.apply_magic_hit(&mut b.rd, &hit, &t));
+            assert_eq!(fight::you_fell(&b), Some(0.25), "a late lethal hit reset the player's death camera or restart timer");
+        }
         if trial == Trial::Cast { assert_eq!(deaths, 0, "the stagger measurement requires a living fighter"); }
         if trial == Trial::Splash { assert_eq!(b.fight.as_ref().unwrap().foe.health.hp, t.fight.damage.max - spell.effects()[0].magnitude); }
         if trial == Trial::Dual {
@@ -336,9 +347,72 @@ impl Scene<'_> {
             assert_eq!(casting.bolts.len(), 1);
             assert!(casting.bolts[0].body().v.norm_or(V3::ZERO).dot(casting.palms[0].aim) > 0.999);
             assert!((casting.caster.magicka - (pool - expensive.cost())).abs() < 0.001);
+            fight::restart(&mut b, self.ground, &t);
+            casting.reset();
+            swing = Swing::new();
+            let mut swapped = false;
+            let mut swings = 0;
+            for k in 0..150 {
+                if k == 0 {
+                    casting.queue(Edge::Equip(0, Equipped::Empty));
+                    casting.queue(Edge::Equip(1, Equipped::Sword));
+                }
+                if k == 0 || k == 90 {
+                    casting.queue(button(1, true));
+                    casting.queue(button(1, false));
+                }
+                if !swapped && swing.striking() {
+                    casting.queue(button(0, true));
+                    casting.queue(Edge::Equip(0, Equipped::Spell(expensive.clone())));
+                    swapped = true;
+                }
+                if k == 80 { casting.queue(button(0, false)); }
+                body.tick(self.ground, 0., 0., self.yaw, 0);
+                let mut you = fight::You { body: &mut body, swing: &mut swing, cut_aim: &mut cut_aim, last_pose: &mut last,
+                    landed: &mut landed, cam_yaw: self.yaw, cam_pitch: 0., sprint_held: false };
+                let events = casting.tick(&mut b, &mut you, self.ground, &t, [V3::Y; 2]);
+                swings += events.iter().filter(|e| matches!(e, fight::Event::Swing { yours: true, .. })).count();
+                if k == 80 { assert!(swapped && !swing.block_engaged(), "old off-hand guard remained latched after the cut"); }
+            }
+            assert_eq!(swings, 2, "a new right-hand cut must start after changing the off hand in a strike");
+            println!("PASS equipping a spell while holding guard during a right-hand strike leaves the next cut usable.");
+            b.player = None;
+            let mana = casting.caster.magicka;
+            for k in 0..=expensive.charge_ticks() {
+                if k == 0 { casting.queue(button(0, true)); }
+                if k == expensive.charge_ticks() { casting.queue(button(0, false)); }
+                let mut you = fight::You { body: &mut body, swing: &mut swing, cut_aim: &mut cut_aim, last_pose: &mut last,
+                    landed: &mut landed, cam_yaw: self.yaw, cam_pitch: 0., sprint_held: false };
+                let events = casting.tick(&mut b, &mut you, self.ground, &t, [V3::Y; 2]);
+                if k == expensive.charge_ticks() {
+                    assert!(events.iter().any(|e| matches!(e, fight::Event::NoCastingHands)));
+                    assert!(casting.bolts.is_empty() && casting.caster.magicka == mana);
+                }
+            }
         }
         Ok(trace)
     }
+}
+
+fn check_catalog(mut records: MagicRecords) -> Result<(), Box<dyn Error>> {
+    let cast = Casting::load(&records, Vec3::ZERO)?;
+    let count = cast.catalog.len();
+    for a in 0..count {
+        for b in 0..count {
+            for carrier in 0..count { cast.recipe([a, b], carrier)?; }
+        }
+    }
+    // Damage and carrier data are independent inputs into the paused spellmaker.
+    // Break one popular effect and one optional carrier in memory, leaving the install alone.
+    let fire = cast.catalog[0].ingredient.effect.id;
+    records.effects.get_mut(&fire).unwrap().base_cost = f32::NAN;
+    let carrier = cast.catalog.last().unwrap().ingredient.missile.form;
+    records.projectiles.get_mut(&carrier).unwrap().speed_units_s = 0.;
+    let filtered = Casting::load(&records, Vec3::ZERO)?;
+    assert!(filtered.catalog.iter().all(|c| c.ingredient.effect.id != fire && c.ingredient.missile.form != carrier));
+    crate::spellmaker::Spellmaker::new(&filtered)?;
+    println!("PASS all {} installed effect-pair/carrier recipes compose. Invalid damage and carrier records are skipped before preview.", count.pow(3));
+    Ok(())
 }
 
 pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3, shots: Option<(&Path, (u32,u32))>) -> Result<(), Box<dyn Error>> {
@@ -367,6 +441,7 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3, shots
     scene.trace(Trial::Lethal, None)?;
     scene.trace(Trial::Splash, None)?;
     scene.upward_cast()?;
+    check_catalog(scene.records)?;
     println!("PASS left composed spell and right sword: one impulse, {peak:.3} m forward versus the matched unstruck limb. {words} identical trace words.");
     println!("PASS living bandit's drawn bone moved {visible:.3} m against control within ten ticks. A lethal cast drops his sword and restarts one round.");
     println!("PASS both hands charge, aim and pay for independent bolts. Between-tick tap consumes no magicka.");

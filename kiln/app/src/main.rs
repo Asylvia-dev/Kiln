@@ -1885,6 +1885,9 @@ impl App {
                 // What the blade met: bracers and boots are leather, the rest is flesh.
                 self.sound(if leather { 3 } else { 2 }, (0.35 + 0.65 * s / 1.5).min(1.0), (0.94, 2100.0), pan);
             }
+            fight::Event::NoCastingHands => {
+                if let Some(hud) = &mut self.hud { hud.notice("Cannot cast: player hand model unavailable"); }
+            }
             fight::Event::LowMagicka { cost, available } => {
                 if let Some(hud) = &mut self.hud { hud.notice(&format!("Spell needs {cost:.1} magicka   ·   {available:.1} available")); }
             }
@@ -1912,8 +1915,8 @@ impl App {
         let st = self.tune.value.stance;
         if self.reset_queued {
             self.reset_queued = false;
-            if let Some(m) = &mut self.magic { m.cast.reset(); }
             if let Some(b) = &mut self.bandit {
+                if let Some(m) = &mut self.magic { m.cast.reset(); }
                 // Reset the opponent (and the fight) in the same local world. Preserve the
                 // player's real hilt even when the camera has turned away from a committed cut.
                 fight::restart(b, &self.ground, &self.tune.value);
@@ -2124,6 +2127,7 @@ impl ApplicationHandler for App {
                                     self.slash_gesture = Default::default();
                                     self.body.fly = !self.body.fly;
                                     if !self.body.fly {
+                                        if let Some(m) = &mut self.magic { m.cast.blade_in_right_guard(); }
                                         // Debug flight can cross solid scenery while weapon physics is paused.
                                         self.swing = kiln_core::swing::Swing::new();
                                         self.swing.tune = self.tune.value.swing;
