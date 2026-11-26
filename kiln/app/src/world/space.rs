@@ -117,6 +117,20 @@ impl WorldFiles {
 
     pub(crate) fn has_land(&self, cell: Cell) -> bool { self.landscape.groups.contains_key(&cell) }
 
+    /// The renderer marks a published square ready for objects. In a child
+    /// world every cell in that square must actually replace its parent's LOD.
+    pub(crate) fn stream_radius(&self, (x, y): Cell, requested: i32) -> i32 {
+        if self.parent.is_none() { return requested; }
+        if !self.has_land((x, y)) { return 0; }
+        for r in 1..=requested {
+            if (-r..=r).any(|i| [(x + i, y - r), (x + i, y + r), (x - r, y + i), (x + r, y + i)]
+                .into_iter().any(|cell| !self.has_land(cell))) {
+                return r - 1;
+            }
+        }
+        requested
+    }
+
     pub(crate) fn persistent_doors(&self) -> impl Iterator<Item = &esm::Reference> {
         self.persistent.values().flatten().filter(|r| {
             r.teleport.is_some() && self.ix.base_tag.get(&r.base) == Some(b"DOOR") && self.visible(r)

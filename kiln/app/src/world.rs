@@ -1228,7 +1228,7 @@ impl WorldFiles {
 
     /// The interactive start includes the far backdrop under the detailed area, so it can be revealed on eviction.
     pub(crate) fn load_start(&self, cx: i32, cy: i32, radius: i32) -> Result<WorldData, Box<dyn std::error::Error>> {
-        load_scene(self, cx, cy, radius, Backdrop::Full)
+        load_scene(self, cx, cy, self.stream_radius((cx, cy), radius), Backdrop::Full)
     }
 
     pub(crate) fn load_chunk(&self, cx: i32, cy: i32, radius: i32) -> Result<Option<(WorldData, Collision)>, Box<dyn std::error::Error>> {
