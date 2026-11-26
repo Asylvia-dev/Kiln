@@ -106,6 +106,14 @@ Run `--whiterun-trip --shot shots/whiterun-plains.png` to photograph the Plains 
 
 The walk checks foot support in both directions, crosses beyond the launch tile, and pushes into the closed gate for 180 simulation ticks. The cold reader verifies the pose bits saved at the market, the collision depth of stall `05B2E4`, and 36 grounded idle ticks. It walks back out, checks the Tamriel worker, and uses F9 across the two worldspaces in both directions. The log includes process working set, private commit, peak working set and tracked GPU bytes at the market and outside.
 
+The writer starts with a 3 × 3 tile and crosses onto a streamed tile before it saves. The reader uses the ordinary `--load` default, which opened 7 × 7 cells at the market on this install. In the matched 1600 × 900 captures, every RGB channel agreed exactly in the Dragonsreach view and within one display level in the market view.
+
+| Screenshot run, MiB | Working set | Private commit | Peak working set in process | Tracked GPU |
+|---|---:|---:|---:|---:|
+| Walked into the market | 1,592 | 5,108 | 4,588 | 2,442 |
+| Fresh process at the market | 1,571 | 4,725 | 4,373 | 2,095 |
+| Same reader back outside | 1,686 | 5,972 | 6,408 | 2,879 |
+
 Fully covered neighbourhoods use ordinary exterior tiles. Along the city's irregular boundary, a partially covered block streams individual cells. A missing city cell leaves the parent's distant objects and terrain visible when looking out over the walls.
 
 Reproduce the read-only survey with `bash kiln/build.sh run --release -p kiln-formats --example whiterun_survey -- "$SKYRIM_DATA"` in Git Bash, with `SKYRIM_DATA` set to the install’s Data directory.

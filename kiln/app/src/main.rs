@@ -238,7 +238,8 @@ fn args() -> Args {
         eprintln!("--check-textures requires --world morrowind or oblivion");
         std::process::exit(2);
     } else if a.trip == Some(interior_trip::Phase::CityEnter) { a.cell = whiterun_trip::START_CELL; a.radius = 1; }
-    else if a.trip.is_some() { a.cell = (5, -11); a.radius = 1; }
+    // Cold city restore uses the player's ordinary --load radius.
+    else if a.trip.is_some_and(|p| p != interior_trip::Phase::CityReturn) { a.cell = (5, -11); a.radius = 1; }
     else if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
     else if a.whiterun_bench { a.cell = (6, -3); a.radius = 1; }
     else if a.road_trip { a.cell = (5, -11); a.radius = 3; }
