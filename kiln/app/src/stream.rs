@@ -180,6 +180,8 @@ impl Stream {
                         Job::Load(tile) | Job::Upgrade(tile) => {
                             let upgrade = matches!(job, Job::Upgrade(_));
                             let start = Instant::now();
+                            #[cfg(test)]
+                            crate::road_trip::memory::set_owner(1);
                             let cpu = files.load_chunk_scene(tile.centre.0, tile.centre.1, tile.radius).map(|chunk| {
                                 chunk.map(|scene| {
                                     // A material refresh keeps the resident tile's collision grid.
@@ -189,6 +191,8 @@ impl Stream {
                             });
                             let read = start.elapsed();
                             let upload = Instant::now();
+                            #[cfg(test)]
+                            crate::road_trip::memory::set_owner(2);
                             let data = cpu.map_err(|e| e.to_string()).map(|chunk| {
                                 chunk.map(|(scene, ground)| {
                                     (if upgrade { uploader.prepare_upgrade(&scene) } else { uploader.prepare(&scene) }, ground)
@@ -205,6 +209,8 @@ impl Stream {
                             {
                                 break;
                             }
+                            #[cfg(test)]
+                            crate::road_trip::memory::set_owner(0);
                         }
                     }
                 }
