@@ -15,14 +15,22 @@ echo "== tripwires"; bash tools/tripwires.sh
 echo "== core tests"; bash kiln/build.sh test
 [ "${1:-}" = "--quick" ] && { echo "check: quick pass (install checks skipped)"; exit 0; }
 echo "== format probe"; bash kiln/build.sh run --release -p kiln-formats --example probe -- "$DATA" 5 -11
+echo "== Skyrim SE plugin precedence, expansion placement and light FormIDs"
+bash kiln/build.sh run --release -p kiln-formats --example loadorder_probe -- "$DATA"
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats --example loadorder_probe -- --ignored --test-threads=1
 echo "== walk test"; bash kiln/build.sh build --release -p kiln-app
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --walk
 echo "== Morrowind GOTY (Steam), Seyda Neen lighthouse"
 bash kiln/build.sh run --release -p kiln-formats --example tes3_probe -- "$MW"
+MORROWIND_DATA="$MW" bash kiln/build.sh test --release -p kiln-formats tes3::tests::installed_region -- --ignored --nocapture
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$MW" --seyda-neen-walk
+"$CARGO_TARGET_DIR/release/kiln-app" --world morrowind --data "$MW" --check-textures
 echo "== Oblivion Remastered (Steam classic data), Imperial Prison sewer exit"
 bash kiln/build.sh run --release -p kiln-formats --example tes4_probe -- "$OB"
+OBLIVION_DATA="$OB" bash kiln/build.sh test --release -p kiln-formats tes4::tests::installed_sewer_materials -- --ignored --nocapture
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$OB" --imperial-sewer-walk
+"$CARGO_TARGET_DIR/release/kiln-app" --world oblivion --data "$OB" --check-textures
+MORROWIND_DATA="$MW" OBLIVION_DATA="$OB" bash kiln/build.sh test --release -p kiln-app installed_painted_regions -- --ignored --nocapture
 echo "== Riverwood Trader and Sleeping Giant Inn door and lighting survey"
 bash kiln/build.sh run --release -p kiln-formats --example interior_survey -- "$DATA"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app interiors::avatar:: -- --ignored --test-threads=1

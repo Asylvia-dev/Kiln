@@ -8,6 +8,7 @@ pub mod dds;
 pub mod esm;
 pub mod exterior;
 pub mod hkx;
+pub mod loadorder;
 pub mod lod;
 pub mod magic;
 pub mod navmesh;

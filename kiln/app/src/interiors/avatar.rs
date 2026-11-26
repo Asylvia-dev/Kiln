@@ -17,14 +17,14 @@ pub(crate) struct IndoorAvatar {
 
 impl IndoorAvatar {
     pub(crate) fn new(files: &WorldFiles, gpu: &mut Gpu, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
-        let mut avatar = Self::load(files, ground, body, cam, tune)?;
+        let mut avatar = Self::load(files.archives(), ground, body, cam, tune)?;
         avatar.upload(gpu);
         Ok(avatar)
     }
 
-    pub(crate) fn load(files: &WorldFiles, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
-        let player = PlayerBody::load(files.archives())?;
-        let prop = Prop::load(files.archives(), SWORD, &["Scb"])?;
+    pub(crate) fn load(archives: &kiln_formats::bsa::Archives, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
+        let player = PlayerBody::load(archives)?;
+        let prop = Prop::load(archives, SWORD, &["Scb"])?;
         let mut rig = Ragdoll::build(player.character(), &Default::default(), body.feet(1.0), cam.yaw);
         let hand = sword::place(to_local(rig.origin, body.eye(1.0)), sword::view_basis(cam.yaw, cam.pitch), guard());
         let blade = Sword::attach_against(&mut rig, hand, &tune.sword, &[]);
@@ -197,7 +197,7 @@ mod tests {
             let mut body = Body::at(&ground, feet.x, feet.y, feet.z);
             body.interior = true;
             let mut cam = Camera { pos: body.eye(1.0), yaw: -entry.rot[2], pitch: 0.0, fov_y: 70f32.to_radians() };
-            let mut avatar = IndoorAvatar::load(&files, &ground, &body, &cam, &tune).unwrap();
+            let mut avatar = IndoorAvatar::load(files.archives(), &ground, &body, &cam, &tune).unwrap();
             let elbow = avatar.player.character().skel.find("NPC R Forearm [RLar]").unwrap();
             for face_door in [false, true] {
                 if face_door {
