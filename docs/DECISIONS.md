@@ -4,9 +4,13 @@ Newest first. One entry per real choice, with the reason.
 
 ## 2026-11-26 — Cast from the hand that released the spell
 
-The window queues equipment and mouse edges in order. The fixed tick poses each hand, samples the palm and launches its equipped recipe on release. This keeps a short click distinct from a charged cast and preserves the physical sword in the other hand. The spellmaker pauses the encounter while the player compares cost and chooses equipment.
+The window queues equipment and mouse edges in order. The fixed tick poses each hand, samples the palm and launches its equipped recipe on release. This keeps a short click distinct from a charged cast and preserves the physical sword in the other hand. The spellmaker pauses the encounter while the player compares cost and chooses equipment. Both camera views choose a target ahead of the casting palms. The collision sweep from shoulder to palm handles anything touching the arm at release.
 
 For the first playable trial Kiln uses 2.24 kg as the effective carrier mass. At Fireball’s installed speed this transfers 80.01 N·s, reproducing the existing ragdoll shove. The torso moved 24.9 cm relative to the unstruck control within ten ticks. The proof compares the same moving opponent and sword inputs with and without the bolt. Standing balance depends on the character's stance and velocity, so the acceptance distance is a game feel choice measured on Kiln's tracked body. [Hof, Gazendam and Sinke, The condition for dynamic stability](https://pubmed.ncbi.nlm.nih.gov/15519333/)
+
+## 2026-11-26 — Resolve a Skyrim record in the file that supplies it
+
+Keep the source game, owning plugin and local object number as the durable identity. Assign a global FormID only within the active order. Each override retains its contributing plugin so NAME links, group labels and later localized strings can be interpreted in that file. Dawnguard's Dimhollow lamp and an unrelated Dragonborn CELL both store 02014E70 on disk. Only their MAST tables distinguish them. The reader proof uses the installed profile and reports broken dependencies. Switching world loading waits for tests of merged cell children, asset precedence and streaming residency.
 
 ## 2026-11-26 — Keep the placed reference when taking an item
 
