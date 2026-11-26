@@ -4,6 +4,8 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- Riverwood's textures are as sharp after a trip to Honningbrew and back as when you started, instead of getting blurrier with every return.
+
 - The grassland around Whiterun stays grassy into the distance instead of turning to bare brown ground past the nearby fields, and distant hills show more of their shape.
 
 - High wispy cloud fades out softly at its edges instead of ending in a straight wall of cloud.

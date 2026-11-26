@@ -2,6 +2,13 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Bring a returning tile's textures back to launch quality
+
+Riverwood's 7 × 7 block came home from Honningbrew with its 4K material sets at 2048 px and never recovered: the uploader picked mips against the 13 road tiles still live at arrival (2,371 MiB tracked, against 3,397 MiB at launch), and a later tile reused those reduced copies from the shared texture cache. Re-prepare such a tile in the background once memory allows and swap it in at its current coverage. A live copy is now shared only at the requesting tile's quality or better.
+
+- **The swap briefly holds both copies.** Riverwood's 4K sets add 2.4 GB beside the 2048 px copies, which doesn't fit beside them under the world budget (three quarters of `KILN_GPU_MB`) even though the result does. Let an upgrade borrow from the quarter reserved for frame targets and drivers, up to seven eighths of `KILN_GPU_MB`, and require the tile to settle within the world budget as an arrival must. Measured peak on the Riverwood round trip: 4,098 MiB tracked at the default 6,144 MiB.
+- **Textures sharpen in one frame** when the upgrade lands, about two seconds after the tile is fully shown. A per-texture upgrade could hide that and avoid the transient, at the cost of rebuilding material and terrain-array bindings in place.
+
 ## 2026-11-26 — Carry the grass canopy past the blades instead of ending the field at 70 m
 
 Beyond Riverwood the biggest difference from the near view was colour, not detail: dense blades stopped at 70 m and the ground behind them was Skyrim's brown land paint, so the tundra around Whiterun read as bare dirt from the Honningbrew overlook and the city wall. Ghost of Tsushima's grass talk (as second-hand accounts describe it) widens and thins blades with distance; matching the ground beyond the last blade to the grass is Kiln's own call. A fourth blade ring reaches the detailed tiles' edge at 110 m, Skyrim's grass tufts go as far, and past them the near terrain and the province paint take the blades' own colour, weighted by the same LTEX grass cover that grows them.
