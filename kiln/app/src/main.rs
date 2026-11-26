@@ -59,8 +59,11 @@ mod stream_edges;
 #[cfg(test)]
 mod texture_return;
 mod body;
+mod collapse;
 mod collision;
 mod fight;
+mod nav;
+mod pursuit;
 mod gpu;
 mod hud;
 mod save;
@@ -657,7 +660,7 @@ fn main() {
         }
         if a.fight {
             let f0 = body.feet(1.0);
-            let ok = fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+            let ok = fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
             std::process::exit(if ok { 0 } else { 1 });
         }
         let ch = body::Character::load(&arch, SKELETON, &BANDIT).expect("load bandit");
@@ -1382,7 +1385,7 @@ fn main() {
         }
         // He fights back: scripted fights through the same tick the window runs.
         let f0 = body.feet(1.0);
-        ok &= fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+        ok &= fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -1425,6 +1428,17 @@ fn main() {
     let bandit = files.as_ref().filter(|_| !body.interior).and_then(|f| Bandit::load(f.archives(), &ground, &body, &cam, &tune.value, stationary));
     if a.world.is_none() && !body.interior && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
+    }
+    // Skyrim's navigation meshes for the cells around you, so he can walk round a fence to you.
+    let mut bandit = bandit;
+    if let Some(f) = bandit.as_mut().and_then(|b| b.fight.as_mut()) {
+        match nav::Nav::load(&data, a.cell, a.radius.max(3)) {
+            Ok(n) => {
+                println!("kiln: navigation: {} meshes, {} triangles around the start in {:.1} s", n.kept, n.mesh.tris.len(), n.seconds);
+                f.pursuit.nav = Some(Arc::new(n));
+            }
+            Err(e) => eprintln!("kiln: no navigation meshes, he walks straight at you: {e}"),
+        }
     }
     let initial_pose = bandit.as_ref().map_or_else(guard_pose, |b| {
         let (g, q) = b.sword.pose(&b.rd, 1.0);
@@ -2047,10 +2061,9 @@ impl App {
         }
         let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
         let mut eye = self.body.eye(alpha);
-        // Fallen in the fight: the view sinks to the ground until the restart.
-        if let Some(t) = self.bandit.as_ref().and_then(fight::you_fell) {
-            let u = (t / 0.9).min(1.0);
-            eye.y -= 1.3 * u * u * (3.0 - 2.0 * u);
+        // Fallen in the fight: the view rides your falling head until the restart.
+        if let Some(head) = self.bandit.as_ref().and_then(|b| fight::fallen_eye(b, alpha)) {
+            eye = head;
         }
         // Camera kick: a stiff, critically damped spring back to centre, stepped in 4 ms slices so
         // it stays stable at any frame rate.
@@ -2257,7 +2270,7 @@ impl ApplicationHandler for App {
                         s.gpu.update_dynamic(*id, &b.sword_mesh.parts[k].0, sm);
                     }
                     if let (Some(player), Some(fight::YouDrawn { pose, feet, yaw, .. })) = (&b.player, drawn) {
-                        if !self.body.third && !self.body.fly {
+                        if !self.body.third && !self.body.fly && fight::you_fell(b).is_none() {
                             self.cam.pos = player.clear_collar(self.cam.pos, self.cam.yaw, &pose, feet, yaw);
                         }
                         player.draw(&s.gpu, &pose, feet, yaw, !self.body.third, self.body.fly);
