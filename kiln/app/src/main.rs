@@ -40,6 +40,11 @@ mod fight_check;
 mod jump_cut_check;
 mod magic_check;
 mod magic_data;
+mod casting;
+mod spellmaker;
+mod live_magic;
+mod cast_check;
+mod cast_shots;
 mod exterior_walk;
 mod province;
 mod province_scene;
@@ -84,7 +89,7 @@ use kiln_core::tune::{Tune, DEFAULTS};
 use std::collections::HashSet;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -133,6 +138,7 @@ struct Args {
     size: Option<(u32, u32)>,
     body: bool,
     magic: bool,
+    cast: bool,
     player: bool,
     sound: bool,
     fight: bool,
@@ -150,7 +156,7 @@ fn args() -> Args {
         road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
-        body: false, magic: false, player: false, sound: false, fight: false, live_shot: false, gait: false, frames: None,
+        body: false, magic: false, cast: false, player: false, sound: false, fight: false, live_shot: false, gait: false, frames: None,
     };
     let num = |i: usize| -> f32 { v.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0) };
     let mut i = 0;
@@ -231,6 +237,7 @@ fn args() -> Args {
             }
             "--body" => a.body = true,
             "--magic" => a.magic = true,
+            "--cast" => a.cast = true,
             "--player" => a.player = true,
             "--sound" => a.sound = true,
             "--fight" => { a.fight = true; a.body = true; }
@@ -244,7 +251,7 @@ fn args() -> Args {
     if let Some(source) = a.world {
         if a.load.is_some() || a.trip.is_some() || a.region.is_some() || a.road_bench || a.road_play ||
             a.road_crossing || a.whiterun_play || a.whiterun_view || a.whiterun_check || a.road_trip_views ||
-            a.walk || a.body || a.player || a.magic || a.sound || a.exterior.is_some() {
+            a.walk || a.body || a.player || a.magic || a.cast || a.sound || a.exterior.is_some() {
             eprintln!("Choose either a playable province or a separate scripted trip or Skyrim save.");
             std::process::exit(2);
         }
@@ -573,7 +580,7 @@ fn main() {
         eprintln!("Could not read Kiln save: {e}"); std::process::exit(1)
     });
     let play_shot = a.trip.is_some() || a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
-    let live = !(a.body || a.player || a.magic || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
+    let live = !(a.body || a.player || a.magic || a.cast || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
     let files = (a.world.is_none() && (live || region_play || loaded.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).expect("index Skyrim")));
     let visits = if a.world.is_none() && ((live && !a.road_bench) || loaded.is_some()) {
         let f = files.as_ref().unwrap();
@@ -656,6 +663,11 @@ fn main() {
         std::process::exit(1);
     }
 
+    if a.cast {
+        let shots = a.shot.as_deref().map(|p| (std::path::Path::new(p), a.size.unwrap_or((1600, 900))));
+        cast_check::run(&data, &w, &ground, body.feet(1.0), shots).expect("playable casting check");
+        return;
+    }
     if a.check_textures {
         if let Err(e) = province::walk(a.world.unwrap(), a.cell, &ground, &mut body, province_start.as_ref().unwrap().yaw) {
             eprintln!("FAIL {e}"); std::process::exit(1);
@@ -1474,7 +1486,7 @@ fn main() {
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
         sounds: a.world.is_none().then(|| kiln_formats::bsa::Archives::open_data_dir(&data).ok()).flatten().map(|arch| audio::Sounds::load(&arch)),
         noise: 0, swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(),
-        last_pose: initial_pose, hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, hud: None,
+        last_pose: initial_pose, hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, hud: None, magic: None,
     };
     app.swing.tune = app.tune.value.swing;
     event_loop.run_app(&mut app).expect("run");
@@ -1921,11 +1933,13 @@ struct App {
     landed: bool,
     /// The fight's health bars, drawn over the finished frame.
     hud: Option<hud::Hud>,
+    magic: Option<live_magic::LiveMagic>,
 }
 
 impl App {
     fn grab(&mut self, on: bool) {
         if !on {
+            if let Some(m) = &mut self.magic { m.cast.queue(casting::Edge::Cancel); }
             self.swing.cancel_input(self.last_pose);
             self.slash_gesture = Default::default();
         }
@@ -1965,6 +1979,12 @@ impl App {
                 // What the blade met: bracers and boots are leather, the rest is flesh.
                 self.sound(if leather { 3 } else { 2 }, (0.35 + 0.65 * s / 1.5).min(1.0), (0.94, 2100.0), pan);
             }
+            fight::Event::NoCastingHands => {
+                if let Some(hud) = &mut self.hud { hud.notice("Cannot cast: player hand model unavailable"); }
+            }
+            fight::Event::LowMagicka { cost, available } => {
+                if let Some(hud) = &mut self.hud { hud.notice(&format!("Spell needs {cost:.1} magicka   ·   {available:.1} available")); }
+            }
             fight::Event::Clash { strength: s, pan } => {
                 self.hitstop = (0.02 + 0.03 * s) * self.tune.value.hitstop;
                 self.sound(3, (0.45 + 0.55 * s / 1.5).min(1.0), (1.05, 1800.0), pan);
@@ -1974,6 +1994,7 @@ impl App {
     }
 
     fn update(&mut self, dt: f32) {
+        if self.magic.as_ref().is_some_and(|m| m.book.open) { return; }
         self.tune_poll -= dt;
         if self.tune_poll <= 0.0 {
             self.tune_poll = 0.5;
@@ -1989,6 +2010,7 @@ impl App {
         if self.reset_queued {
             self.reset_queued = false;
             if let Some(b) = &mut self.bandit {
+                if let Some(m) = &mut self.magic { m.cast.reset(); }
                 // Reset the opponent (and the fight) in the same local world. Preserve the
                 // player's real hilt even when the camera has turned away from a committed cut.
                 fight::restart(b, &self.ground, &self.tune.value);
@@ -2061,7 +2083,9 @@ impl App {
                     body: &mut self.body, swing: &mut self.swing, cut_aim: &mut self.cut_aim, last_pose: &mut self.last_pose,
                     landed: &mut self.landed, cam_yaw: self.cam.yaw, cam_pitch: self.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
                 };
-                let events = if let Some(b) = &mut self.bandit {
+                let events = if let Some(m) = &mut self.magic {
+                    m.tick(self.bandit.as_mut(), self.avatar.as_mut(), &mut you, &self.ground, &self.tune.value, &self.cam)
+                } else if let Some(b) = &mut self.bandit {
                     fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
                 } else if let Some(avatar) = self.avatar.as_mut() {
                     avatar.tick(&mut you, &self.ground, &self.tune.value, DT)
@@ -2090,7 +2114,8 @@ impl App {
             }
         }
         self.kick.1 = self.kick.1.clamp(-1.5 - self.cam.pitch, 1.5 - self.cam.pitch);
-        self.cam.pos = if self.body.third { eye - self.cam.dir() * 3.5 + Vec3::Y * 0.3 } else { player_body::first_eye(eye, self.cam.yaw, self.cam.pitch) };
+        let shoulder = self.magic.as_ref().map_or(0., |m| m.previous_shoulder + (m.shoulder - m.previous_shoulder) * alpha);
+        self.cam.pos = if self.body.third { live_magic::chase_eye(&self.ground, eye, &self.cam, shoulder) } else { player_body::first_eye(eye, self.cam.yaw, self.cam.pitch) };
     }
 }
 
@@ -2114,6 +2139,12 @@ impl ApplicationHandler for App {
         self.hud = Some(hud::Hud::new(&gpu.device, config.format));
         surface.configure(&gpu.device, &config);
         let files = self.files.clone();
+        if let Some(files) = files.as_ref().filter(|_| self.replay.is_none()) {
+            match live_magic::LiveMagic::load(&mut gpu, files.plugin(), files.archives(), self.body.feet(1.0)) {
+                Ok(magic) => self.magic = Some(magic),
+                Err(e) => { self.failure = Some(format!("load spell ingredients: {e}")); el.exit(); return; }
+            }
+        }
         let mut uploader = gpu.stream_uploader();
         if self.body.interior {
             gpu.upload(self.world.as_ref().expect("initial interior"));
@@ -2180,31 +2211,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 if !self.grabbed && state == ElementState::Pressed { self.grab(true); }
                 if self.grabbed && !self.body.fly {
-                    match (button, state) {
-                        (MouseButton::Left, ElementState::Pressed) => {
-                            let key = |k| i32::from(self.keys.contains(&k));
-                            let grounded = self.body.cur.on_ground > 0.5;
-                            let feet = kiln_core::swing::Footwork::at_press(
-                                key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS),
-                                grounded);
-                            let ms = self.input_epoch.elapsed().as_millis() as u64;
-                            let side = self.slash_gesture.press(ms, self.tune.value.swing_dead_zone);
-                            self.swing.primary_with_flick(self.last_pose, feet, side);
-                        }
-                        (MouseButton::Left, ElementState::Released) => {
-                            let side = self.slash_gesture.release();
-                            self.swing.release_with_flick(side);
-                        }
-                        (MouseButton::Middle, ElementState::Pressed) => {
-                            self.slash_gesture = Default::default();
-                            self.swing.thrust_press(self.last_pose);
-                        }
-                        (MouseButton::Right, _) => {
-                            self.slash_gesture = Default::default();
-                            self.swing.set_block(state == ElementState::Pressed, self.last_pose);
-                        }
-                        _ => {}
-                    }
+                    self.hand_button(button, state);
                 }
             }
             WindowEvent::Resized(sz) => {
@@ -2219,12 +2226,15 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(c) = event.physical_key {
                     match event.state {
                         ElementState::Pressed if !event.repeat => {
+                            if self.spell_key(c) { return; }
                             match c {
                                 KeyCode::Escape => self.grab(false),
                                 KeyCode::KeyF => {
+                                    if let Some(m) = &mut self.magic { m.cast.queue(casting::Edge::Cancel); }
                                     self.slash_gesture = Default::default();
                                     self.body.fly = !self.body.fly;
                                     if !self.body.fly {
+                                        if let Some(m) = &mut self.magic { m.cast.blade_in_right_guard(); }
                                         // Debug flight can cross solid scenery while weapon physics is paused.
                                         self.swing = kiln_core::swing::Swing::new();
                                         self.swing.tune = self.tune.value.swing;
@@ -2295,7 +2305,9 @@ impl ApplicationHandler for App {
                     let drawn = fight::you_drawn(b, &self.body, &self.cut_aim, self.cam.yaw, self.cam.pitch, alpha, !self.body.fly);
                     let (g, q) = drawn.as_ref().map_or_else(|| b.sword.pose(&b.rd, alpha), |d| d.sword);
                     let sm = sword::mesh_model(model, g, q);
+                    if let Some(m) = &self.magic { live_magic::present(&s.gpu, &m.cast, b, drawn.as_ref(), alpha); }
                     for (k, id) in b.sword_ids.iter().enumerate() {
+                        s.gpu.set_dynamic_visible(*id, self.magic.as_ref().is_none_or(|m| m.cast.has_sword()));
                         s.gpu.update_dynamic(*id, &b.sword_mesh.parts[k].0, sm);
                     }
                     if let (Some(player), Some(fight::YouDrawn { pose, feet, yaw, .. })) = (&b.player, drawn) {
@@ -2307,7 +2319,7 @@ impl ApplicationHandler for App {
                 }
                 if let Some(avatar) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
                     let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
-                    avatar.draw(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha);
+                    avatar.draw_with_cast(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha, self.magic.as_ref().map(|m| &m.cast));
                 }
                 if let Some(r) = &self.resident {
                     r.draw(&s.gpu, self.body.acc / DT);
@@ -2344,6 +2356,7 @@ impl ApplicationHandler for App {
                     hud.bars.update(f.you.fraction(), f.foe.health.fraction(), engaged, dt);
                 }
                 if let Some(hud) = &mut self.hud {
+                    hud.panel = self.magic.as_ref().map(|m| m.book.rects(s.config.width as f32, s.config.height as f32)).unwrap_or_default();
                     hud.draw(&s.gpu.device, &s.gpu.queue, &view, s.config.width, s.config.height);
                 }
                 let rendered = stamp();
@@ -2377,8 +2390,9 @@ impl ApplicationHandler for App {
                 if self.fps_t > 0.5 {
                     let p = self.body.cur;
                     let mode = if self.body.fly { "fly" } else if self.body.third { "walk, 3rd person" } else { "walk" };
+                    let hands = if self.magic.is_some() { "RMB: guard / left spell  1: sword  2: left spell  3: dual spells  M: spellmaker" } else { "RMB: hold to block" };
                     let interactions = if self.files.is_some() { "  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit" } else { "" };
-                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  RMB: hold to block  WASD  Shift: sprint  Space: jump  V: camera  F: fly{interactions}  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
+                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  {hands}  WASD  Shift: sprint  Space: jump  V: camera  F: fly{interactions}  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
                     self.fps_frames = 0;
                     self.fps_t = 0.0;
                 }
@@ -2414,11 +2428,12 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: winit::event::DeviceId, ev: DeviceEvent) {
         if self.replay.is_some() { return; }
         if let DeviceEvent::MouseMotion { delta } = ev {
-            if self.grabbed {
+            if self.grabbed && !self.magic.as_ref().is_some_and(|m| m.book.open) {
                 if !self.body.fly {
                     let ms = self.input_epoch.elapsed().as_millis() as u64;
                     if let Some(side) = self.slash_gesture.motion(ms, delta.0 as f32, delta.1 as f32) {
-                        self.swing.primary_flick(side, self.last_pose);
+                        if let Some(m) = &mut self.magic { m.cast.queue(casting::Edge::Flick(side)); }
+                        else { self.swing.primary_flick(side, self.last_pose); }
                     }
                 }
                 self.cam.yaw -= delta.0 as f32 * 0.0022;

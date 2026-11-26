@@ -460,7 +460,7 @@ fn nav_survey(data: &std::path::Path, w: &crate::world::WorldData, ground: &Coll
 }
 
 /// Both fighters loaded fresh from the install: nothing carried over from an earlier fight.
-fn build(arch: &kiln_formats::bsa::Archives, ground: &Collision, f0: Vec3, yaw0: f32, base: &Tuning) -> Bandit {
+pub(super) fn build(arch: &kiln_formats::bsa::Archives, ground: &Collision, f0: Vec3, yaw0: f32, base: &Tuning) -> Bandit {
     let ch = body::Character::load(arch, crate::SKELETON, &crate::BANDIT).expect("bandit");
     let rag = kiln_formats::nif::ragdoll(&arch.read(crate::SKELETON).ok().flatten().expect("skeleton")).expect("ragdoll");
     let home = floor(ground, f0 + Vec3::new(-yaw0.sin(), 0.0, -yaw0.cos()) * 3.0);
@@ -477,7 +477,7 @@ fn build(arch: &kiln_formats::bsa::Archives, ground: &Collision, f0: Vec3, yaw0:
 
 /// The heading nearest `yaw` along which `len` metres of open, even ground lie ahead of `from`:
 /// the scripted fights are staged in the open (the walk round an obstacle has its own check).
-fn clear_heading(ground: &Collision, from: Vec3, yaw: f32, len: f32) -> f32 {
+pub(super) fn clear_heading(ground: &Collision, from: Vec3, yaw: f32, len: f32) -> f32 {
     let open = |a: f32| {
         let fwd = Vec3::new(-a.sin(), 0.0, -a.cos());
         let mut prev = floor(ground, from).y;

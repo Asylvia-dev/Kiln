@@ -1,8 +1,11 @@
 //! The renderer: deferred, HDR and physically based. Works on a window surface or offscreen.
 //!
 //! Per frame: atmosphere LUTs (sky view, aerial perspective, sky irradiance), four sun shadow
-//! cascades, the G-buffer, GTAO, deferred lighting into a pre-exposed HDR target, water, TAA,
+//! cascades, the G-buffer, GTAO, deferred lighting into a pre-exposed HDR target, water, spells, TAA,
 //! bloom, then AgX tonemapping into the caller's sRGB target. Shaders live in `gpu/`.
+
+mod spell;
+pub use spell::{SpellFrame, IMPACT_LIFETIME};
 
 use crate::world::{surf, Pbr, Surface, TexData, Vertex, WorldData, LAND_SLOTS};
 use glam::{Mat4, Vec3, Vec4};
@@ -50,11 +53,11 @@ const PARALLAX: f32 = 0.03;
 const GRASS_TILE: f32 = 16.0;
 pub const GRASS_FAR: f32 = GRASS_REACH;
 /// Timestamp marks per frame and frames profiled per bench.
-const PROF_MARKS: usize = 8;
+const PROF_MARKS: usize = 9;
 const PROF_FRAMES: usize = 64;
 /// Queries per profiled frame: resolves must start on 256-byte boundaries.
 const PROF_STRIDE: usize = 32;
-const PROF_NAMES: [&str; PROF_MARKS - 1] = ["sky + grass cull", "shadows", "g-buffer", "ao + lighting", "water", "taa", "bloom + tonemap"];
+const PROF_NAMES: [&str; PROF_MARKS - 1] = ["sky + grass cull", "shadows", "g-buffer", "ao + lighting", "water", "spells", "taa", "bloom + tonemap"];
 
 struct Prof {
     set: wgpu::QuerySet,
@@ -551,6 +554,8 @@ struct Targets {
     bloom_sizes: Vec<(u32, u32)>,
     post_buf: wgpu::Buffer,
     light_bg: wgpu::BindGroup,
+    spell_light_bg: wgpu::BindGroup,
+    spell_sprite_bg: wgpu::BindGroup,
     gtao_bg: wgpu::BindGroup,
     blur_bg: wgpu::BindGroup,
     taa_bg: [wgpu::BindGroup; 2],
@@ -600,6 +605,7 @@ pub struct Gpu {
     blade_layout: wgpu::BindGroupLayout,
     empty_layout: wgpu::BindGroupLayout,
 
+    spells: spell::Renderer,
     light: wgpu::ComputePipeline,
     gtao: wgpu::ComputePipeline,
     blur: wgpu::ComputePipeline,
@@ -907,6 +913,7 @@ impl Gpu {
         let orm = d.create_texture_with_data(&queue, &wgpu::TextureDescriptor { label: Some("flat orm"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] }, Default::default(), &[255, 217, 0, 128]);
         let flat_orm = orm.create_view(&Default::default());
 
+        let spells = spell::Renderer::new(d, &globals);
         let atmos = Atmos::new(d, &queue, &globals, &lin);
         let prof = device.features().contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS).then(|| {
             let n = (PROF_STRIDE * PROF_FRAMES) as u32;
@@ -959,6 +966,7 @@ impl Gpu {
             blade_layout,
             empty_layout,
             cover,
+            spells,
             light,
             gtao,
             blur,
@@ -2095,7 +2103,9 @@ impl Gpu {
         let up_bg = (0..BLOOM_LEVELS).map(|i| bind(d, &up_layout, &[(1, wgpu::BindingResource::Sampler(&self.lin)), (7, tv(&bloom_mips[i])), (8, slot(2 + BLOOM_LEVELS + i))])).collect();
         let tone_layout = self.tonemap.get_bind_group_layout(0);
         let tone_bg = [0, 1].map(|i| bind(d, &tone_layout, &[(0, g.clone()), (1, wgpu::BindingResource::Sampler(&self.lin)), (2, tv(&hist[i])), (7, tv(&bloom_mips[0])), (8, slot(1))]));
-        Targets { w, h, depth, albedo, normal, material, velocity, hdr_tex, hdr, hdr_copy_tex, bloom_mips, bloom_sizes, post_buf, light_bg, gtao_bg, blur_bg, taa_bg, water_bg, down_bg, up_bg, tone_bg, ao_half }
+        let spell_light_bg = self.spells.targets(d, &self.globals, &depth, &albedo, &normal);
+        let spell_sprite_bg = self.spells.sprite_targets(d, &self.globals, &depth);
+        Targets { spell_light_bg, spell_sprite_bg, w, h, depth, albedo, normal, material, velocity, hdr_tex, hdr, hdr_copy_tex, bloom_mips, bloom_sizes, post_buf, light_bg, gtao_bg, blur_bg, taa_bg, water_bg, down_bg, up_bg, tone_bg, ao_half }
     }
 
     /// Shadow cascades: bounding spheres of the view frustum's slices (stable under rotation),
@@ -2468,6 +2478,8 @@ impl Gpu {
         }
 
         mark(&mut enc, 5);
+        self.spells.draw(&mut enc, t);
+        mark(&mut enc, 6);
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.taa);
@@ -2487,7 +2499,7 @@ impl Gpu {
             pass.set_bind_group(0, bg, &[]);
             pass.draw(0..3, 0..1);
         };
-        mark(&mut enc, 6);
+        mark(&mut enc, 7);
         for i in 0..BLOOM_LEVELS {
             full_pass(&mut enc, &t.bloom_mips[i], wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.down, &t.down_bg[cur][i]);
         }
@@ -2495,7 +2507,7 @@ impl Gpu {
             full_pass(&mut enc, &t.bloom_mips[i - 1], wgpu::LoadOp::Load, &self.up, &t.up_bg[i]);
         }
         full_pass(&mut enc, target, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.tonemap, &t.tone_bg[cur]);
-        mark(&mut enc, 7);
+        mark(&mut enc, 8);
         if let Some((p, base)) = prof {
             enc.resolve_query_set(&p.set, base as u32..(base + PROF_MARKS) as u32, &p.resolve, base as u64 * 8);
         }

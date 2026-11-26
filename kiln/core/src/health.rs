@@ -44,14 +44,17 @@ impl Default for DamageTune {
 impl DamageTune {
     /// Health lost to one blow of `impulse` N·s landing on `zone`.
     pub fn damage(&self, impulse: f32, zone: Zone) -> f32 {
-        let scale = match zone {
+        ((impulse - self.floor).max(0.0) * self.per_impulse * self.zone_scale(zone)).min(self.cap * self.max)
+    }
+
+    pub fn zone_scale(&self, zone: Zone) -> f32 {
+        match zone {
             Zone::Head => self.head,
             Zone::Torso => 1.0,
             Zone::Arm => self.arm,
             Zone::Hand => self.hand,
             Zone::Leg => self.leg,
-        };
-        ((impulse - self.floor).max(0.0) * self.per_impulse * scale).min(self.cap * self.max)
+        }
     }
 }
 
@@ -89,8 +92,14 @@ impl Health {
         if self.dead() || damage <= self.latched {
             return 0.0;
         }
-        let lost = (damage - self.latched).min(self.hp);
+        let delta = damage - self.latched;
         self.latched = damage;
+        self.damage_once(delta)
+    }
+
+    /// A discrete hit is independent of any ongoing blade contact.
+    pub fn damage_once(&mut self, damage: f32) -> f32 {
+        let lost = damage.max(0.0).min(self.hp);
         self.hp -= lost;
         if self.hp < 1e-4 { self.hp = 0.0; }
         lost

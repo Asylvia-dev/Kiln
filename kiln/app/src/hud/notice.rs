@@ -2,7 +2,7 @@
 //! Horizontal runs of matching coverage then use the HUD's existing rectangle pass.
 use super::Rect;
 
-const WIDTH: usize = 768;
+pub(super) const WIDTH: usize = 768;
 const HEIGHT: usize = 32;
 
 #[derive(Default)]
@@ -89,7 +89,7 @@ extern "system" {
     fn DrawTextW(dc: isize, text: *const u16, count: i32, rect: *mut [i32; 4], format: u32) -> i32;
 }
 
-fn raster(text: &[u16]) -> Option<Vec<u32>> {
+pub(super) fn raster(text: &[u16]) -> Option<Vec<u32>> {
     let bitmap = BitmapInfo { size: std::mem::size_of::<BitmapInfo>() as u32, width: WIDTH as i32,
         height: -(HEIGHT as i32), planes: 1, bits_per_pixel: 32, ..Default::default() };
     let face: Vec<_> = "Segoe UI\0".encode_utf16().collect();
