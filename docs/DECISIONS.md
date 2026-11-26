@@ -6,7 +6,7 @@ Newest first. One entry per real choice, with the reason.
 
 A player can stop on a steep bank before ever reaching a building. Load the nine LAND grids and the one named placement. First walk on the terrain alone and locate the body crossing a surveyed face of the landmark. Replay the same inputs with its NIF collision present and keep pushing for at least 20 ticks. The player must stand on a triangle throughout and finish one body radius from the face. At the Imperial Prison sewer the apron caught the player before the front jamb, so the repeatable route approaches the northwest side wall.
 
-Keep record layout, archive lookup and mesh decoding in each title's reader. The two readers share native height grids, placed visual and collision triangles, and separate fields for the source game, world, plugin and local identity. The app converts that data to metres once before it enters Kiln's existing triangle collision.
+Keep record layout, archive lookup and mesh decoding in each title's reader. The two readers share native height grids, object-local visual and collision triangles, and separate fields for the source game, world, plugin and local identity. The app places that data and converts it to metres before it enters Kiln's existing triangle collision. The full gate requires all three installs so a missing province cannot be reported as a passing walk. The quick gate remains install-free.
 
 ## 2026-11-25 — Preserve the farm and castle between the near cells and the horizon
 

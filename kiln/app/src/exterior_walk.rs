@@ -254,6 +254,26 @@ fn walk(scene: &Exterior, survey: Survey, shot_path: Option<String>) -> Result<(
     if !inside(projected, hit.triangle, (b - a).cross(c - a).normalize()) {
         return Err("final body centre projects outside the surveyed wall triangle".into());
     }
+    // The visible wall and the authored collision hull are separate NIF shapes.
+    // Compare their actual faces at the player's final contact, in world space.
+    let visible_gap = m
+        .visual
+        .iter()
+        .filter_map(|face| {
+            let tri @ [a, b, c] = face.map(place);
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            if normal.dot(hit.normal).abs() < 0.9 {
+                return None;
+            }
+            let offset = (projected - a).dot(normal);
+            inside(projected - offset * normal, tri, normal).then_some(offset.abs())
+        })
+        .min_by(f32::total_cmp)
+        .ok_or("no visible wall at the player's final contact")?;
+    if visible_gap > 0.05 {
+        return Err(format!("visible wall is {visible_gap:.3} m from the authored contact face").into());
+    }
+    println!("PASS visible wall at contact differs from its collision face by {visible_gap:.4} m");
     println!("PASS {ticks} grounded ticks, {progress:.2} m walked, {at_wall} final ticks pressing the face, body centre clearance {:.3} m, largest foot gap {max_gap:.4} m; LAND-only control passed {:.2} m behind the face",
         clearance(&p), -clearance(&control));
     if let Some(path) = shot_path {

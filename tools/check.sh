@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The gate: every check in order, stopping at the first failure. Pass it before you say anything works.
-#   tools/check.sh          tripwires, Rust tests, format probe, movement, exterior and combat checks
-#   tools/check.sh --quick  tripwires and core tests only (needs no Skyrim install)
-# The install comes from SKYRIM_DATA, else the default Steam library on E:. Sessions sharing this folder
+#   tools/check.sh          tripwires, Rust tests, three installed-game probes, walks, exterior and combat checks
+#   tools/check.sh --quick  tripwires and Rust tests only (install-free)
+# SKYRIM_DATA, MORROWIND_DATA and OBLIVION_DATA override the Steam defaults on E:. Sessions sharing this folder
 # each set their own CARGO_TARGET_DIR, so their builds never overwrite each other's.
 set -e
 cd "$(dirname "$0")/.."
