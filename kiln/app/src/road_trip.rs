@@ -11,7 +11,7 @@ const CELL_M: f32 = 4096.0 * kiln_formats::UNIT_M;
 
 pub(crate) struct Waypoint {
     pub at: Vec2,
-    /// Expected LAND and supporting-surface heights, from the direct load. NaN = not yet surveyed.
+    /// Expected LAND and supporting-surface heights, surveyed on the direct load.
     pub land: f32,
     pub solid: f32,
     pub what: &'static str,
@@ -20,8 +20,6 @@ pub(crate) struct Waypoint {
 const fn wp(x: f32, z: f32, land: f32, solid: f32, what: &'static str) -> Waypoint {
     Waypoint { at: Vec2::new(x, z), land, solid, what }
 }
-
-const N: f32 = f32::NAN;
 
 /// Riverwood to the meadery stairs. Form IDs name the installed `Skyrim.esm` placements: the
 /// placed road surfaces (Road*), the cobbles (RoadChunk*), the bridge deck and the stairs.
@@ -280,25 +278,24 @@ pub(crate) fn record(ground: &Collision) -> Result<Recording, String> {
     Ok(Recording { trace, leg_ends })
 }
 
-/// Check every surveyed waypoint against a ground that holds it.
-pub(crate) fn check_waypoints(ground: &Collision, only_loaded: bool) -> Result<usize, String> {
-    let mut checked = 0;
-    for w in ROUTE {
-        let land = ground.terrain(w.at.x, w.at.y);
-        if only_loaded && land.is_none() { continue; }
-        if w.land.is_nan() { continue; }
-        let solid = ground.floor_normal(w.at.x, w.solid, w.at.y).map(|s| s.0);
-        if !land.is_some_and(|h| (h - w.land).abs() <= LIMIT) || !solid.is_some_and(|h| (h - w.solid).abs() <= LIMIT) {
-            return Err(format!("waypoint {} at X/Z ({:.3}, {:.3}): LAND {land:?}, expected {:.3}; solid {solid:?}, expected {:.3}",
-                w.what, w.at.x, w.at.y, w.land, w.solid));
-        }
-        checked += 1;
+/// One waypoint's LAND and supporting surface against the surveyed heights.
+pub(crate) fn check_waypoint(ground: &Collision, i: usize) -> Result<(), String> {
+    let w = &ROUTE[i];
+    let land = ground.terrain(w.at.x, w.at.y);
+    let solid = ground.floor_normal(w.at.x, w.solid, w.at.y).map(|s| s.0);
+    if !land.is_some_and(|h| (h - w.land).abs() <= LIMIT) || !solid.is_some_and(|h| (h - w.solid).abs() <= LIMIT) {
+        return Err(format!("waypoint {i} ({}) at X/Z ({:.3}, {:.3}): LAND {land:?}, expected {:.3}; solid {solid:?}, expected {:.3}",
+            w.what, w.at.x, w.at.y, w.land, w.solid));
     }
-    Ok(checked)
+    Ok(())
 }
 
+/// One side of a cell edge: LAND and the supporting surface 1 mm from the edge.
+pub(crate) type SeamSide = (f32, Option<f32>);
+
 /// Probe both sides of each cell edge the step a→b crossed, one millimetre out, on the line walked.
-pub(crate) fn check_seam(ground: &Collision, a: Vec3, b: Vec3) -> Result<(), String> {
+/// Returns the probes so a second ground can be compared with the first.
+pub(crate) fn check_seam(ground: &Collision, a: Vec3, b: Vec3) -> Result<Vec<(SeamSide, SeamSide)>, String> {
     let (ca, cb) = (world::terrain_cell(a.x, a.z), world::terrain_cell(b.x, b.z));
     let mut probes = Vec::new();
     if ca.0 != cb.0 {
@@ -314,20 +311,69 @@ pub(crate) fn check_seam(ground: &Collision, a: Vec3, b: Vec3) -> Result<(), Str
         let at = a.lerp(b, t);
         probes.push((Vec3::new(at.x, at.y, edge - 0.001), Vec3::new(at.x, at.y, edge + 0.001)));
     }
+    let mut out = Vec::new();
     for (p, q) in probes {
-        let side = |v: Vec3| -> Result<(f32, Option<f32>), String> {
+        let side = |v: Vec3| -> Result<SeamSide, String> {
             let land = ground.terrain(v.x, v.z).ok_or_else(|| format!("no LAND at the seam, X/Z ({:.3}, {:.3})", v.x, v.z))?;
             Ok((land, ground.floor_normal(v.x, v.y, v.z).map(|s| s.0)))
         };
         let (la, sa) = side(p)?;
         let (lb, sb) = side(q)?;
-        let solid_gap = match (sa, sb) { (Some(x), Some(y)) => (x - y).abs(), (None, None) => 0.0, _ => f32::INFINITY };
-        if (la - lb).abs() > LIMIT || solid_gap > LIMIT {
+        if (la - lb).abs() > LIMIT || gap(sa, sb) > LIMIT {
             return Err(format!("seam {ca:?}->{cb:?} at X/Z ({:.3}, {:.3}): LAND {la:.4}/{lb:.4}, solid {sa:?}/{sb:?}", p.x, p.z));
         }
+        out.push(((la, sa), (lb, sb)));
     }
-    Ok(())
+    Ok(out)
 }
+
+fn gap(a: Option<f32>, b: Option<f32>) -> f32 {
+    match (a, b) { (Some(x), Some(y)) => (x - y).abs(), (None, None) => 0.0, _ => f32::INFINITY }
+}
+
+/// The largest difference between the same seam probed on two grounds.
+pub(crate) fn seam_difference(a: &[(SeamSide, SeamSide)], b: &[(SeamSide, SeamSide)]) -> f32 {
+    if a.len() != b.len() { return f32::INFINITY; }
+    a.iter().zip(b).map(|(x, y)| {
+        let side = |p: SeamSide, q: SeamSide| (p.0 - q.0).abs().max(gap(p.1, q.1));
+        side(x.0, y.0).max(side(x.1, y.1))
+    }).fold(0.0, f32::max)
+}
+
+/// Process memory from the OS: (working set, private commit, peak working set) in bytes.
+#[cfg(windows)]
+pub(crate) fn process_memory() -> Option<(u64, u64, u64)> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_nonpaged: usize,
+        quota_nonpaged: usize,
+        private: usize,
+        peak_private: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+    // SAFETY: the pseudo-handle needs no closing, and the struct matches PROCESS_MEMORY_COUNTERS.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    (ok != 0).then_some((c.working_set as u64, c.private as u64, c.peak_working_set as u64))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn process_memory() -> Option<(u64, u64, u64)> {
+    None
+}
+
+const MIB: f64 = 1048576.0;
 
 #[cfg(test)]
 mod tests {
@@ -360,5 +406,177 @@ mod tests {
         }
         let length: f32 = rec.trace.windows(2).map(|p| Vec2::new(p[0].p.x - p[1].p.x, p[0].p.z - p[1].p.z).length()).sum();
         println!("{} ticks, {:.0} m, leg ends {:?}, {} cell crossings", rec.trace.len() - 1, length, rec.leg_ends, rec.crossings().len());
+    }
+
+    use crate::gpu::Gpu;
+    use crate::stream::{Stream, Tile};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    /// Normal play's first block around Riverwood.
+    const START: Tile = Tile { centre: (5, -11), radius: 3 };
+
+    /// Give the worker every tile it wants at this position before the next tick. The fade
+    /// clock follows simulated time, so the run does not depend on how fast this machine is.
+    fn pump(stream: &mut Stream, gpu: &mut Gpu, ground: &mut Collision, pos: Vec2, velocity: Vec2, clock: f32, loads: &mut Vec<(usize, Tile, Duration)>, tick: usize) -> Result<(), String> {
+        gpu.set_transition_time(clock);
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            if let Some(p) = stream.update(gpu, ground, pos, velocity)? {
+                loads.push((tick, p.tile, p.prepare));
+            }
+            if !stream.loading() { return Ok(()); }
+            if Instant::now() > deadline { return Err(format!("tick {tick}: the exterior worker took over 180 s")); }
+            gpu.device.poll(wgpu::Maintain::Poll);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Residency {
+        tiles: Vec<Tile>,
+        land_cells: usize,
+        triangles: usize,
+        /// Draw parts and instances per resident GPU tile.
+        draws: BTreeMap<(i32, i32), (usize, u64)>,
+        gpu_bytes: u64,
+        working_set: u64,
+        private: u64,
+    }
+
+    /// Stand at the stop until loads and fades finish, the worker has dropped retired tiles
+    /// and the device is idle, then read what is resident.
+    fn settle(stream: &mut Stream, gpu: &mut Gpu, ground: &mut Collision, pos: Vec2, clock: &mut f32, loads: &mut Vec<(usize, Tile, Duration)>, tick: usize) -> Result<Residency, String> {
+        for _ in 0..600 {
+            *clock += 0.1;
+            pump(stream, gpu, ground, pos, Vec2::ZERO, *clock, loads, tick)?;
+            if stream.settled() { break; }
+        }
+        if !stream.settled() { return Err(format!("tick {tick}: residency never settled at the stop")); }
+        stream.wait_for_retire()?;
+        gpu.device.poll(wgpu::Maintain::Wait);
+        let tiles: Vec<Tile> = stream.resident().iter().copied().collect();
+        let land_cells = tiles.iter().map(|t| {
+            let r = t.radius;
+            (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (t.centre.0 + dx, t.centre.1 + dy)))
+                .filter(|&c| ground.land_heights(c).is_some()).count()
+        }).sum();
+        let (working_set, private, _) = process_memory().unwrap_or_default();
+        Ok(Residency { tiles, land_cells, triangles: ground.triangle_count(), draws: gpu.tile_counts(),
+            gpu_bytes: gpu.resident_bytes(), working_set, private })
+    }
+
+    /// The gate: three recorded round trips replayed through the game's streaming worker on a
+    /// real GPU, compared tick by tick with one direct load of the whole road.
+    #[test]
+    #[ignore = "reads the installed Skyrim SE exterior and uploads the whole road to a GPU"]
+    fn whole_road_three_round_trips() {
+        let run = Instant::now();
+        let data = world::find_data_dir(None).expect("Skyrim SE Data directory");
+        let files = world::WorldFiles::open(&data).unwrap();
+        let (lo, hi) = route_cells();
+        let direct = files.load_collision_rect(lo, hi).unwrap();
+        for i in 0..ROUTE.len() {
+            check_waypoint(&direct, i).unwrap();
+        }
+        let rec = record(&direct).unwrap();
+        let crossings = rec.crossings();
+        let mut direct_seams = BTreeMap::new();
+        for &t in &crossings {
+            let seam = check_seam(&direct, rec.trace[t - 1].feet(), rec.trace[t].feet())
+                .unwrap_or_else(|e| panic!("direct load, tick {t}: {e}"));
+            direct_seams.insert(t, seam);
+        }
+        println!("road trip: {} waypoints, {} ticks, {} cell crossings, legs end at {:?}; direct load {lo:?}..{hi:?}, {} triangles",
+            ROUTE.len(), rec.trace.len() - 1, crossings.len(), rec.leg_ends, direct.triangle_count());
+
+        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })).expect("GPU for real exterior uploads");
+        let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut uploader = gpu.stream_uploader();
+        let mut ground = {
+            let scene = files.load_start(START.centre.0, START.centre.1, START.radius).unwrap();
+            gpu.set_chunk(START.centre, uploader.prepare(&scene));
+            Collision::build(&scene)
+        };
+        let mut stream = Stream::new(files, uploader, START);
+        let mut clock = 0.0f32;
+        let mut loads = Vec::new();
+        let mut b = body_at(&ground, rec.trace[0].p);
+        let xz = |b: &Body| Vec2::new(b.cur.x, b.cur.z);
+        pump(&mut stream, &mut gpu, &mut ground, xz(&b), crate::stream::spawn_velocity(rec.trace[1].yaw), clock, &mut loads, 0).unwrap();
+
+        fn fail(tick: usize, s: &Sample, why: String) -> ! {
+            panic!("tick {tick}, cell {:?}, X/Z ({:.3}, {:.3}): {why}", cell(s), s.p.x, s.p.z)
+        }
+        let mut worst = 0.0f32;
+        let mut worst_seam = 0.0f32;
+        let mut stops = Vec::new();
+        for tick in 1..rec.trace.len() {
+            let expected = &rec.trace[tick];
+            clock += DT;
+            pump(&mut stream, &mut gpu, &mut ground, xz(&b), Vec2::new(b.cur.vx, b.cur.vz), clock, &mut loads, tick)
+                .unwrap_or_else(|e| fail(tick, expected, e));
+            if !b.tick(&ground, 0.0, 1.0, expected.yaw, expected.flags) {
+                fail(tick, expected, "held: no LAND under the next step after the worker finished".into());
+            }
+            let got = observe(&ground, b.cur, expected.yaw, expected.flags)
+                .unwrap_or_else(|| fail(tick, expected, "no streamed ground under the feet".into()));
+            let error = expected.difference(&got);
+            if error > LIMIT || !expected.state_matches(&b.cur) {
+                fail(tick, expected, format!("streamed vs direct {error:.4} m: expected {expected:?}, got {got:?}"));
+            }
+            worst = worst.max(error);
+            if let Some(direct_seam) = direct_seams.get(&tick) {
+                let seam = check_seam(&ground, rec.trace[tick - 1].feet(), got.feet()).unwrap_or_else(|e| fail(tick, expected, e));
+                let d = seam_difference(&seam, direct_seam);
+                if d > LIMIT { fail(tick, expected, format!("seam differs from the direct load by {d:.4} m: {seam:?} vs {direct_seam:?}")); }
+                worst_seam = worst_seam.max(d);
+            }
+            if let Some(i) = expected.waypoint {
+                check_waypoint(&ground, i as usize).unwrap_or_else(|e| fail(tick, expected, e));
+            }
+            if let Some(leg) = rec.leg_ends.iter().position(|&t| t == tick) {
+                if leg % 2 == 1 {
+                    let r = settle(&mut stream, &mut gpu, &mut ground, xz(&b), &mut clock, &mut loads, tick).unwrap();
+                    println!("road trip {}: back at Riverwood after tick {tick}: {} tiles, {} LAND cells, {} collision triangles, {} GPU tiles, {:.1} MiB tracked GPU, working set {:.1} MiB, private {:.1} MiB, {:.1} s",
+                        leg / 2 + 1, r.tiles.len(), r.land_cells, r.triangles, r.draws.len(), r.gpu_bytes as f64 / MIB,
+                        r.working_set as f64 / MIB, r.private as f64 / MIB, run.elapsed().as_secs_f64());
+                    stops.push(r);
+                }
+            }
+        }
+        for (tick, tile, prepare) in &loads {
+            println!("  tick {tick}: tile {:?} r{} prepared in {:.0} ms", tile.centre, tile.radius, prepare.as_secs_f64() * 1000.0);
+        }
+        let reloads = loads.iter().filter(|(_, t, _)| *t == START).count();
+        assert!(reloads >= 3, "the Riverwood block should retire and come back on every trip, reloaded {reloads} times");
+        // Limits at the stop, recorded in docs/EXTERIORS.md. Geometry must return exactly.
+        // Texture mips for a reloaded tile are chosen against the memory live at its arrival,
+        // so the warm-up return may hold more; later returns may not grow past it, and repeat
+        // returns with the same arrivals must match exactly. RAM may grow by the decoded
+        // texture cache (384 MiB) after warm-up, and by at most 64 MiB between repeat returns.
+        let warm = &stops[0];
+        for (k, r) in stops.iter().enumerate().skip(1) {
+            assert_eq!(r.tiles, warm.tiles, "trip {}: resident tiles differ at the stop", k + 1);
+            assert_eq!(r.land_cells, warm.land_cells, "trip {}: resident LAND cells differ", k + 1);
+            assert_eq!(r.triangles, warm.triangles, "trip {}: collision triangles differ", k + 1);
+            assert_eq!(r.draws, warm.draws, "trip {}: GPU draw parts or instances differ", k + 1);
+            assert!(r.gpu_bytes <= warm.gpu_bytes, "trip {}: tracked GPU bytes grew from {} to {}", k + 1, warm.gpu_bytes, r.gpu_bytes);
+            let cache = 384 << 20;
+            assert!(r.private <= warm.private + cache && r.working_set <= warm.working_set + cache,
+                "trip {}: process memory grew past the texture cache: {r:?} vs warm-up {warm:?}", k + 1);
+            let prior = &stops[k - 1];
+            assert!(k < 2 || (r.private <= prior.private + (64 << 20) && r.working_set <= prior.working_set + (64 << 20)),
+                "trip {}: process memory grew over 64 MiB since the last return: {r:?} vs {prior:?}", k + 1);
+        }
+        for pair in stops[1..].windows(2) {
+            assert_eq!(pair[0].gpu_bytes, pair[1].gpu_bytes, "repeat returns hold different tracked GPU bytes");
+        }
+        println!("PASS whole road: {} round trips, {} ticks, {} cell crossings, {} tile loads ({reloads} of the Riverwood block), largest streamed/direct difference {worst:.4} m, seams {worst_seam:.4} m (limit {LIMIT} m), {:.1} s",
+            stops.len(), rec.trace.len() - 1, crossings.len(), loads.len(), run.elapsed().as_secs_f64());
     }
 }

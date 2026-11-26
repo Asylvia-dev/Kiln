@@ -202,6 +202,15 @@ impl Stream {
         self.loading.is_none() && !self.retiring
     }
 
+    /// A tile is with the worker. Unlike `settled`, this ignores tiles still fading out.
+    pub(crate) fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub(crate) fn resident(&self) -> &BTreeSet<Tile> {
+        &self.resident
+    }
+
     #[cfg(test)]
     pub(crate) fn wait_for_retire(&self) -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel(1);
