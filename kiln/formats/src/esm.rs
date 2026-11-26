@@ -2,6 +2,8 @@
 //! Plus an index of what the engine needs: base-object models, worldspaces, exterior cells,
 //! references, terrain.
 
+pub mod interior;
+
 use crate::bin::{latin1, Cur};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -182,6 +184,10 @@ pub struct Reference {
     pub scale: f32,
     pub enable_parent: u32,
     pub parent_inverted: bool,
+    /// Destination door and arrival transform in the destination cell.
+    pub teleport: Option<interior::Teleport>,
+    /// Number of objects represented by this placement (XCNT).
+    pub count: u32,
 }
 
 pub struct Land {
@@ -259,6 +265,10 @@ pub struct Index {
     pub location_by_edid: HashMap<String, u32>,
     pub world_by_edid: HashMap<String, u32>,
     pub world_parent: HashMap<u32, u32>,
+    pub interiors: HashMap<u32, CellLoc>,
+    pub interior_by_edid: HashMap<String, u32>,
+    lighting_templates: HashMap<u32, RecHeader>,
+    item_records: HashMap<u32, RecHeader>,
     /// Default water height of each worldspace (WRLD DNAM), game units.
     pub world_water: HashMap<u32, f32>,
     pub cells: HashMap<(u32, i32, i32), CellLoc>,
@@ -289,7 +299,9 @@ impl Index {
                         G_EXT_BLOCK | G_EXT_SUBBLOCK => { block_end.push(end); in_block += 1; true }
                         G_CELL_CHILDREN => {
                             let form = u32::from_le_bytes(label);
-                            if let (Some(mut c), Some(&(w, _))) = (last_cell, world_stack.last()) {
+                            if let Some(c) = ix.interiors.get_mut(&form) {
+                                c.children = Some((start - 24, end));
+                            } else if let (Some(mut c), Some(&(w, _))) = (last_cell, world_stack.last()) {
                                 if c.form == form {
                                     c.children = Some((start - 24, end));
                                     match last_cell_xy {
@@ -306,6 +318,10 @@ impl Index {
                 Item::Record(h) => {
                     ix.records += 1;
                     let tag = h.tag;
+                    if &tag == b"LGTM" {
+                        ix.lighting_templates.insert(h.form, h);
+                        return false;
+                    }
                     let want = MODEL_TYPES.iter().any(|t| **t == tag) || matches!(&tag, b"LTEX" | b"TXST" | b"LCTN" | b"WRLD" | b"CELL" | b"GRAS" | b"MATO");
                     if !want { return false; }
                     let data = match p.record_data(&h) { Ok(d) => d, Err(e) => { failures.push(e.0); return false; } };
@@ -339,6 +355,10 @@ impl Index {
                             let cell_flags = sub(&subs, b"DATA").map(|d| if d.len() >= 2 { u16::from_le_bytes([d[0], d[1]]) } else { d[0] as u16 }).unwrap_or(0);
                             let water = sub(&subs, b"XCLW").map(|b| f32_of(b, 0)).filter(|h| h.abs() < 1.0e6);
                             last_cell = Some(CellLoc { form: h.form, flags: h.flags, rec: h.offset, children: None, location, water, has_water: cell_flags & 0x2 != 0 });
+                            if &cur_top == b"CELL" && cell_flags & 1 != 0 && h.flags & (REC_DELETED | REC_IGNORED) == 0 {
+                                ix.interiors.insert(h.form, last_cell.unwrap());
+                                if let Some(edid) = sub(&subs, b"EDID") { ix.interior_by_edid.insert(latin1(edid), h.form); }
+                            }
                             last_cell_xy = xy;
                         }
                         b"MATO" => {
@@ -350,6 +370,9 @@ impl Index {
                         _ => {
                             if let Some(m) = sub(&subs, b"MODL") { ix.models.insert(h.form, latin1(m)); }
                             ix.base_tag.insert(h.form, tag);
+                            if interior::takeable(&tag) && h.flags & (REC_DELETED | REC_IGNORED) == 0 && sub(&subs, b"FULL").is_some() {
+                                ix.item_records.insert(h.form, h);
+                            }
                             if matches!(&tag, b"STAT" | b"MSTT" | b"TREE" | b"FLOR") {
                                 if h.flags & 0x8000 == 0 && sub(&subs, b"MNAM").is_none() && ix.models.contains_key(&h.form) {
                                     if let Some(d) = sub(&subs, b"OBND").filter(|d| d.len() == 12) {
@@ -390,11 +413,16 @@ impl Index {
                             let dt = sub(&subs, b"DATA").unwrap_or(&[]);
                             let scale = sub(&subs, b"XSCL").map(|b| f32_of(b, 0)).unwrap_or(1.0);
                             let (enable_parent, parent_inverted) = sub(&subs, b"XESP").map(|b| (u32_of(b).unwrap_or(0), b.get(4).is_some_and(|f| f & 1 != 0))).unwrap_or((0, false));
+                            let teleport = match sub(&subs, b"XTEL").map(interior::Teleport::read).transpose() {
+                                Ok(t) => t,
+                                Err(e) => { fail = Some(EsmError(format!("REFR {:08x}: {e}", h.form))); return false; }
+                            };
+                            let count = sub(&subs, b"XCNT").and_then(u32_of).unwrap_or(1);
                             out.push(Reference {
                                 form: h.form, base, flags: h.flags,
                                 pos: [f32_of(dt, 0), f32_of(dt, 1), f32_of(dt, 2)],
                                 rot: [f32_of(dt, 3), f32_of(dt, 4), f32_of(dt, 5)],
-                                scale, enable_parent, parent_inverted,
+                                scale, enable_parent, parent_inverted, teleport, count,
                             });
                         }
                         Err(e) => fail = Some(e),
