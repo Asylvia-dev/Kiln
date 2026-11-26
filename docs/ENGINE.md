@@ -19,6 +19,16 @@ play.ps1     checks the incremental release build, then runs it from the project
 tools/tripwires.sh
 ```
 
+## Riverwood interiors and saves
+
+The Trader has two reciprocal exterior doors and the Sleeping Giant Inn has one. The app resolves each pair from Skyrim.esm. Each source REFR's XTEL supplies the other door, the arrival position in the destination cell, and a clockwise heading in radians. Interior scenes draw the CELL's enabled references and build collision from the same placed meshes. Entering joins the exterior worker and retires its draw and collision blocks. Returning starts a new block at the authored exit and reuses the open install index.
+
+The deferred light pass takes the resolved XCLL/LTMP ambient RGB, directional RGB, direction and fade. Both rooms inherit colours from FarmLightingTemplate, with a local directional fade of zero. Placed light sources, animated fire and lighting quality are still open work.
+
+E picks the nearest eligible visible triangle within two metres of the eye. Pickup removes the exact instance from the draw batches, collision and activation targets. English FULL strings name the item. I browses the carried stacks. F5 and F9 write and restore `%USERPROFILE%\Kiln-data\saves\quicksave.kiln`. `--load <file>` also restores a save at launch. Each v1 stack records its original placement, base and quantity. The app verifies these against the installed master before applying a load. Pose uses render-space metres and camera yaw in radians.
+
+`--interior-trip --shot shots/interiors-trader.png` walks from Riverwood's road, takes the Trader's Iron Mace, returns to Tamriel and saves. The writer exits before a fresh reader starts with `--load`. The reader checks the outdoor pose and re-enters the room to check inventory and world geometry.
+
 ## Installed TES3 and TES4 exterior checks
 
 The `tes3` and `tes4` modules in `kiln-formats` read the Steam base masters and matching mesh archives. The two probe examples print the edition, data directory, plugin, archive, placement, face counts and seam measurements. The full `tools/check.sh` uses `MORROWIND_DATA` and `OBLIVION_DATA` for alternate installs. Pass each probe its title's data directory.

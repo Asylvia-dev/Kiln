@@ -4,6 +4,9 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- Walk through the doors of the Riverwood Trader and Sleeping Giant Inn and return where Skyrim places you outside.
+- Press E to take a loose item in reach. Its name appears on screen and I browses what you carry. E still shoves when there is nothing to activate.
+- F5 saves your place and inventory. F9 or `--load <file>` brings you back with the same items in your pack and their old spots empty.
 - Run `--magic` to see what a fire-and-frost spell costs, how hard it hits the Riverwood bandit and which effect reaches a second target.
 - Kiln can replay a walk up to Seyda Neen’s lighthouse and the Imperial Prison sewer exit using the terrain and walls from your installed games.
 - The bandit fights back. He closes in, circles at sword's length and attacks with the same cuts, thrust and overhead as you. Each attack has a wind-up you can read, and its direction and timing vary.
