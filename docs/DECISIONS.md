@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Resolve a Skyrim record in the file that supplies it
+
+Keep the source game, owning plugin and local object number as the durable identity. Assign a global FormID only within the active order. Each override retains its contributing plugin so NAME links, group labels and later localized strings can be interpreted in that file. Dawnguard's Dimhollow lamp and an unrelated Dragonborn CELL both store 02014E70 on disk. Only their MAST tables distinguish them. The reader proof uses the installed profile and reports broken dependencies. Switching world loading waits for tests of merged cell children, asset precedence and streaming residency.
+
 ## 2026-11-26 — Keep native cell size and authored paint in the first playable provinces
 
 Load a fixed five-by-five block around the lighthouse or sewer. Build the walking floor from the same painted triangles the player sees. Keeping each title's grid spacing, tile repetition, water levels and mesh transforms in its reader lets both places use Kiln's existing camera, equipped player, collision and lighting. Walking stops at the last loaded ground. Further travel needs a province-aware streaming worker.

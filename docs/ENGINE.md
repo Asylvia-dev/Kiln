@@ -19,6 +19,14 @@ play.ps1     checks the incremental release build, then runs it from the project
 tools/tripwires.sh
 ```
 
+## Skyrim SE plugin resolution
+
+The read-only `loadorder` module discovers the installed implicit masters, then game-root `Skyrim.ccc` entries, then active entries in the player's `plugins.txt`. Master flags and file extensions determine the master tier. A master can pull a later dependency forward. Full plugins receive slots 00–FD and light plugins FE:000–FFF in independent sequences. Conflict precedence follows the resulting list. [libloadorder ordering](https://github.com/Ortham/libloadorder/blob/master/doc/src/load_order_mechanisms.md), [plugin types](https://github.com/Ortham/libloadorder/blob/master/doc/src/plugin_types.md), [Skyrim.ccc discovery](https://github.com/Ortham/libloadorder/blob/master/src/game_settings.rs).
+
+`loadorder_probe <Data>` prints headers and both file-local and resolved IDs. It walks one plugin at a time and retains only requested histories, including each version's supplying file and enclosing WRLD and CELL. On disk, the high byte selects a MAST entry or self. Light owners use a 12-bit object number. HEDR 1.71 supports the extended low range. The ordinary app still opens its single Skyrim master. [xEdit FormID examples](https://tes5edit.github.io/docs/8-managing-mod-files.html), [xEdit on low object IDs](https://github.com/TES5Edit/TES5Edit/issues/1427).
+
+The installed probe pins the ten-plugin Steam profile. Its three light slots are Survival Mode (FE:000), Rare Curios (FE:001) and the Resource Pack (FE:002). This agrees with the order of the installed entries in both `Skyrim.ccc` and Wrye Bash's independent SE list. A different official content selection can give an ingredient a different global number. [Wrye Bash Skyrim SE order](https://github.com/wrye-bash/wrye-bash/blob/dev/Mopy/bash/game/skyrimse/__init__.py#L321-L400).
+
 ## Riverwood interiors and saves
 
 The Trader has two reciprocal exterior doors and the Sleeping Giant Inn has one. The app resolves each pair from Skyrim.esm. Each source REFR's XTEL supplies the other door, the arrival position in the destination cell, and a clockwise heading in radians. Interior scenes draw the CELL's enabled references and build collision from the same placed meshes. Entering joins the exterior worker and retires its draw and collision blocks. Returning starts a new block at the authored exit and reuses the open install index.

@@ -15,6 +15,9 @@ echo "== tripwires"; bash tools/tripwires.sh
 echo "== core tests"; bash kiln/build.sh test
 [ "${1:-}" = "--quick" ] && { echo "check: quick pass (install checks skipped)"; exit 0; }
 echo "== format probe"; bash kiln/build.sh run --release -p kiln-formats --example probe -- "$DATA" 5 -11
+echo "== Skyrim SE plugin precedence, expansion placement and light FormIDs"
+bash kiln/build.sh run --release -p kiln-formats --example loadorder_probe -- "$DATA"
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats --example loadorder_probe -- --ignored --test-threads=1
 echo "== walk test"; bash kiln/build.sh build --release -p kiln-app
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --walk
 echo "== Morrowind GOTY (Steam), Seyda Neen lighthouse"
