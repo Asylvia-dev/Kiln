@@ -107,6 +107,7 @@ struct Args {
     sound: bool,
     fight: bool,
     live_shot: bool,
+    gait: bool,
     frames: Option<u32>,
 }
 
@@ -118,7 +119,7 @@ fn args() -> Args {
         road_crossing: false, road_play: false, road_bench: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
-        body: false, magic: false, player: false, sound: false, fight: false, live_shot: false, frames: None,
+        body: false, magic: false, player: false, sound: false, fight: false, live_shot: false, gait: false, frames: None,
     };
     let num = |i: usize| -> f32 { v.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0) };
     let mut i = 0;
@@ -174,6 +175,7 @@ fn args() -> Args {
             "--player" => a.player = true,
             "--sound" => a.sound = true,
             "--fight" => { a.fight = true; a.body = true; }
+            "--gait" => { a.gait = true; a.body = true; }
             "--live-shot" => a.live_shot = true,
             "--frames" => { a.frames = Some(num(i + 1) as u32); i += 1; }
             other => eprintln!("kiln: unknown argument {other}"),
@@ -527,6 +529,11 @@ fn main() {
     }
     if a.body || a.player {
         let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
+        if a.gait {
+            let f0 = body.feet(1.0);
+            let ok = fight_check::run_smoothness(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+            std::process::exit(if ok { 0 } else { 1 });
+        }
         if a.fight {
             let f0 = body.feet(1.0);
             let ok = fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
@@ -2100,11 +2107,7 @@ impl ApplicationHandler for App {
                     for (k, id) in b.sword_ids.iter().enumerate() {
                         s.gpu.update_dynamic(*id, &b.sword_mesh.parts[k].0, sm);
                     }
-                    if let Some(player) = &b.player {
-                        let feet = self.body.feet(alpha);
-                        let view = sword::view_basis(self.cam.yaw, self.cam.pitch);
-                        let yaw = player_body::heading(self.cut_aim.render(view, alpha));
-                        let (pose, _) = player.pose(feet, yaw, b.rd.origin, g, q, alpha);
+                    if let (Some(player), Some(fight::YouDrawn { pose, feet, yaw, .. })) = (&b.player, fight::you_drawn(b, &self.body, &self.cut_aim, self.cam.yaw, self.cam.pitch, alpha)) {
                         if !self.body.third && !self.body.fly {
                             self.cam.pos = player.clear_collar(self.cam.pos, self.cam.yaw, &pose, feet, yaw);
                         }

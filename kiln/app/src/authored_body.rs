@@ -15,6 +15,9 @@ pub(super) struct AuthoredBody {
     current: Vec<Mat4>,
     prev_weight: f32,
     pelvis_drop: f32,
+    /// The torso's smoothed share of that drop, and how fast it is moving (game units, per second).
+    torso_drop: f32,
+    torso_rate: f32,
     pub(super) weight: f32,
     grip_bones: Vec<usize>,
 }
@@ -40,11 +43,16 @@ impl AuthoredBody {
             current: body.skel.bind_local.clone(),
             prev_weight: 0.0,
             pelvis_drop: 0.0,
+            torso_drop: 0.0,
+            torso_rate: 0.0,
             weight: 0.0,
             grip_bones,
         })
     }
 }
+
+/// How quickly the hips settle to the height the legs need (rad/s of a critically damped spring).
+const HIP_SPRING: f32 = 16.0;
 
 fn interpolate(a: Mat4, b: Mat4, t: f32) -> Mat4 {
     if t <= 0.0 {
@@ -187,9 +195,27 @@ impl PlayerBody {
             height = height.min(state.pelvis_drop + dt * 1.6 / UNIT_M);
         }
         state.pelvis_drop = height;
+        // The planted boot needs that height at once, but the torso above it follows through a
+        // critically damped spring. Lowering the whole rig in one step as a trailing boot planted
+        // made the chest, the hands and the held sword jump every stride.
+        if dt > 0.0 {
+            let omega = HIP_SPRING;
+            let e = (-omega * dt).exp();
+            let d = state.torso_drop - height;
+            let t = (state.torso_rate + omega * d) * dt;
+            state.torso_rate = (state.torso_rate - omega * t) * e;
+            state.torso_drop = height + (d + t) * e;
+        } else {
+            (state.torso_drop, state.torso_rate) = (height, 0.0);
+        }
+        let torso = state.torso_drop.min(0.0);
         if height < 0.0 {
             sample[0] = Mat4::from_translation(Vec3::Z * height) * sample[0];
             world = self.ch.skel.world(&sample);
+        }
+        if torso != height.min(0.0) {
+            let spine = world[self.spine];
+            self.apply(&mut sample, &mut world, &[(self.spine, Mat4::from_translation(Vec3::Z * (torso - height.min(0.0))) * spine)]);
         }
         for (leg, ankle) in self.legs.into_iter().zip(ankles) {
             let mut sole = self.bind[leg.end];

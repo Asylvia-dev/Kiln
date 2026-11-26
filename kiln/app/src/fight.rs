@@ -94,6 +94,8 @@ pub struct Foe {
     pub brain: Brain,
     pub health: Health,
     pub yaw: f32,
+    /// His facing at the previous tick, for drawing between ticks.
+    prev_yaw: f32,
     pitch: f32,
     carry: sword::Carry,
     last_pose: Pose,
@@ -200,7 +202,7 @@ impl Fight {
         let brain = Brain::new(seed, t.fight.ai);
         // The sword is attached by `install`; this placeholder is replaced there.
         let foe = Foe {
-            walker, anim, swing, sword: Sword::detached(), brain, health: Health::new(t.fight.damage.max), yaw, pitch: 0.0,
+            walker, anim, swing, sword: Sword::detached(), brain, health: Health::new(t.fight.damage.max), yaw, prev_yaw: yaw, pitch: 0.0,
             carry: Default::default(), last_pose: kiln_core::swing::guard(), holding: false, pose: Vec::new(),
             targets: Vec::new(), staggered: false, reel: 0.0, landed: false, act: Act::default(), sword_ids: Vec::new(),
         };
@@ -260,6 +262,7 @@ impl Fight {
         f.swing.tune = t.swing;
         f.brain = Brain::new(self.seed.wrapping_add(self.round.wrapping_mul(7919)), t.fight.ai);
         f.yaw = self.home.1;
+        f.prev_yaw = f.yaw;
         f.pitch = 0.0;
         f.carry = Default::default();
         f.holding = false;
@@ -297,12 +300,14 @@ impl Fight {
     pub fn draw_pose(&self, rd: &Ragdoll, alpha: f32) -> (Vec<Mat4>, Vec3, f32) {
         let f = &self.foe;
         let feet = f.walker.feet(alpha);
+        // He turns on the tick; draw him part of the way through that turn, as his feet are.
+        let yaw = f.prev_yaw + wrap(f.yaw - f.prev_yaw) * alpha;
         let (g, q) = f.sword.pose(rd, alpha);
-        let (anim, _) = f.anim.pose(feet, f.yaw, rd.origin, g, q, alpha);
+        let (anim, _) = f.anim.pose(feet, yaw, rd.origin, g, q, alpha);
         let w = self.physical_share(rd);
-        if w <= 0.0 { return (anim, feet, f.yaw); }
+        if w <= 0.0 { return (anim, feet, yaw); }
         let ch = f.anim.character();
-        let to_anim = crate::char_model(feet, f.yaw).inverse() * rd.model();
+        let to_anim = crate::char_model(feet, yaw).inverse() * rd.model();
         let mut driven = vec![None; anim.len()];
         for (bi, bone) in rd.body_bone.iter().enumerate() {
             if let Some(b) = bone { driven[*b] = Some(bi); }
@@ -324,7 +329,7 @@ impl Fight {
             };
         }
         let blended = anim.iter().zip(&physical).map(|(a, b)| interpolate(*a, *b, w)).collect();
-        (blended, feet, f.yaw)
+        (blended, feet, yaw)
     }
 
     pub fn upload(&mut self, gpu: &mut Gpu, prop: &crate::body::Prop) {
@@ -384,6 +389,7 @@ impl Fight {
             *time += dt;
         }
         let f = &mut self.foe;
+        f.prev_yaw = f.yaw;
         let me = f.walker.feet(1.0);
         let to_you = Vec3::new(you_feet.x - me.x, 0.0, you_feet.z - me.z);
         let dist = to_you.length();
@@ -622,6 +628,25 @@ impl Fight {
         }
         events
     }
+}
+
+/// What a rendered frame shows of you, `alpha` of the way from the last tick toward the next:
+/// your skeleton (character space at `feet` / `yaw`), and your sword's grip and frame (his local
+/// physics frame). The window and the smoothness check draw from this one function.
+pub struct YouDrawn {
+    pub pose: Vec<Mat4>,
+    pub feet: Vec3,
+    pub yaw: f32,
+    pub sword: (V3, Q),
+}
+
+pub fn you_drawn(b: &Bandit, body: &Body, cut_aim: &CutAim, cam_yaw: f32, cam_pitch: f32, alpha: f32) -> Option<YouDrawn> {
+    let player = b.player.as_ref()?;
+    let sword = b.sword.pose(&b.rd, alpha);
+    let feet = body.feet(alpha);
+    let yaw = player_body::heading(cut_aim.render(sword::view_basis(cam_yaw, cam_pitch), alpha));
+    let (pose, _) = player.pose(feet, yaw, b.rd.origin, sword.0, sword.1, alpha);
+    Some(YouDrawn { pose, feet, yaw, sword })
 }
 
 /// Seconds since the fight ended in your death, for the falling camera.
