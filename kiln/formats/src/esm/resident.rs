@@ -159,6 +159,40 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    fn check_inn_beds(p: &Plugin, index: &Index, sleep: &Package) {
+        let db = Records::read(p).unwrap();
+        let (start, end) = index.interiors[&sleep.anchor.cell].children.unwrap();
+        let mut furniture = 0;
+        let mut beds = Vec::new();
+        // Audit every placement independent of the resident's enable/ownership filters.
+        // FURN.MNAM bit 31 is the separate "Has Sleep Marker" flag.
+        p.walk(start, end, &mut |item| {
+            if let Item::Record(h) = item {
+                if &h.tag != b"REFR" { return false; }
+                let bytes = p.record_data(h).unwrap();
+                let fields = subrecords(&bytes);
+                let base = id(&fields, b"NAME").unwrap();
+                if index.base_tag.get(&base) != Some(b"FURN") { return false; }
+                furniture += 1;
+                let base_data = db.data(base, b"FURN").unwrap();
+                let marker_flags = id(&subrecords(&base_data), b"MNAM").unwrap();
+                if marker_flags & (1 << 31) != 0 {
+                    let pose = required(&fields, b"DATA").unwrap();
+                    let pos = [f32_of(pose, 0), f32_of(pose, 1), f32_of(pose, 2)];
+                    let distance = distance_squared(pos, sleep.anchor.pos).sqrt();
+                    assert!(distance > sleep.radius as f32);
+                    assert!(sub(&fields, b"XESP").is_none() && sub(&fields, b"XGLB").is_none());
+                    beds.push((h.form, base, id(&fields, b"XOWN").unwrap(), distance.round() as u32));
+                }
+            }
+            true
+        }).unwrap();
+        beds.sort_unstable();
+        assert_eq!(furniture, 25);
+        assert_eq!(beds, [(0x539db, 0x3b420, 0x35d44, 1357), (0x5eda7, 0x3b41e, 0x35d44, 1142),
+            (0x93bdc, 0x6b36b, 0x13478, 1019)]);
+    }
+
     #[test]
     #[ignore = "requires the player's Skyrim.esm"]
     fn installed_embry() {
@@ -187,6 +221,7 @@ mod tests {
             (0x3550b, 0x133c6, 0x13746, 0xb0108)
         );
         assert_eq!(resident.model_paths.len(), 3);
+        check_inn_beds(&p, &index, &resident.packages[0]);
         let actual = resident
             .packages
             .iter()

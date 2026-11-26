@@ -76,6 +76,10 @@ pub struct Sample {
     pub leg: u32,
     /// Real simulation ticks since this package became active.
     pub elapsed: u32,
+    /// Ticks at the destination. Zero in transit and on the first settled tick.
+    pub settled_ticks: u32,
+    /// Ticks until the next package begins, including this tick.
+    pub until_switch: u32,
 }
 
 struct Activity {
@@ -83,6 +87,8 @@ struct Activity {
     /// Distance from the start to each point. A pair of door markers has equal entries.
     metres: Vec<f64>,
     arrival_direction: V3,
+    arrival_tick: u32,
+    duration_ticks: u32,
 }
 
 pub struct Schedule {
@@ -128,12 +134,13 @@ impl Schedule {
                 }
                 metres.push(distance);
             }
-            let available = u64::from(end_minute - stop.minute as u32) * MINUTE_TICKS;
-            if distance > available as f64 * metres_per_tick {
+            let duration_ticks = (end_minute - u32::from(stop.minute)) * MINUTE_TICKS as u32;
+            let arrival = libm::ceil(distance / metres_per_tick);
+            if arrival > f64::from(duration_ticks) {
                 return Err(format!("package {:08x} cannot reach its destination before the next activity", stop.package));
             }
             previous = stop.route.last().copied();
-            activities.push(Activity { stop, metres, arrival_direction });
+            activities.push(Activity { stop, metres, arrival_direction, arrival_tick: arrival as u32, duration_ticks });
         }
         Ok(Self { activities, metres_per_tick })
     }
@@ -147,7 +154,7 @@ impl Schedule {
         let activity = &self.activities[i];
         let elapsed = ((time + DAILY_TICKS - u64::from(activity.stop.minute) * MINUTE_TICKS) % DAILY_TICKS) as u32;
         let travelled = f64::from(elapsed) * self.metres_per_tick;
-        let next = activity.metres.partition_point(|&d| d <= travelled);
+        let next = activity.metres.partition_point(|&d| d / self.metres_per_tick <= f64::from(elapsed));
         let index = next - 1;
         let mut waypoint = activity.stop.route[index];
         let travelling = next < activity.metres.len();
@@ -158,7 +165,11 @@ impl Schedule {
             direction = delta / span as f32;
             waypoint.pos += delta * ((travelled - activity.metres[index]) / span) as f32;
         }
-        Sample { package: activity.stop.package, waypoint, travelling, direction, leg: index as u32, elapsed }
+        Sample {
+            package: activity.stop.package, waypoint, travelling, direction, leg: index as u32, elapsed,
+            settled_ticks: elapsed.saturating_sub(activity.arrival_tick),
+            until_switch: activity.duration_ticks - elapsed,
+        }
     }
 }
 
@@ -187,17 +198,17 @@ mod tests {
         let door = Waypoint { place: 7, pos: v3(3.0, 4.0, 3.0) };
         let threshold = Waypoint { place: 8, pos: v3(-90.0, 1.0, 0.0) };
         let bed = Waypoint { place: 8, pos: v3(-90.0, 1.0, 4.0) };
-        let build = || Schedule::new(vec![
+        let build = |speed| Schedule::new(vec![
             Stop { minute: 5, package: 10, route: vec![bed, threshold, door, a] },
             Stop { minute: 1439, package: 11, route: vec![a, door, threshold, bed] },
-        ], 1.0).unwrap();
-        let schedule = build();
+        ], speed).unwrap();
+        let schedule = build(1.0);
         let start = tick_at(23, 59).unwrap();
         assert_eq!(schedule.sample(start).waypoint, a);
         assert_eq!(schedule.sample(start + 299).waypoint.place, 7);
         assert_eq!(schedule.sample(start + 300).waypoint, threshold);
         let saved_tick = start + 360;
-        let after_load = build();
+        let after_load = build(1.0);
         assert_eq!(clock_time(saved_tick), (0, 1));
         assert_eq!(after_load.sample(saved_tick), schedule.sample(saved_tick));
         assert_eq!(after_load.sample(saved_tick).waypoint.pos.z, 1.0);
@@ -205,6 +216,18 @@ mod tests {
         assert_eq!(arrived.waypoint, bed);
         assert!(!arrived.travelling);
         assert_eq!(arrived.direction, V3::Z);
+        assert_eq!((arrived.settled_ticks, arrived.until_switch), (0, 540));
+        assert_eq!(schedule.sample(saved_tick).settled_ticks, 0);
+        let final_tick = schedule.sample(start + 1079);
+        assert_eq!((final_tick.settled_ticks, final_tick.until_switch), (539, 1));
+        let switched = schedule.sample(start + 1080);
+        assert_eq!((switched.package, switched.settled_ticks, switched.until_switch), (10, 0, 258120));
+        // Nine metres at seven m/s takes 77.14 ticks. Tick 78 begins the idle pose.
+        let fast = build(7.0);
+        assert!(fast.sample(start + 77).travelling);
+        let first = fast.sample(start + 78);
+        assert!(!first.travelling && first.settled_ticks == 0);
+        assert_eq!(fast.sample(start + 79).settled_ticks, 1);
         let mut per_tick = saved_tick;
         for _ in 0..DAILY_TICKS { per_tick += 1; }
         assert_eq!(after_load.sample(saved_tick + DAILY_TICKS), schedule.sample(per_tick));
