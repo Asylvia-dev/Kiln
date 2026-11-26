@@ -126,6 +126,7 @@ macro_rules! fields {
             ("bandit.guard_hold", fight.ai.guard_hold, "How long he keeps his guard up after your attack (s)"),
             ("bandit.strafe", fight.ai.strafe, "His sideways drift while circling (share of walk speed)"),
             ("bandit.aggro", fight.ai.aggro, "Beyond this distance he lets you go and waits (m)"),
+            ("bandit.give_up", fight.ai.give_up, "Once he has taken you on, how far he follows you (along his path) before he gives up (m)"),
             ("bandit.too_close", fight.ai.too_close, "Closer than this he backs off (m)"),
             ("bandit.defend_range", fight.ai.defend_range, "He answers attacks started within this distance (m)"),
             ("bandit.evade_time", fight.ai.evade_time, "How long a step back lasts (s)"),

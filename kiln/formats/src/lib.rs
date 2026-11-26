@@ -10,6 +10,7 @@ pub mod exterior;
 pub mod hkx;
 pub mod lod;
 pub mod magic;
+pub mod navmesh;
 pub mod nif;
 pub mod tes3;
 pub mod tes4;

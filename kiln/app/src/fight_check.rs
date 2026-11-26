@@ -63,11 +63,17 @@ impl Arena<'_> {
     /// You at the spawn point facing the inn, him `dist` metres ahead facing you, with a fresh
     /// fight seeded `seed`.
     fn stage(&mut self, dist: f32, seed: u32, tune: Tuning) -> Player {
-        self.tune = tune;
         let fwd = Vec3::new(-self.yaw0.sin(), 0.0, -self.yaw0.cos());
         let you = floor(self.ground, self.f0);
         let home = floor(self.ground, you + fwd * dist);
-        let his_yaw = self.yaw0 + std::f32::consts::PI;
+        self.stage_at(you, home, self.yaw0, seed, tune)
+    }
+
+    /// You standing at `you` facing `your_yaw`, him at `home` facing the other way, with a fresh
+    /// fight seeded `seed`.
+    fn stage_at(&mut self, you: Vec3, home: Vec3, your_yaw: f32, seed: u32, tune: Tuning) -> Player {
+        self.tune = tune;
+        let his_yaw = your_yaw + std::f32::consts::PI;
         self.b.home = home;
         self.b.yaw = his_yaw;
         self.b.fight.as_mut().unwrap().stage(home, his_yaw, seed);
@@ -79,15 +85,15 @@ impl Arena<'_> {
         swing.tune = self.tune.swing;
         let b = &mut self.b;
         let eye = to_local(b.rd.origin, body.eye(1.0));
-        let basis = sword::view_basis(self.yaw0, 0.0);
+        let basis = sword::view_basis(your_yaw, 0.0);
         let avatar = b.player.as_mut().unwrap();
         avatar.reset();
-        for _ in 0..60 { avatar.tick(self.ground, you, self.yaw0, true, DT); }
+        for _ in 0..60 { avatar.tick(self.ground, you, your_yaw, true, DT); }
         let hand = avatar.motion_target(you, b.rd.origin, eye, basis, &swing, guard(), guard(), 0.0);
         b.sword.teleport(&mut b.rd, hand);
         b.carry = Default::default();
         let last = sword::unplace(eye, basis, hand.0, hand.1);
-        Player { body, swing, aim: CutAim::default(), last, landed: false, block: false, held: false, yaw: self.yaw0 }
+        Player { body, swing, aim: CutAim::default(), last, landed: false, block: false, held: false, yaw: your_yaw }
     }
 
     fn fight(&self) -> &fight::Fight {
@@ -425,6 +431,34 @@ pub fn run_smoothness(arch: &kiln_formats::bsa::Archives, w: &crate::world::Worl
     smoothness(&mut a, w, shot, step)
 }
 
+/// Riverwood's navigation mesh, shared by every fighter the checks build.
+static NAV: std::sync::OnceLock<std::sync::Arc<crate::nav::Nav>> = std::sync::OnceLock::new();
+
+/// Every NAVM in Skyrim.esm read exactly, Riverwood's joined into one mesh, its heights checked
+/// against the terrain they lie on.
+fn nav_survey(data: &std::path::Path, w: &crate::world::WorldData, ground: &Collision) -> (Option<std::sync::Arc<crate::nav::Nav>>, bool) {
+    let nav = match crate::nav::Nav::load(data, w.centre, 3) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("FAIL Skyrim's navigation meshes: {e}");
+            return (None, false);
+        }
+    };
+    let m = &nav.mesh;
+    // Where the mesh lies on open ground its vertices sit on the terrain exactly, which settles
+    // units and frame; the rest are on floors, rocks and steps above it.
+    let mut diffs: Vec<f32> = m.verts.iter().filter_map(|&v| {
+        let p = crate::nav::from_nav(v);
+        ground.terrain(p.x, p.z).map(|t| (p.y - t).abs())
+    }).collect();
+    diffs.sort_by(f32::total_cmp);
+    let median = diffs.get(diffs.len() / 2).copied().unwrap_or(f32::MAX);
+    let near = diffs.iter().filter(|d| **d < 0.02).count() as f32 / diffs.len().max(1) as f32;
+    let pass = nav.read > 15_000 && nav.broken <= 100 && nav.kept > 0 && near > 0.2;
+    println!("{} Skyrim's navigation meshes: {} NAVM records read exactly from the whole file in {:.1} s ({} edges in {} meshes name a neighbour that does not share them, left unjoined); around Riverwood {} meshes, {} triangles, {} links between them joined and {} dropped (not meeting their edge); {:.0}% of the vertices over terrain lie on it within 2 cm (the rest on floors, rocks and steps; median {:.2} m)", verdict(pass), nav.read, nav.seconds, nav.broken, nav.broken_meshes, nav.kept, m.tris.len(), nav.joined, nav.dropped, near * 100.0, median);
+    (Some(std::sync::Arc::new(nav)), pass)
+}
+
 /// Both fighters loaded fresh from the install: nothing carried over from an earlier fight.
 fn build(arch: &kiln_formats::bsa::Archives, ground: &Collision, f0: Vec3, yaw0: f32, base: &Tuning) -> Bandit {
     let ch = body::Character::load(arch, crate::SKELETON, &crate::BANDIT).expect("bandit");
@@ -437,11 +471,12 @@ fn build(arch: &kiln_formats::bsa::Archives, ground: &Collision, f0: Vec3, yaw0:
     let sword = sword::Sword::attach(&mut rd, (kiln_core::m::V3::ZERO, kiln_core::m::Q::ID), &base.sword);
     let mut fight = fight::Fight::load(arch, ground, home, his_yaw, base, 1).expect("fighting bandit");
     fight.install(&mut rd, ground, sword.body, base);
+    fight.pursuit.nav = NAV.get().cloned();
     Bandit { ch, rag, rd, ids: Vec::new(), home, yaw: his_yaw, sword, carry: Default::default(), sword_mesh, sword_ids: Vec::new(), player: Some(player), fight: Some(fight) }
 }
 
 /// The heading nearest `yaw` along which `len` metres of open, even ground lie ahead of `from`:
-/// he has no way around a rock or a fence yet, so the scripted fights are staged in the open.
+/// the scripted fights are staged in the open (the walk round an obstacle has its own check).
 fn clear_heading(ground: &Collision, from: Vec3, yaw: f32, len: f32) -> f32 {
     let open = |a: f32| {
         let fwd = Vec3::new(-a.sin(), 0.0, -a.cos());
@@ -457,11 +492,15 @@ fn clear_heading(ground: &Collision, from: Vec3, yaw: f32, len: f32) -> f32 {
 }
 
 /// Runs every scripted fight. `shot` writes film strips beside it.
-pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
+pub fn run(data: &std::path::Path, arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
     let base = Tuning::default();
     let t0 = std::time::Instant::now();
     // Both bodies walking and sprinting, drawn at render rate: nothing may jump between frames.
     let mut ok = run_smoothness(arch, w, ground, f0, yaw0, shot);
+    // Skyrim's own navigation meshes, read exactly from the whole file.
+    let (nav, nav_ok) = nav_survey(data, w, ground);
+    ok &= nav_ok;
+    if let Some(n) = &nav { let _ = NAV.set(n.clone()); }
     let yaw0 = clear_heading(ground, f0, yaw0, 7.0);
     let mut a = Arena { b: build(arch, ground, f0, yaw0, &base), ground, f0, yaw0, tune: base };
     println!("kiln: fight: bandit fighter loaded in {:.1} s", t0.elapsed().as_secs_f32());
@@ -817,6 +856,105 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
         if !guard_frames.is_empty() { film(w, &mut a, &guard_frames, &out.replace(".png", "-fight-guard-eye.png"), None, None);
         }
     }
+    ok &= around(&mut a, w, shot);
     println!("kiln: fight checks took {:.1} s", t0.elapsed().as_secs_f32());
     ok
+}
+
+/// 8. Something stands between you, and the straight walk is cut off: over Skyrim's navigation
+/// mesh he walks round it and reaches you; without the mesh he cannot. The spot is the first a
+/// fixed search near the spawn finds.
+fn around(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>) -> bool {
+    let Some(nav) = NAV.get().cloned() else {
+        println!("FAIL he walks round an obstacle to reach you: no navigation mesh");
+        return false;
+    };
+    let m = &nav.mesh;
+    let base = Tuning::default();
+    let ground = a.ground;
+    let reach = base.fight.ai.engage + 0.5;
+    // His body alone walking straight from `h` toward `p`: whether the scenery lets him through.
+    let walks_through = |h: Vec3, p: Vec3| -> bool {
+        let mut b = Body::at(ground, h.x, h.y, h.z);
+        b.streaming = true;
+        base.apply_to(&mut b.tune);
+        b.tune[kiln_core::tune::WALK_SPEED] = base.fight.walk;
+        let d = p - h;
+        let yaw = (-d.x).atan2(-d.z);
+        for _ in 0..((d.length() / base.fight.walk + 2.0) / DT) as usize {
+            b.tick(ground, 0.0, 1.0, yaw, 0);
+            if (b.feet(1.0) - p).with_y(0.0).length() < 1.0 { return true; }
+        }
+        false
+    };
+    let on = |p: Vec3| m.locate(crate::nav::to_nav(p), 1.0);
+    let mut spot = None;
+    'search: for ring in 0..8 {
+        for i in 0..if ring == 0 { 1 } else { 16 } {
+            let ang = i as f32 * std::f32::consts::TAU / 16.0;
+            let p = floor(ground, a.f0 + Vec3::new(ang.sin(), 0.0, ang.cos()) * (ring as f32 * 4.0));
+            let Some(tp) = on(p) else { continue };
+            for dist in [3.0f32, 4.0, 5.0] {
+                for j in 0..16 {
+                    let bj = j as f32 * std::f32::consts::TAU / 16.0;
+                    let h = floor(ground, p + Vec3::new(bj.sin(), 0.0, bj.cos()) * dist);
+                    let Some(th) = on(h) else { continue };
+                    if m.clear(th, crate::nav::to_nav(h), crate::nav::to_nav(p)) { continue; }
+                    let mut path = Vec::new();
+                    let Some(len) = m.path(crate::nav::to_nav(h), th, crate::nav::to_nav(p), tp, 0.35, 6000, &mut path) else { continue };
+                    if len < dist + 1.5 || len > 4.0 * dist || walks_through(h, p) { continue; }
+                    spot = Some((p, h, len, path.len()));
+                    break 'search;
+                }
+            }
+        }
+    }
+    let Some((you, home, len, corners)) = spot else {
+        println!("FAIL he walks round an obstacle to reach you: no blocked spot with a path found near the spawn");
+        return false;
+    };
+    let straight = (home - you).with_y(0.0).length();
+    let d = home - you;
+    let your_yaw = (-d.x).atan2(-d.z);
+    // (arrival s, closest m, his hips' largest jolt on the path (m/s), bits at the end)
+    let run = |a: &mut Arena, off: bool, frames: &mut Vec<Frame>| -> (Option<f32>, f32, f32, u32) {
+        let mut p = a.stage_at(you, home, your_yaw, 41, base);
+        a.b.fight.as_mut().unwrap().pursuit.off = off;
+        let (mut clock, mut arrived, mut closest) = (0.0f32, None, f32::MAX);
+        let mut hips = Vec::new();
+        for k in 0..(10.0 / 0.007) as usize {
+            let dt = frame_dt(k);
+            let alpha = a.render_step(&mut p, Input::default(), dt);
+            clock += dt;
+            let dist = a.dist(&p);
+            closest = closest.min(dist);
+            let f = a.fight();
+            let me = f.foe.walker.feet(1.0);
+            let open = on(me).is_some_and(|t| m.clear(t, crate::nav::to_nav(me), crate::nav::to_nav(p.body.feet(1.0))));
+            if arrived.is_none() && dist < reach && open { arrived = Some(clock); }
+            if std::env::var("KILN_AROUND_TRACE").is_ok() && k % 40 == 0 { println!("AROUND off={off} t={clock:.2} dist={dist:.2} plan={:?} fwd={:.2} strafe={:.2} blocked={} path={} plans={} me=({:.2},{:.2},{:.2}) yaw={:.2} v=({:.2},{:.2})", f.foe.brain.plan, f.foe.act.forward, f.foe.act.strafe, f.pursuit.blocked, f.pursuit.path.len(), f.pursuit.plans, me.x, me.y, me.z, f.foe.yaw, f.foe.walker.cur.vx, f.foe.walker.cur.vz); }
+            // On the path, past the settle every fresh start has in its first moments.
+            if arrived.is_none() && f.pursuit.blocked && clock > 0.3 { hips.push((dt, tracked(a, &p, alpha)[8])); }
+            if k % 50 == 0 && frames.len() < 12 { frames.push(a.frame_at(&p, alpha)); }
+        }
+        if std::env::var("KILN_AROUND_TRACE").is_ok() {
+            let (j, i) = jolt(&hips);
+            let t: f32 = hips[..i.min(hips.len())].iter().map(|h| h.0).sum();
+            println!("AROUNDJ off={off} jolt {j:.2} at sample {i} of {} (t={t:.2} s into the path): {:?}", hips.len(), &hips[i.saturating_sub(3)..(i + 2).min(hips.len())]);
+        }
+        (arrived, closest, jolt(&hips).0, a.fight().hash(&a.b.rd))
+    };
+    let (stuck, stuck_close, _, _) = run(a, true, &mut Vec::new());
+    let mut frames = Vec::new();
+    let (got, _, jolt_path, h1) = run(a, false, &mut frames);
+    let (_, _, _, h2) = run(a, false, &mut Vec::new());
+    let pass = stuck.is_none() && got.is_some() && h1 == h2;
+    println!("{} he walks round an obstacle to reach you: {:.1} m apart with the straight walk cut off (at {:.0}, {:.0}), a {:.1} m path with {} corners; without the mesh he gets no closer than {:.2} m {}; with it he reaches you {} with his hips' largest frame-to-frame jolt on the way {:.2} m/s; two runs give the same bits ({:08x} / {:08x})", verdict(pass), straight, you.x, you.z, len, corners.saturating_sub(1), stuck_close, if stuck.is_some() { "but still reaches you" } else { "and never reaches you" }, got.map(|t| format!("in {t:.1} s")).unwrap_or("never".into()), jolt_path, h1, h2);
+    if let Some(out) = shot {
+        if !frames.is_empty() {
+            film(w, a, &frames, &out.replace(".png", "-fight-around.png"), Some(0.0), Some(false));
+            film(w, a, &frames, &out.replace(".png", "-fight-around-eye.png"), None, None);
+        }
+    }
+    pass
 }

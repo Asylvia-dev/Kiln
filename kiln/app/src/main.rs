@@ -54,6 +54,8 @@ mod body;
 mod collapse;
 mod collision;
 mod fight;
+mod nav;
+mod pursuit;
 mod gpu;
 mod hud;
 mod save;
@@ -598,7 +600,7 @@ fn main() {
         }
         if a.fight {
             let f0 = body.feet(1.0);
-            let ok = fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+            let ok = fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
             std::process::exit(if ok { 0 } else { 1 });
         }
         let ch = body::Character::load(&arch, SKELETON, &BANDIT).expect("load bandit");
@@ -1323,7 +1325,7 @@ fn main() {
         }
         // He fights back: scripted fights through the same tick the window runs.
         let f0 = body.feet(1.0);
-        ok &= fight_check::run(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
+        ok &= fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -1365,6 +1367,17 @@ fn main() {
     let bandit = (!body.interior).then(|| Bandit::load(files.as_ref().unwrap().archives(), &ground, &body, &cam, &tune.value, stationary)).flatten();
     if !body.interior && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
+    }
+    // Skyrim's navigation meshes for the cells around you, so he can walk round a fence to you.
+    let mut bandit = bandit;
+    if let Some(f) = bandit.as_mut().and_then(|b| b.fight.as_mut()) {
+        match nav::Nav::load(&data, a.cell, a.radius.max(3)) {
+            Ok(n) => {
+                println!("kiln: navigation: {} meshes, {} triangles around the start in {:.1} s", n.kept, n.mesh.tris.len(), n.seconds);
+                f.pursuit.nav = Some(Arc::new(n));
+            }
+            Err(e) => eprintln!("kiln: no navigation meshes, he walks straight at you: {e}"),
+        }
     }
     let initial_pose = bandit.as_ref().map_or_else(guard_pose, |b| {
         let (g, q) = b.sword.pose(&b.rd, 1.0);

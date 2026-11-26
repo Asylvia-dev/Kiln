@@ -149,6 +149,8 @@ pub struct Fight {
     rearm: bool,
     /// The blow that killed you: your capsule in his world, its impulse and where.
     blow_on_you: Option<(usize, V3, V3)>,
+    /// His way round a fence or a wall to you, over Skyrim's navigation mesh.
+    pub pursuit: crate::pursuit::Pursuit,
     seed: u32,
     home: (Vec3, f32),
 }
@@ -252,7 +254,7 @@ impl Fight {
             carry: Default::default(), last_pose: kiln_core::swing::guard(), holding: false, pose: Vec::new(),
             targets: Vec::new(), staggered: false, reel: 0.0, landed: false, act: Act::default(), sword_ids: Vec::new(),
         };
-        Ok(Fight { foe, you: Health::new(t.fight.damage.max), hitbox: Vec::new(), clash: 0, over: None, your_reel: 0.0, round: 0, last_blow: None, order: None, order_hold: 0.0, collapse: None, rearm: false, blow_on_you: None, seed, home: (home, yaw) })
+        Ok(Fight { foe, you: Health::new(t.fight.damage.max), hitbox: Vec::new(), clash: 0, over: None, your_reel: 0.0, round: 0, last_blow: None, order: None, order_hold: 0.0, collapse: None, rearm: false, blow_on_you: None, pursuit: Default::default(), seed, home: (home, yaw) })
     }
 
     /// Puts his sword and your body capsules into a freshly built `rd` (at load, after R and on
@@ -301,6 +303,7 @@ impl Fight {
         self.order = None;
         self.order_hold = 0.0;
         self.blow_on_you = None;
+        self.pursuit.reset();
         if let Some(c) = &mut self.collapse {
             // You fell last round: your sword goes back into your hand on the first tick.
             self.rearm = c.active;
@@ -331,6 +334,7 @@ impl Fight {
         self.home = (home, yaw);
         self.seed = seed;
         self.round = 0;
+        self.pursuit.reset();
     }
 
     /// Blade on blade over the last step (N·s).
@@ -385,7 +389,7 @@ impl Fight {
 
     /// Bits of the whole fight, for the same-seed check.
     pub fn hash(&self, rd: &Ragdoll) -> u32 {
-        let mut h = rd.phys.hash() ^ self.foe.brain.hash().rotate_left(7) ^ self.foe.health.hash().rotate_left(13) ^ self.you.hash().rotate_left(19);
+        let mut h = rd.phys.hash() ^ self.foe.brain.hash().rotate_left(7) ^ self.foe.health.hash().rotate_left(13) ^ self.you.hash().rotate_left(19) ^ self.pursuit.hash().rotate_left(29);
         let w = self.foe.walker.cur;
         for v in [w.x, w.y, w.z, w.vx, w.vz, self.foe.yaw, self.your_reel, self.foe.reel] {
             h = h.rotate_left(3) ^ v.to_bits();
@@ -434,13 +438,17 @@ impl Fight {
         let me = f.walker.feet(1.0);
         let to_you = Vec3::new(you_feet.x - me.x, 0.0, you_feet.z - me.z);
         let dist = to_you.length();
+        // Something in the way: he follows a path round it, and the path is how far you are.
+        let steer = if f.health.dead() { None } else { self.pursuit.steer(me, you_feet, dt) };
         f.reel = (f.reel - dt).max(0.0);
         if f.staggered && f.reel <= 0.0 && rd.soft <= ft.reel_soft {
             f.staggered = false;
         }
         let reeling = f.staggered;
         let senses = Senses {
-            dist,
+            dist: steer.map_or(dist, |s| s.1.max(dist)),
+            blocked: steer.is_some(),
+            sight: dist,
             foe: read(your_swing, self.your_reel > 0.0, self.you.dead()),
             ready: f.swing.phase == Phase::Guard,
             attacking: matches!(f.swing.phase, Phase::Prepare | Phase::Windup { .. } | Phase::Strike { .. }),
@@ -488,8 +496,10 @@ impl Fight {
                 f.swing.release_primary();
                 f.holding = false;
             }
-            if act.face && dist > 0.05 {
-                let want = (-to_you.x).atan2(-to_you.z);
+            // On a path he faces the way he walks; otherwise he faces you.
+            let ahead = steer.map_or(to_you, |(c, _)| Vec3::new(c.x - me.x, 0.0, c.z - me.z));
+            if act.face && ahead.length() > 0.05 {
+                let want = (-ahead.x).atan2(-ahead.z);
                 let step = ft.turn_rate * dt;
                 f.yaw = wrap(f.yaw + wrap(want - f.yaw).clamp(-step, step));
             }
@@ -502,7 +512,15 @@ impl Fight {
         let mut tune = f.walker.tune;
         tune[kiln_core::tune::WALK_SPEED] = ft.walk;
         f.walker.tune = tune;
-        let (mx, mz) = if f.health.dead() || reeling { (0.0, 0.0) } else { (act.strafe, act.forward) };
+        let (mx, mz) = if f.health.dead() || reeling {
+            (0.0, 0.0)
+        } else if let Some((c, _)) = steer {
+            // Toward the next corner whatever way he faces yet, at his walk.
+            let d = Vec3::new(c.x - me.x, 0.0, c.z - me.z).normalize_or_zero() * act.forward.max(0.0);
+            (d.dot(Vec3::new(f.yaw.cos(), 0.0, -f.yaw.sin())), d.dot(Vec3::new(-f.yaw.sin(), 0.0, -f.yaw.cos())))
+        } else {
+            (act.strafe, act.forward)
+        };
         f.walker.tick(ground, mx, mz, f.yaw, 0);
 
         let command = f.swing.tick(dt);

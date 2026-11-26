@@ -240,6 +240,9 @@ bandit.track_root_hz = 4
 # Beyond this distance he lets you go and waits (m)
 bandit.aggro = 12
 
+# Once he has taken you on, how far he follows you (along his path) before he gives up (m)
+bandit.give_up = 30
+
 # Closer than this he backs off (m)
 bandit.too_close = 1
 
