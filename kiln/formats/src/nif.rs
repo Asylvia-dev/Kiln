@@ -233,6 +233,29 @@ fn read_header(bytes: &[u8]) -> Result<(Vec<Block<'_>>, Vec<String>), Eof> {
     Ok((blocks, strings))
 }
 
+/// An SSE BSFurnitureMarkerNode slot, in model coordinates (niftools/nifxml FurniturePosition).
+pub struct FurnitureSlot {
+    pub offset: [f32; 3],
+    pub heading: f32,
+    pub animation: u16,
+    pub entries: u16,
+}
+
+pub fn furniture_slots(bytes: &[u8]) -> Result<Vec<FurnitureSlot>, Eof> {
+    let (blocks, _) = read_header(bytes)?;
+    let mut slots = Vec::new();
+    for block in blocks.iter().filter(|b| b.kind == "BSFurnitureMarkerNode") {
+        let mut c = Cur::new(block.data);
+        c.i32()?; // extra data name
+        let count = c.u32()? as usize;
+        if count != c.left() / 20 || c.left() % 20 != 0 { return Err(Eof(c.p)); }
+        for _ in 0..count {
+            slots.push(FurnitureSlot { offset: c.vec3()?, heading: c.f32()?, animation: c.u16()?, entries: c.u16()? });
+        }
+    }
+    Ok(slots)
+}
+
 /// The node tree of a skeleton file: every node with its parent and bind transform.
 pub fn skeleton(bytes: &[u8]) -> Result<Vec<Bone>, Eof> {
     let (blocks, strings) = read_header(bytes)?;
