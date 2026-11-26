@@ -372,7 +372,11 @@ impl Scene<'_> {
                     landed: &mut landed, cam_yaw: self.yaw, cam_pitch: 0., sprint_held: false };
                 let events = casting.tick(&mut b, &mut you, self.ground, &t, [V3::Y; 2]);
                 swings += events.iter().filter(|e| matches!(e, fight::Event::Swing { yours: true, .. })).count();
-                if k == 80 { assert!(swapped && !swing.block_engaged(), "old off-hand guard remained latched after the cut"); }
+                if k == 80 {
+                    assert!(swapped && !swing.block_engaged(), "old off-hand guard remained latched after the cut");
+                    assert!(casting.bolts.is_empty() && casting.caster.magicka == pool,
+                        "releasing the old guard fired the newly equipped spell");
+                }
             }
             assert_eq!(swings, 2, "a new right-hand cut must start after changing the off hand in a strike");
             println!("PASS equipping a spell while holding guard during a right-hand strike leaves the next cut usable.");
