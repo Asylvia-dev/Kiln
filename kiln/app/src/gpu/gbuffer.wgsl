@@ -99,7 +99,8 @@ fn detail_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, ng: vec3<f32>,
     out.ao = select(1.0, mix(1.0, o.r, fade), (mat.flags & F_ORM_AO) != 0u);
     return out;
 }
-const GRASS_FAR: f32 = 80.0;
+// Matches GRASS_FAR in gpu.rs and the dense blades' reach, so tufts and blades end together.
+const GRASS_FAR: f32 = 110.0;
 
 // Grass in the wind: tips sway on slow gusts, with a per-tuft phase, and the tuft shrinks
 // away as it nears the end of the grass range.
@@ -273,7 +274,7 @@ fn vs(v: VIn) -> VOut {
         let root = w.xyz;
         let dist = distance(root.xz, g.cam_pos.xz);
         let near = surface_detail(root.xz, 8u);
-        let keep = (1.0 - near * (1.0 - smoothstep(46.0, 76.0, dist))) *
+        let keep = (1.0 - near * (1.0 - smoothstep(GRASS_FAR * 0.63, GRASS_FAR * 0.95, dist))) *
                    (1.0 - smoothstep(310.0, 480.0, dist));
         let fine = select(0.0, near, g.near_origin.z != 0);
         let base = root + vec3<f32>(0.0, fine * v.normal.z, 0.0);

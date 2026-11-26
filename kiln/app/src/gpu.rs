@@ -48,7 +48,7 @@ const LAND_ARRAYS: usize = 6;
 const PARALLAX: f32 = 0.03;
 /// Grass is culled in tiles of this size (m) and drawn out to `GRASS_FAR` (m).
 const GRASS_TILE: f32 = 16.0;
-pub const GRASS_FAR: f32 = 80.0;
+pub const GRASS_FAR: f32 = GRASS_REACH;
 /// Timestamp marks per frame and frames profiled per bench.
 const PROF_MARKS: usize = 8;
 const PROF_FRAMES: usize = 64;
