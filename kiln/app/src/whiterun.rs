@@ -214,12 +214,19 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
     let start = Instant::now();
     let mut offset = 0.0;
     let stem = out.file_stem().unwrap_or_default().to_string_lossy();
-    for (suffix, pos, target, pitch) in [
-        ("", START, CASTLE, 0.03),
-        ("-river", Vec2::new(450.53, 235.46), Vec2::new(311., 165.), 0.01),
-        ("-castle", Vec2::new(483., 14.), CASTLE, 0.42),
+    // Player-height cameras, then a fixed eye on Whiterun's eastern wall walk looking out over
+    // the farm. A fixed eye stores its height, yaw and pitch.
+    for (suffix, pos, target, pitch, fixed) in [
+        ("", START, CASTLE, 0.03, None),
+        ("-river", Vec2::new(450.53, 235.46), Vec2::new(311., 165.), 0.01, None),
+        ("-castle", Vec2::new(483., 14.), CASTLE, 0.42, None),
+        // RoadChunkS02 at the river, looking along the road toward RoadChunkS03 outside the gate.
+        ("-road", Vec2::new(450.53, 235.46), Vec2::new(305.76, 214.85), -0.03, None),
+        ("-wall", Vec2::new(442., 48.), Vec2::ZERO, 0.0, Some(Vec3::new(-25.0, -152f32.to_radians(), -4f32.to_radians()))),
+        // Open tundra east of the river road, looking north up the field toward the city.
+        ("-tundra", Vec2::new(500., 170.), Vec2::new(500., 70.), -0.05, None),
     ] {
-        let yaw = (pos.x - target.x).atan2(pos.y - target.y);
+        let yaw = fixed.map_or((pos.x - target.x).atan2(pos.y - target.y), |f| f.y);
         stream.prefetch(pos, crate::stream::spawn_velocity(yaw))?;
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -234,9 +241,16 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
         gpu.set_transition_time(start.elapsed().as_secs_f32() + offset);
         let mut cam = camera(&ground, pos, target);
         cam.pitch = pitch;
+        if let Some(f) = fixed {
+            (cam.pos, cam.yaw, cam.pitch) = (Vec3::new(pos.x, f.x, pos.y), f.y, f.z);
+        }
         let path = if suffix.is_empty() { out.to_owned() } else { out.with_file_name(format!("{stem}{suffix}.png")) };
         write_png(&path, w, h, &gpu.capture(&cam, w, h))?;
         println!("kiln: {} at {:?}, {} MiB tracked", path.display(), cam.pos, gpu.resident_bytes() >> 20);
+        // GPU pass times at each streamed view, as `KILN_BENCH` gives for a static shot.
+        if let Some(n) = std::env::var("KILN_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
+            gpu.bench(&cam, w, h, n);
+        }
     }
     Ok(())
 }

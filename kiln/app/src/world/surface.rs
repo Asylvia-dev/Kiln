@@ -4,12 +4,15 @@
 //! the middle distance in the shader, including when walking far from the starting area.
 use super::*;
 
-const TILE: u32 = 64;
-const MIPS: usize = 4;
+// 128 texels per 7.3 m tile matches the screen's texel density from 100 m at 4K.
+const TILE: u32 = 128;
+const MIPS: usize = 5;
 const MISSING: u8 = 255;
 
 pub(super) struct Tiles {
     ids: HashMap<u32, u8>,
+    /// How thickly Kiln's dense grass grows on each LTEX (`land_grass`), for the canopy shading.
+    grass: HashMap<u32, f32>,
     maps: [usize; 2],
     side: usize,
 }
@@ -20,9 +23,11 @@ impl Tiles {
         forms.sort_unstable();
         forms.dedup();
         let mut ids = HashMap::new();
+        let mut grass = HashMap::new();
         let mut sources = Vec::new();
         for form in forms {
             let paths = land_texture_paths(ix, form);
+            grass.insert(form, land_grass(paths.0.as_deref()));
             let id = sources.iter().position(|p| *p == paths).unwrap_or_else(|| {
                 sources.push(paths);
                 sources.len() - 1
@@ -87,11 +92,11 @@ impl Tiles {
                 TexData { format: dds::Format::Bc3, width, height: width, levels },
             )
         });
-        Self { ids, maps, side }
+        Self { ids, grass, maps, side }
     }
 
     pub(super) fn cell(&self, land: &esm::Land, steps: usize) -> CellPaint {
-        let mut points = vec![[0; 6]; (steps + 1).pow(2)];
+        let mut points = vec![[0; 7]; (steps + 1).pow(2)];
         let jump = 32 / steps;
         let layers: [Vec<_>; 4] = std::array::from_fn(|q| {
             let mut layers: Vec<_> = land.layers.iter().filter(|l| l.quadrant == q as u8).collect();
@@ -122,12 +127,15 @@ impl Tiles {
                     }
                 }
                 blend.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                let total: f32 = blend.iter().map(|e| e.1).sum();
+                let grass = blend.iter().map(|&(t, w)| w * self.grass.get(&t).or_else(|| self.grass.get(&0)).copied().unwrap_or(0.0)).sum::<f32>()
+                    / total.max(1e-6);
                 let (first, a) = blend[0];
                 let (second, b) = blend.get(1).copied().unwrap_or((first, 0.0));
                 let [r, g, blue] = land.colors[y * 33 + x];
                 let id = |t: u32| self.ids.get(&t).or_else(|| self.ids.get(&0)).copied().unwrap_or(MISSING);
                 points[y / jump * (steps + 1) + x / jump] =
-                    [id(first), id(second), (255.0 * b / (a + b)).round() as u8, r, g, blue];
+                    [id(first), id(second), (255.0 * b / (a + b)).round() as u8, r, g, blue, (255.0 * grass).round() as u8];
             }
         }
         CellPaint { points, steps }
@@ -136,7 +144,7 @@ impl Tiles {
     pub(super) fn block(&self, ld: &mut Loader, cells: &HashMap<(i32, i32), CellPaint>, l: i32, x: i32, y: i32) -> Pbr {
         let steps = steps(l);
         let n = steps * l as usize + 1;
-        // The left half stores two tile IDs and their mixing weight. The right stores linear
+        // The left half stores two tile IDs, their mixing weight and the grass cover. The right stores linear
         // LAND vertex colour, which the shader can bilinearly interpolate in a single sample.
         let mut bytes = vec![0; 8 * n * n];
         for cy in y..y + l {
@@ -159,7 +167,8 @@ impl Tiles {
                             source.points[(sy * source.steps / steps) * (source.steps + 1) + sx * source.steps / steps];
                         let offset = ((oy + j) * n * 2 + ox + i) * 4;
                         bytes[offset..offset + 3].copy_from_slice(&p[..3]);
-                        bytes[offset + n * 4..offset + n * 4 + 3].copy_from_slice(&p[3..]);
+                        bytes[offset + 3] = p[6];
+                        bytes[offset + n * 4..offset + n * 4 + 3].copy_from_slice(&p[3..6]);
                     }
                 }
             }
@@ -224,7 +233,7 @@ pub(super) fn steps(l: i32) -> usize {
     }
 }
 pub(super) struct CellPaint {
-    points: Vec<[u8; 6]>,
+    points: Vec<[u8; 7]>,
     steps: usize,
 }
 
@@ -234,7 +243,12 @@ mod tests {
 
     #[test]
     fn control_keeps_layer_order_colour_and_shared_quadrant_paint() {
-        let tile = Tiles { ids: [(10, 0), (20, 1), (30, 2)].into(), maps: [0; 2], side: 2 };
+        let tile = Tiles {
+            ids: [(10, 0), (20, 1), (30, 2)].into(),
+            grass: [(10, 0.0), (20, 1.0), (30, 0.5)].into(),
+            maps: [0; 2],
+            side: 2,
+        };
         let layer = |ltex, layer, a| esm::LandLayer { ltex, layer, quadrant: 0, opacity: vec![a; 17 * 17] };
         let land = esm::Land {
             heights: vec![],
@@ -243,8 +257,9 @@ mod tests {
             layers: vec![layer(30, 1, 0.25), layer(20, 0, 1.0)],
         };
         let p = tile.cell(&land, 32);
-        assert_eq!(p.points[0], [1, 2, 64, 70, 110, 150]);
-        assert_eq!(p.points[16], [1, 2, 32, 70, 110, 150]);
-        assert_eq!(p.points[32 * 33 + 16], [0, 1, 128, 70, 110, 150]);
+        // The last byte is the blended grass cover: every painted layer counts, not just the two kept.
+        assert_eq!(p.points[0], [1, 2, 64, 70, 110, 150, 223]);
+        assert_eq!(p.points[16], [1, 2, 32, 70, 110, 150, 239]);
+        assert_eq!(p.points[32 * 33 + 16], [0, 1, 128, 70, 110, 150, 128]);
     }
 }

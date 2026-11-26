@@ -38,6 +38,22 @@ Record three round trips from Riverwood's village road to the stairs at Honningb
 
 The gate replays those inputs through the real streaming worker on an offscreen GPU, starting from normal play's 7 × 7 Riverwood block. Before each tick the worker gets every tile it wants at that position, and fades run on simulated time. The resident set at every tick is then the same on any machine, so the gate can demand exact agreement with the direct load and exact geometry on every return. Whether the worker keeps up with a sprinting player is a property of real time. The window bench asserts it as zero held steps, and records the frame times.
 
+## 2026-11-26 — Bring a returning tile's textures back to launch quality
+
+Riverwood's 7 × 7 block came home from Honningbrew with its 4K material sets at 2048 px and never recovered: the uploader picked mips against the 13 road tiles still live at its arrival, so once those retired the world settled at 2,371 MiB tracked against 3,397 MiB at launch, and a later tile reused the reduced copies from the shared texture cache. Re-prepare such a tile in the background once memory allows and swap it in at its current coverage. A live copy is now shared only at the requesting tile's quality or better.
+
+- **The swap briefly holds both copies.** The uploader estimates the re-upload of Riverwood's 4K sets at 2.3 GB beside the 2048 px copies, more than the world budget (three quarters of `KILN_GPU_MB`) leaves free. Measured, the copies added 1.7 GB, so the estimate over-counts textures the new copy ends up sharing. Rather than refine it now, an upgrade may borrow from the quarter reserved for frame targets and drivers, up to seven eighths of `KILN_GPU_MB`, and the tile must settle within the world budget as an arrival must. Measured peak on the Riverwood round trip: 4,098 MiB tracked at the default 6,144 MiB (2,209 MiB at 3,072 MiB with a 2K cap).
+- **Textures sharpen in one frame** when the upgrade lands, about two seconds after the tile is fully shown. A per-texture upgrade could hide that and avoid the transient, at the cost of rebuilding material and terrain-array bindings in place.
+- **Only while standing still.** An upgrade occupies the worker for about two seconds, so it is requested only when nothing else is loading and the player's velocity is under 0.5 m/s; travel benchmarks showed every tile arriving at the same distance as before.
+
+## 2026-11-26 — Carry the grass canopy past the blades instead of ending the field at 70 m
+
+Beyond Riverwood the biggest difference from the near view was colour, not detail: dense blades stopped at 70 m and the ground behind them was Skyrim's brown land paint, so the tundra around Whiterun read as bare dirt from the Honningbrew overlook and the city wall. Ghost of Tsushima's grass talk (as second-hand accounts describe it) widens and thins blades with distance; matching the ground beyond the last blade to the grass is Kiln's own call. A fourth blade ring reaches the detailed tiles' edge at 110 m, Skyrim's grass tufts go as far, and past them the near terrain and the province paint take the blades' own colour, weighted by the same LTEX grass cover that grows them.
+
+- **Measured, not picked.** The canopy colour and its view independence were matched against rendered blades (`KILN_DEBUG=nograss,canopyall`) on the slope below the overlook and from the wall walk. Blades seen from above show the ground between them, so the ground under the outer rings takes the canopy colour too; otherwise a raised view shows a brown band where the blades thin.
+- **This recolours the province.** Every LTEX with `land_grass` cover (tundra, field grass, forest floor, some dirt) now reads golden-green beyond 44 m. That is an art-direction change for the owner to accept. Snow keeps its own colour.
+- **Skyrim's LOD normal maps are model space** (red east, green up, blue north), settled by comparing the normal buffer with the LOD mesh's own normals: the other blue sign tripled the difference.
+
 ## 2026-11-25 — Preserve the farm and castle between the near cells and the horizon
 
 From Honningbrew the farmhouse roof was visible while its fence, crops and the painted ground beneath it disappeared. Retain reduced material detail for those source placements and share their geometry across regions. Store the original LAND paint and colour in compact controls so the eye can move across the province without loading a full-detail neighborhood for each visible field. Use the authored horizon atlas beyond the distance where the ground tiles read.

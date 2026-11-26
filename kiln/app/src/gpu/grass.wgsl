@@ -1,5 +1,5 @@
 // Dense procedural grass. No instance buffers: each blade derives from its instance index, which
-// maps to an absolute world cell in one of three camera-centred rings (finer near the camera),
+// maps to an absolute world cell in one of four camera-centred rings (finer near the camera),
 // so blades never swim as the camera moves. What grows where comes from a top-down bake of the
 // terrain made at load: ground colour, grass density, ground height, and the lowest solid surface
 // above the ground (floors, decks, water), which keeps grass out from under them.
@@ -9,9 +9,10 @@
 
 struct Field {
     bake: vec4<f32>,               // west x, north z, width (x), depth (z), metres
-    height: vec4<f32>,             // bake top y, depth range (m), time, unused
-    ring: array<vec4<f32>, 3>,     // spacing (m), half-size (m), blade width scale, unused
-    count: vec4<u32>,              // instances per side, rings 0..2
+    height: vec4<f32>,             // bake top y, depth range (m), east x, south z
+    ring: array<vec4<f32>, 4>,     // spacing (m), half-size (m), blade width scale, unused
+    count: vec4<u32>,              // instances per side, rings 0..3
+    stones: vec4<u32>,             // x: stone grid cells per side
 };
 @group(1) @binding(0) var<uniform> f: Field;
 @group(1) @binding(1) var t_ground: texture_2d<f32>;  // terrain albedo
@@ -54,26 +55,6 @@ const STONE_STEP: f32 = 0.16;
 const SEG: u32 = 4u;
 const ROOT: f32 = 0.03;
 
-fn hash(c: vec2<i32>, k: u32) -> f32 {
-    var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u) ^ (k * 0xcb1ab31fu);
-    h = h ^ (h >> 13u);
-    h = h * 0x5bd1e995u;
-    h = h ^ (h >> 15u);
-    return f32(h & 0xffffffu) / 16777216.0;
-}
-
-// Smooth value noise on a world lattice, for clumps.
-fn vnoise(p: vec2<f32>, k: u32) -> f32 {
-    let i = vec2<i32>(floor(p));
-    let t = fract(p);
-    let s = t * t * (3.0 - 2.0 * t);
-    let a = hash(i, k);
-    let b = hash(i + vec2<i32>(1, 0), k);
-    let c = hash(i + vec2<i32>(0, 1), k);
-    let d = hash(i + vec2<i32>(1, 1), k);
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
-}
-
 struct Blade {
     ok: bool,
     base: vec3<f32>,
@@ -89,12 +70,14 @@ struct Blade {
 fn blade(inst: u32, cull: bool) -> Blade {
     var b: Blade;
     b.ok = false;
-    let c0 = f.count.x * f.count.x;
-    let c1 = f.count.y * f.count.y;
     var k = 0u;
     var local = inst;
-    if (inst >= c0 + c1) { k = 2u; local = inst - c0 - c1; }
-    else if (inst >= c0) { k = 1u; local = inst - c0; }
+    while (k < 3u && local >= f.count[k] * f.count[k]) {
+        local -= f.count[k] * f.count[k];
+        k++;
+    }
+    // KILN_DEBUG=nofarblades drops the outer ring, for A/B and its cost.
+    if (k == 3u && (g.debug.x & 131072u) != 0u) { return b; }
     let n = f.count[k];
     let s = f.ring[k].x;
     let cell = vec2<i32>(floor(g.cam_pos.xz / s)) + vec2<i32>(i32(local % n), i32(local / n)) - vec2<i32>(i32(n / 2u));
@@ -205,8 +188,8 @@ fn strip(v: u32) -> vec2<f32> {
 // One thread per candidate cell: place the blade, keep it if it grows and is on screen.
 @compute @workgroup_size(64)
 fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
-    let total = f.count.x * f.count.x + f.count.y * f.count.y + f.count.z * f.count.z;
-    if (id.x >= total) { return; }
+    let c = f.count * f.count;
+    if (id.x >= c.x + c.y + c.z + c.w) { return; }
     let b = blade(id.x, true);
     if (!b.ok) { return; }
     let slot = atomicAdd(&args.instance_count, 1u);
@@ -225,7 +208,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
 // One thread per cell of a camera-centred grid out to about 22 m.
 @compute @workgroup_size(64)
 fn scatter(@builtin(global_invocation_id) id: vec3<u32>) {
-    let n = f.count.w;
+    let n = f.stones.x;
     if (id.x >= n * n) { return; }
     let s = STONE_STEP;
     let cell = vec2<i32>(floor(g.cam_pos.xz / s)) + vec2<i32>(i32(id.x % n), i32(id.x / n)) - vec2<i32>(i32(n / 2u));

@@ -48,7 +48,7 @@ const LAND_ARRAYS: usize = 6;
 const PARALLAX: f32 = 0.03;
 /// Grass is culled in tiles of this size (m) and drawn out to `GRASS_FAR` (m).
 const GRASS_TILE: f32 = 16.0;
-pub const GRASS_FAR: f32 = 80.0;
+pub const GRASS_FAR: f32 = GRASS_REACH;
 /// Timestamp marks per frame and frames profiled per bench.
 const PROF_MARKS: usize = 8;
 const PROF_FRAMES: usize = 64;
@@ -110,6 +110,8 @@ fn pass_times(ms: &[f64; PROF_MARKS - 1]) -> String {
 }
 /// Most dense-grass blades kept per frame.
 const GRASS_MAX: u64 = 1 << 20;
+/// How far dense grass blades reach from the camera, metres. Matches GRASS_REACH in common.wgsl.
+const GRASS_REACH: f32 = 110.0;
 
 /// Dense grass: the cull pass's bind groups, the blades' bind group for drawing, and the
 /// indirect draw arguments the cull pass fills.
@@ -397,7 +399,24 @@ pub struct GpuChunk {
     _arrays: Vec<Arc<LandSlice>>,
     _memory: Allocation,
     upload_bytes: u64,
+    quality: TextureQuality,
 }
+
+/// The largest texture edge a tile was uploaded at, chosen against the memory live when it
+/// arrived. `better` lists each higher edge up to the tile's full quality with the bytes its
+/// re-upload adds beside the live copy and the bytes the swap then frees; `refused_at` is the
+/// live total when a re-upload last failed to improve it (u64::MAX: never), so a refused
+/// upgrade waits for memory to fall.
+struct TextureQuality { edge: u32, better: Vec<(u32, u64, u64)>, refused_at: Cell<u64> }
+
+/// World bytes still free for new uploads: the budget less what's live and a reserve.
+fn world_available(budget: u64, live: u64) -> u64 {
+    budget.saturating_sub(live).saturating_sub((budget / 12).min(320 << 20))
+}
+fn configured_gpu() -> u64 {
+    std::env::var("KILN_GPU_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(6144).saturating_mul(1 << 20)
+}
+fn world_budget() -> u64 { configured_gpu() / 4 * 3 }
 const FADE_SECONDS: f32 = 0.5;
 #[derive(Clone, Copy)]
 struct ChunkFade { start: f32, value: f32, wanted: bool }
@@ -446,6 +465,7 @@ mod stream_fade_tests {
 }
 impl GpuChunk {
     pub fn upload_bytes(&self) -> u64 { self.upload_bytes }
+    pub(crate) fn texture_edge(&self) -> u32 { self.quality.edge }
 }
 
 struct LandSlice { page: Arc<LandArray>, index: usize }
@@ -483,11 +503,15 @@ pub struct StreamUploader {
     blades: wgpu::Buffer,
     blade_args: wgpu::Buffer,
     live: Arc<AtomicU64>,
-    textures: HashMap<TextureKey, Weak<Tracked<wgpu::TextureView>>>,
+    /// Live standalone textures and the top mips each upload dropped. A tile reuses one only at
+    /// its own quality or better, so a returning tile never inherits a neighbour's reduced copy.
+    textures: HashMap<TextureKey, (Weak<Tracked<wgpu::TextureView>>, usize)>,
     meshes: HashMap<(String, usize), Weak<Tracked<Mesh>>>,
     arrays: HashMap<(u8, u32, u32, bool), Vec<LandPage>>,
     uploaded: u64,
     texture_edge: u32,
+    /// Set while re-preparing a shown tile at a better texture quality (`prepare_upgrade`).
+    upgrading: bool,
     world_budget: u64,
     pacing: Cell<Option<std::time::Instant>>,
     pending_bytes: Cell<usize>,
@@ -966,8 +990,8 @@ impl Gpu {
             empty_layout: self.empty_layout.clone(), grass_cull: self.grass_cull.clone(), stone_scatter: self.stone_scatter.clone(),
             lin: self.lin.clone(), repeat: self.repeat.clone(), flat_normal: self.flat_normal.clone(), flat_orm: self.flat_orm.clone(),
             snow_maps: self.snow_maps.clone(), blades: self.blades.clone(), blade_args: self.blade_args.clone(),
-            live: self.live.clone(), textures: HashMap::new(), meshes: HashMap::new(), arrays: HashMap::new(), uploaded: 0, texture_edge: u32::MAX,
-            world_budget: std::env::var("KILN_GPU_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(6144).saturating_mul(1 << 20) / 4 * 3,
+            live: self.live.clone(), textures: HashMap::new(), meshes: HashMap::new(), arrays: HashMap::new(), uploaded: 0, texture_edge: u32::MAX, upgrading: false,
+            world_budget: world_budget(),
             pacing: Cell::new(None), pending_bytes: Cell::new(0),
         }
     }
@@ -1002,6 +1026,42 @@ impl Gpu {
     }
 
     pub fn remove_chunk(&mut self, center: (i32, i32)) -> Option<GpuChunk> { self.chunks.remove(&center) }
+
+    /// A fully shown tile whose textures arrived reduced and which memory now lets come back at a
+    /// better quality. After the swap the world must fit its budget as it does for an arrival.
+    /// While both copies are live for a moment, the upgrade may borrow from the quarter reserved
+    /// for frame targets and drivers, leaving an eighth of the configured memory free.
+    pub(crate) fn texture_upgrade(&self, tiles: impl Iterator<Item = (i32, i32)>) -> Option<(i32, i32)> {
+        // KILN_NO_TEXTURE_UPGRADE=1 keeps returning tiles at their arrival quality, for A/B.
+        if std::env::var_os("KILN_NO_TEXTURE_UPGRADE").is_some() { return None; }
+        let live = self.live.load(Ordering::Relaxed);
+        let available = world_available(world_budget(), live);
+        let peak = (configured_gpu() / 8 * 7).saturating_sub(live);
+        let now = self.transition_now();
+        tiles.filter_map(|t| self.chunks.get(&t).map(|ch| (t, ch))).find(|(_, ch)| {
+            ch.fade.wanted && ch.fade.at(now) >= 1.0 && live < ch.quality.refused_at.get().saturating_sub(64 << 20)
+                && ch.quality.better.first().is_some_and(|&(_, adds, frees)| adds <= peak && adds.saturating_sub(frees) <= available)
+        }).map(|(t, _)| t)
+    }
+
+    /// Swap in a re-prepared tile if its textures are sharper, keeping the tile's coverage.
+    /// Returns whichever copy is no longer drawn, for the worker to release.
+    pub(crate) fn upgrade_chunk(&mut self, center: (i32, i32), mut chunk: GpuChunk) -> Option<GpuChunk> {
+        let live = self.live.load(Ordering::Relaxed);
+        let Some(old) = self.chunks.get_mut(&center) else { return Some(chunk) };
+        if chunk.quality.edge <= old.quality.edge {
+            old.quality.refused_at.set(live);
+            return Some(chunk);
+        }
+        chunk.fade = old.fade;
+        chunk.clouds = None;
+        Some(std::mem::replace(old, chunk))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn texture_edges(&self) -> BTreeMap<(i32, i32), u32> {
+        self.chunks.iter().map(|(&k, ch)| (k, ch.quality.edge)).collect()
+    }
 
     /// Publish a late arrival at zero coverage. Preloaded scenes enter through set_chunk.
     pub(crate) fn publish_chunk(&mut self, center: (i32, i32), mut chunk: GpuChunk) -> Option<GpuChunk> {
@@ -1046,38 +1106,67 @@ impl StreamUploader {
 
     /// Retain all materials; lower only the new texture mips when live tiles already use the
     /// world allocation. Reserve a quarter of the configured budget for frame targets and drivers.
-    fn choose_texture_edge(&self, w: &WorldData, used: &[bool], linear: &[bool]) -> u32 {
+    fn choose_texture_edge(&self, w: &WorldData, used: &[bool], linear: &[bool]) -> TextureQuality {
         let land_ids: std::collections::HashSet<_> = w.land_textures.iter().flat_map(|l| {
             [Some(l.diffuse), l.normal, l.pbr.orm, l.pbr.detail[0], l.pbr.detail[1], l.pbr.detail[2]]
         }).flatten().collect();
         let new: Vec<_> = w.textures.iter().enumerate().filter_map(|(i,t)| {
-            let standalone = used[i] && !self.textures.get(&Self::texture_key(w, i, !linear[i])).is_some_and(|r| r.strong_count() > 0);
-            let copies = u64::from(standalone) + u64::from(land_ids.contains(&i));
-            (copies != 0).then_some((t, copies))
+            // A live copy counts as free only at this edge's quality or better.
+            let live = used[i].then(|| self.textures.get(&Self::texture_key(w, i, !linear[i])).filter(|r| r.0.strong_count() > 0).map(|r| r.1)).flatten();
+            let land = u64::from(land_ids.contains(&i));
+            (used[i] || land != 0).then_some((t, used[i], live, land))
         }).collect();
-        let reserve = (self.world_budget / 12).min(320 << 20);
-        let available = self.world_budget.saturating_sub(self.live.load(Ordering::Relaxed)).saturating_sub(reserve);
-        let mut edge = w.textures.iter().map(|t| t.width.max(t.height)).max().unwrap_or(1);
-        while edge > 128 {
-            let projected: u64 = new.iter().map(|(t, copies)| {
-                t.levels.iter().skip(Self::mip_skip(t, edge)).map(|l| l.len() as u64).sum::<u64>() * copies
-            }).sum();
-            if projected <= available { break; }
+        let available = world_available(self.world_budget, self.live.load(Ordering::Relaxed));
+        let full = w.textures.iter().map(|t| t.width.max(t.height)).max().unwrap_or(1);
+        let projected = |edge: u32| -> u64 {
+            new.iter().map(|&(t, used, live, land)| {
+                let skip = Self::mip_skip(t, edge);
+                let copies = u64::from(used && live.is_none_or(|s| s > skip)) + land;
+                t.levels.iter().skip(skip).map(|l| l.len() as u64).sum::<u64>() * copies
+            }).sum()
+        };
+        // An upgrade replaces this tile's own worse copies, which the swap then frees: it may peak
+        // at seven eighths of the configured memory but must settle within the world budget.
+        let live_now = self.live.load(Ordering::Relaxed);
+        let peak = (configured_gpu() / 8 * 7).saturating_sub(live_now);
+        let frees = |edge: u32| -> u64 {
+            new.iter().filter_map(|&(t, used, live, _)| live.filter(|&s| used && s > Self::mip_skip(t, edge)).map(|s| {
+                t.levels.iter().skip(s).map(|l| l.len() as u64).sum::<u64>()
+            })).sum()
+        };
+        let fits = |edge: u32| {
+            let adds = projected(edge);
+            if self.upgrading { adds <= peak && adds.saturating_sub(frees(edge)) <= available } else { adds <= available }
+        };
+        let mut edge = full;
+        while edge > 128 && !fits(edge) {
             edge /= 2;
         }
-        edge
+        // What each better quality would add while both copies are live, for a later upgrade:
+        // only textures that gain mips at that edge are uploaded again; the rest are shared.
+        let mut better = Vec::new();
+        let mut e = edge;
+        while e < full {
+            e *= 2;
+            let bytes = |t: &TexData, at: u32| t.levels.iter().skip(Self::mip_skip(t, at)).map(|l| l.len() as u64).sum::<u64>();
+            let gaining: Vec<_> = new.iter().filter(|&&(t, ..)| Self::mip_skip(t, e) < Self::mip_skip(t, edge)).collect();
+            better.push((e,
+                gaining.iter().map(|&&(t, used, _, land)| bytes(t, e) * (u64::from(used) + land)).sum(),
+                gaining.iter().map(|&&(t, used, _, land)| bytes(t, edge) * (u64::from(used) + land)).sum()));
+        }
+        TextureQuality { edge, better, refused_at: Cell::new(u64::MAX) }
     }
 
     fn cached_texture(&mut self, w: &WorldData, i: usize, srgb: bool) -> Arc<Tracked<wgpu::TextureView>> {
         let key = Self::texture_key(w, i, srgb);
-        if let Some(view) = self.textures.get(&key).and_then(Weak::upgrade) { return view; }
         let t = &w.textures[i];
         let skip = Self::mip_skip(t, self.texture_edge);
+        if let Some(view) = self.textures.get(&key).filter(|e| e.1 <= skip).and_then(|e| e.0.upgrade()) { return view; }
         let bytes = t.levels.iter().skip(skip).map(|l| l.len() as u64).sum();
         let value = self.upload_texture(t, srgb, skip).create_view(&Default::default());
         self.uploaded += bytes;
         let view = Arc::new(Tracked { value, _memory: Allocation::new(&self.live, bytes) });
-        self.textures.insert(key, Arc::downgrade(&view));
+        self.textures.insert(key, (Arc::downgrade(&view), skip));
         view
     }
 
@@ -1345,8 +1434,16 @@ impl StreamUploader {
         leases
     }
 
+    /// Re-prepare a tile that is already shown, for `Gpu::upgrade_chunk`.
+    pub(crate) fn prepare_upgrade(&mut self, w: &WorldData) -> GpuChunk {
+        self.upgrading = true;
+        let chunk = self.prepare(w);
+        self.upgrading = false;
+        chunk
+    }
+
     pub fn prepare(&mut self, w: &WorldData) -> GpuChunk {
-        self.textures.retain(|_, v| v.strong_count() != 0);
+        self.textures.retain(|_, v| v.0.strong_count() != 0);
         self.meshes.retain(|_, v| v.strong_count() != 0);
         self.arrays.retain(|_, pages| { pages.retain(|p| p.page.strong_count() != 0); !pages.is_empty() });
         self.uploaded = 0;
@@ -1387,7 +1484,8 @@ impl StreamUploader {
                 used[n] = true;
             }
         }
-        self.texture_edge = self.choose_texture_edge(w, &used, &linear);
+        let quality = self.choose_texture_edge(w, &used, &linear);
+        self.texture_edge = quality.edge;
         let textures: Vec<_> = used.iter().enumerate().map(|(i, &used)| used.then(|| self.cached_texture(w, i, !linear[i]))).collect();
         let views: Vec<_> = textures.iter().map(|t| t.as_ref().map_or_else(|| self.flat_orm.clone(), |t| t.value.clone())).collect();
         for (k, i) in w.snow_maps.iter().enumerate() {
@@ -1610,7 +1708,7 @@ impl StreamUploader {
         let water_cells = w.water.iter().map(|&(x0, x1, z0, z1, _)| crate::world::terrain_cell((x0 + x1) * 0.5, (z0 + z1) * 0.5)).collect();
         let clouds = cloud_maps.map(|maps| maps.map(|id| id.and_then(|i| textures[i].clone())));
         GpuChunk { parts, land: land_bind, water, far_water, grass, cells, water_cells, radius, fade: ChunkFade { start: 0.0, value: 1.0, wanted: true }, bounds, snow: self.snow_maps.clone(), clouds, maps, _textures: retained, _arrays: arrays,
-            _memory: Allocation::new(&self.live, bake_bytes), upload_bytes: self.uploaded }
+            _memory: Allocation::new(&self.live, bake_bytes), upload_bytes: self.uploaded, quality }
 
     }
 
@@ -1722,9 +1820,11 @@ impl StreamUploader {
             dump(&dens_t, "bake-density.png");
         }
         // Rings: spacing (m), half-size (m), blade width scale.
-        let rings = [[0.045f32, 16.0, 1.0, 0.0], [0.09, 36.0, 1.7, 0.0], [0.18, 70.0, 3.0, 0.0]];
+        // Spacing, reach and blade width per ring. The outer ring reaches the edge of the detailed
+        // tiles, where the canopy shading (GRASS_REACH in common.wgsl) carries the field on.
+        let rings = [[0.045f32, 16.0, 1.0, 0.0], [0.09, 36.0, 1.7, 0.0], [0.18, 70.0, 3.0, 0.0], [0.36, GRASS_REACH, 5.2, 0.0]];
         let counts: Vec<u32> = rings.iter().map(|r| ((2.0 * r[1] / r[0]) as u32) & !1).collect();
-        let mut field = [0u32; 24];
+        let mut field = [0u32; 32];
         let fl = [x0, z0, wm, dm, top, range, x1, z1];
         for (i, v) in fl.iter().enumerate() {
             field[i] = v.to_bits();
@@ -1734,8 +1834,8 @@ impl StreamUploader {
                 field[8 + 4 * k + c] = r[c].to_bits();
             }
         }
-        field[20..23].copy_from_slice(&counts);
-        field[23] = STONE_SIDE;
+        field[24..28].copy_from_slice(&counts);
+        field[28] = STONE_SIDE;
         let fbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("grass field"), contents: bytemuck::cast_slice(&field), usage: wgpu::BufferUsages::UNIFORM });
         let blades = &self.blades;
         let args = self.blade_args.clone();
@@ -2148,7 +2248,7 @@ impl Gpu {
             let b = ch.bounds;
             let dx = (b[0] - cam.pos.x).max(cam.pos.x - b[2]).max(0.0);
             let dz = (b[1] - cam.pos.z).max(cam.pos.z - b[3]).max(0.0);
-            dx * dx + dz * dz <= 71.0 * 71.0
+            dx * dx + dz * dz <= (GRASS_REACH + 1.0).powi(2)
         }).filter_map(|ch| ch.grass.as_ref()).collect();
         let draw_grass = debug_bits() & (2048 | 4096) == 0;
         if !grass.is_empty() && debug_bits() & 2048 == 0 {
@@ -2613,10 +2713,11 @@ impl Atmos {
     }
 }
 
-/// KILN_DEBUG: comma-separated flipg, nonormal, noshadow, ao, normals, nobloom, nowater, flow, noorm, nodetail.
+/// KILN_DEBUG: comma-separated flipg, nonormal, noshadow, ao, normals, nobloom, nowater, flow, noorm, nodetail,
+/// grass, nograss, grasscull, nosnow, noclouds, nocanopy, canopyall, nofarblades.
 fn debug_bits() -> u32 {
     let v = std::env::var("KILN_DEBUG").unwrap_or_default();
-    ["flipg", "nonormal", "noshadow", "ao", "normals", "nobloom", "nowater", "flow", "noorm", "nodetail", "grass", "nograss", "grasscull", "nosnow", "noclouds"].iter().enumerate().filter(|(_, k)| v.split(',').any(|s| s.trim() == **k)).map(|(i, _)| 1u32 << i).sum()
+    ["flipg", "nonormal", "noshadow", "ao", "normals", "nobloom", "nowater", "flow", "noorm", "nodetail", "grass", "nograss", "grasscull", "nosnow", "noclouds", "nocanopy", "canopyall", "nofarblades"].iter().enumerate().filter(|(_, k)| v.split(',').any(|s| s.trim() == **k)).map(|(i, _)| 1u32 << i).sum()
 }
 
 /// KILN_SHOT_SIZE=WxH overrides the screenshot size (for 4K checks).

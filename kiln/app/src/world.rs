@@ -1832,6 +1832,8 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
             (tx0, ty0) = (x0.div_euclid(tl) * tl, y0.div_euclid(tl) * tl);
         }
         let texture = ld.texture(Some(&format!("terrain\\tamriel\\tamriel.{tl}.{tx0}.{ty0}.dds")));
+        // Its model-space normal map (green up) carries relief finer than the LOD mesh.
+        let normal = Some(ld.texture(Some(&format!("terrain\\tamriel\\tamriel.{tl}.{tx0}.{ty0}_n.dds")))).filter(|&n| n != 0);
         let stride = (l as usize).min(8);
         let n = 32 / stride + 1;
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -1889,8 +1891,9 @@ fn distant(ld: &mut Loader, files: &WorldFiles, centre: (i32, i32), cutout: Opti
         if !indices.is_empty() && texture != 0 {
             tris += indices.len() / 3;
             let pbr = tiles.block(ld, &paints, l, x0, y0);
-            let surface = Surface { rough: 0.9, f0: 0.03, flags: surf::DISTANT | surf::LAND_PAINT, ..Surface::PLAIN };
-            ld.parts.push(Part { lod_cells: Vec::new(), mesh_key: None, vertices, indices, texture, normal: None, tangents: Vec::new(), surface, alpha_test: None, two_sided: false, instances: vec![Mat4::IDENTITY], solid: false, water: false, land: None, pbr });
+            let flags = surf::DISTANT | surf::LAND_PAINT | if normal.is_some() { surf::NORMAL_MAP } else { 0 };
+            let surface = Surface { rough: 0.9, f0: 0.03, flags, ..Surface::PLAIN };
+            ld.parts.push(Part { lod_cells: Vec::new(), mesh_key: None, vertices, indices, texture, normal, tangents: Vec::new(), surface, alpha_test: None, two_sided: false, instances: vec![Mat4::IDENTITY], solid: false, water: false, land: None, pbr });
         }
 
         // Water: one plane per wet cell, merged per block.
