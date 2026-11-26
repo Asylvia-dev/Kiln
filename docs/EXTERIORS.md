@@ -39,7 +39,7 @@ The recorded limits:
 
 The lower mip levels in the historical table were chosen against the memory live when each tile arrived. With texture upgrades enabled, a drained return now holds 3,398.2 MiB at the default budget and 1,838.2 MiB at the 3,072 MiB budget with 2K textures.
 
-Set `KILN_ROAD_TRIPS=6`, `12` or `48` to extend the third trip's gait and reversal. The asynchronous worker follows the usual schedule. Set `KILN_ROAD_IDLE_UPLOADS=1` for the diagnostic with at most two paced streaming submissions outstanding and the original 4 MiB total-heap bound at every return. Run the test in its own process with `--nocapture --test-threads=1`. From return seven, adjacent three-return means may grow by at most 1 MiB. From return 30, compare the three-return mean outside measured barriers with the fixed mean at returns 25-27, also within 1 MiB.
+Set `KILN_ROAD_TRIPS=6`, `12` or `48` to extend the third trip's gait and reversal. The asynchronous worker follows the usual schedule. Set `KILN_ROAD_IDLE_UPLOADS=1` for the diagnostic with at most two paced streaming submissions outstanding and the original 4 MiB total-heap bound at every return. Run the test in its own process with `--nocapture --test-threads=1`. From return seven, adjacent three-return means outside measured barriers may grow by at most 1 MiB. From return 30, compare the three-return mean outside measured barriers with the fixed mean at returns 25-27, also within 1 MiB.
 
 The test-only `KILN_ROAD_LEAK` controls retain real allocations. Use `heap2` or `heap3` for 2 or 3 MiB per trip, `late2` to start after return six, or `heap64k` for slow drift. `gpu` retains a raw buffer and texture, `barrier` imitates retained encoder scratch, and `orphan` leaves 2 MiB allocated across fixture teardown.
 

@@ -818,16 +818,17 @@ mod tests {
             let prior = stops[..k].iter().find(|p| p.gpu_bytes == s.gpu_bytes);
             s.resources.check(&prior.unwrap_or(warm).resources, prior.is_some(), k + 1);
         }
-        // In a long soak compare three-return means beyond the initial pool growth.
+        // Compare equivalent ownership in late windows. The independent raw three-trip
+        // ceiling above still sees every byte, including capacity added inside submit.
+        let ordinary_sum = |three: &[Residency]| three.iter().map(|s| s.live_heap - s.barriers).sum::<usize>();
         for tail in stops.windows(6).skip(6) {
-            let sum = |three: &[Residency]| three.iter().map(|s| s.live_heap).sum::<usize>();
-            assert!(sum(&tail[3..]) <= sum(&tail[..3]) + 3 * (1 << 20), "late three-trip mean live Rust grew over 1 MiB");
+            assert!(ordinary_sum(&tail[3..]) <= ordinary_sum(&tail[..3]) + 3 * (1 << 20),
+                "late three-trip mean Rust outside measured Vulkan barriers grew over 1 MiB");
         }
         if stops.len() >= 30 {
-            let sum = |three: &[Residency]| three.iter().map(|s| s.live_heap - s.barriers).sum::<usize>();
-            let reference = sum(&stops[24..27]);
+            let reference = ordinary_sum(&stops[24..27]);
             for three in stops[27..].windows(3) {
-                assert!(sum(three) <= reference + 3 * (1 << 20),
+                assert!(ordinary_sum(three) <= reference + 3 * (1 << 20),
                     "late mean Rust outside measured Vulkan barriers grew over 1 MiB since returns 25-27");
             }
         }
