@@ -1,14 +1,20 @@
 //! Oblivion's named v103 BSA. Folder offsets include the size of the trailing file-name table.
 
 use crate::bin::{latin1, Cur};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::Result;
 
-/// Read one mesh by its full archive key. The index and that entry are the only reads.
-pub(super) fn read(path: &Path, key: &str) -> Result<Vec<u8>> {
+pub(super) struct Archive {
+    file: File,
+    entries: HashMap<String, (u64, usize, bool)>,
+}
+
+impl Archive {
+pub fn open(path: &Path) -> Result<Self> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let mut header = [0; 36];
@@ -38,8 +44,7 @@ pub(super) fn read(path: &Path, key: &str) -> Result<Vec<u8>> {
     let mut entries = Cur::at(&index, (folder_count * 16) as usize);
     let names_at = (index_len - file_chars) as usize;
     let mut names = index[names_at..].split_inclusive(|&c| c == 0);
-    let key = crate::norm_path(key);
-    let mut found = None;
+    let mut files_by_key = HashMap::with_capacity(file_count as usize);
     let mut count = 0;
     for _ in 0..folder_count {
         folders.skip(8)?; // folder hash
@@ -58,11 +63,14 @@ pub(super) fn read(path: &Path, key: &str) -> Result<Vec<u8>> {
                 .next()
                 .filter(|n| n.last() == Some(&0))
                 .ok_or("v103 BSA file name table runs short")?;
-            if key == crate::norm_path(&format!("{folder}\\{}", latin1(name))) {
-                if found.is_some() {
-                    return Err(format!("duplicate BSA entry {key}").into());
-                }
-                found = Some((offset, size));
+            let key = crate::norm_path(&format!("{folder}\\{}", latin1(name)));
+            let compressed = (flags & 4 != 0) != (size & 0x4000_0000 != 0);
+            let len = u64::from(size & 0x3fff_ffff);
+            if offset < data_start || offset + len > file_len {
+                return Err(format!("{key} outside BSA payload").into());
+            }
+            if files_by_key.insert(key.clone(), (offset, len as usize, compressed)).is_some() {
+                return Err(format!("duplicate BSA entry {key}").into());
             }
             count += 1;
         }
@@ -70,18 +78,22 @@ pub(super) fn read(path: &Path, key: &str) -> Result<Vec<u8>> {
     if count != file_count || entries.p != names_at || names.next().is_some() {
         return Err("v103 BSA file count or name table length mismatch".into());
     }
-    let (offset, size) = found.ok_or_else(|| format!("{key} absent from {}", path.display()))?;
-    let compressed = (flags & 4 != 0) != (size & 0x4000_0000 != 0);
-    let len = u64::from(size & 0x3fff_ffff);
-    if offset < data_start || offset + len > file_len {
-        return Err(format!("{key} outside BSA payload").into());
-    }
-    file.seek(SeekFrom::Start(offset))?;
-    let mut stored = vec![0; len as usize];
-    file.read_exact(&mut stored)?;
+    Ok(Self { file, entries: files_by_key })
+}
+
+pub fn contains(&self, key: &str) -> bool {
+    self.entries.contains_key(key)
+}
+
+pub fn read(&mut self, key: &str) -> Result<Vec<u8>> {
+    let &(offset, len, compressed) = self.entries.get(key).ok_or_else(|| format!("{key} absent from BSA"))?;
+    self.file.seek(SeekFrom::Start(offset))?;
+    let mut stored = vec![0; len];
+    self.file.read_exact(&mut stored)?;
     if compressed {
         super::inflate(&stored)
     } else {
         Ok(stored)
     }
+}
 }

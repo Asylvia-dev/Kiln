@@ -1,322 +1,255 @@
-//! Gamebryo 20.0.0.4 static meshes with Oblivion's strip-based Havok collision.
-//! Blocks have no byte sizes in this version. Walk their fields in nif.xml order and
-//! follow the root's references separately for the visible mesh and collision.
+//! Oblivion Gamebryo meshes have no per-block sizes. Read their declared version's
+//! fields (niftools/nifxml), then follow scene and Havok references from the roots.
+#[path = "havok.rs"]
+mod havok;
 
 use super::Result;
 use crate::bin::Cur;
+use crate::exterior::{MeshShape,MeshVertex,Model};
 use crate::nif::Xf;
 
 pub(super) const COLLISION_SOURCE: &str = "bhkMoppBvTreeShape / bhkNiTriStripsShape";
-type Triangle = [[f32; 3]; 3];
+type Triangle = [[f32;3];3];
 
+struct Av {name:String,xf:Xf,props:Vec<i32>,collision:i32,hidden:bool}
+struct Data {vertices:Vec<MeshVertex>,uvs:Vec<Vec<[f32;2]>>,indices:Vec<u32>}
+struct Slot {source:i32,uv_set:usize}
 enum Block {
-    Node {
-        xf: Xf,
-        children: Vec<i32>,
-        collision: i32,
-    },
-    Geometry {
-        data: i32,
-        xf: Xf,
-    },
-    Strips(Vec<Triangle>),
-    Collision {
-        target: i32,
-        body: i32,
-    },
-    Body(i32),
-    Mopp(i32),
-    Shape {
-        strips: Vec<i32>,
-        scale: [f32; 3],
-    },
-    Property,
+    Node(Av,Vec<i32>), Geometry(Av,i32), Data(Data),
+    Texture(Option<Slot>), Source(String), Material([f32;4]), Alpha(Option<f32>), Stencil(bool),
+    Collision(i32,i32), Body(i32,Xf,bool), Link(i32,Xf), Children(Vec<i32>),
+    Strips(Vec<i32>,[f32;3]), Faces(Vec<Triangle>), Other
 }
 
-fn refs(c: &mut Cur) -> Result<Vec<i32>> {
-    let n = c.u32()? as usize;
-    Ok(c.bytes(n * 4)?
-        .chunks_exact(4)
-        .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
-        .collect())
+fn refs(c:&mut Cur)->Result<Vec<i32>> {
+    let n=c.u32()? as usize;
+    Ok(c.bytes(n*4)?.chunks_exact(4).map(|v|i32::from_le_bytes(v.try_into().unwrap())).collect())
 }
-
-fn sized_bytes(c: &mut Cur) -> Result<()> {
-    let len = c.u32()? as usize;
-    Ok(c.skip(len)?)
+fn sized(c:&mut Cur)->Result<()> {let n=c.u32()? as usize;Ok(c.skip(n)?)}
+fn object(c:&mut Cur)->Result<String> {
+    let name=c.sized_string()?;
+    let n=c.u32()? as usize;c.skip(n*4+4)?;
+    Ok(name)
 }
-
-fn object_net(c: &mut Cur) -> Result<()> {
-    sized_bytes(c)?; // name
-    let extras = c.u32()? as usize;
-    Ok(c.skip(extras * 4 + 4)?) // extra data and controller
+fn av(c:&mut Cur)->Result<Av> {
+    let name=object(c)?;let flags=c.u16()?;
+    let xf=Xf {t:c.vec3()?, m:[c.vec3()?,c.vec3()?,c.vec3()?],s:c.f32()?};
+    Ok(Av{name,xf,props:refs(c)?,collision:c.i32()?,hidden: flags&1!=0})
 }
-
-fn av(c: &mut Cur) -> Result<(Xf, i32)> {
-    object_net(c)?;
-    c.u16()?; // flags
-    let xf = Xf {
-        t: c.vec3()?,
-        m: [c.vec3()?, c.vec3()?, c.vec3()?],
-        s: c.f32()?,
-    };
-    let properties = c.u32()? as usize;
-    c.skip(properties * 4)?;
-    Ok((xf, c.i32()?))
-}
-
-fn strips(c: &mut Cur) -> Result<Vec<Triangle>> {
-    c.skip(4)?; // group
-    let n = c.u16()? as usize;
-    c.skip(2)?; // keep and compress flags
-    if c.u8()? == 0 {
-        return Err("NiTriStripsData has no vertex positions".into());
-    }
-    let vertices = (0..n).map(|_| c.vec3()).collect::<crate::bin::R<Vec<_>>>()?;
-    let flags = c.u16()?;
-    if c.u8()? != 0 {
-        c.skip(12 * n)?; // normals
-        if flags & 4096 != 0 {
-            c.skip(24 * n)?;
-        } // tangents + bitangents
+fn data(c:&mut Cur,version:u32,strip:bool)->Result<Data>{
+    if version>=0x0a01_0072 {c.skip(4)?;} // group ID
+    let n=c.u16()? as usize;c.skip(2)?;
+    if c.u8()?==0 {return Err("geometry has no positions".into());}
+    let mut vertices=Vec::with_capacity(n);
+    for _ in 0..n {vertices.push(MeshVertex{position:c.vec3()?,normal:[0.;3],uv:[0.;2],color:[255;4]});}
+    let flags=c.u16()?;
+    if c.u8()?!=0 {
+        for v in &mut vertices {v.normal=c.vec3()?;}
+        if flags&4096!=0{c.skip(24*n)?;}
     }
     c.skip(16)?; // bounding sphere
-    if c.u8()? != 0 {
-        c.skip(16 * n)?;
-    } // colours
-    c.skip(8 * n * usize::from(flags & 63) + 6)?; // UVs, consistency, additional data
-    let declared = c.u16()? as usize;
-    let count = c.u16()?;
-    let lengths = (0..count).map(|_| c.u16()).collect::<crate::bin::R<Vec<_>>>()?;
-    if c.u8()? == 0 {
-        return Err("NiTriStripsData has no indices".into());
+    if c.u8()?!=0 {
+        for v in &mut vertices {for channel in &mut v.color {*channel=(c.f32()?.clamp(0.,1.)*255.).round() as u8;}}
     }
-    if lengths
-        .iter()
-        .map(|n| usize::from(n.saturating_sub(2)))
-        .sum::<usize>()
-        != declared
-    {
-        return Err("NiTriStripsData length/triangle count mismatch".into());
+    let mut uvs=Vec::new();
+    for _ in 0..flags&63 {
+        uvs.push((0..n).map(|_|Ok([c.f32()?,c.f32()?])).collect::<Result<Vec<_>>>()?);
     }
-    let mut faces = Vec::new();
-    for len in lengths {
-        let (mut a, mut b) = (0, 0);
-        for corner in 0..len {
-            let d = c.u16()? as usize;
-            if d >= n {
-                return Err("NiTriStripsData index outside vertices".into());
+    c.skip(2)?; // consistency flags
+    if version>=0x1400_0004 {c.skip(4)?;} // additional data
+    let declared=usize::from(c.u16()?);
+    let mut indices=Vec::with_capacity(declared*3);
+    if strip {
+        let count=c.u16()?;
+        let lengths=(0..count).map(|_|c.u16()).collect::<crate::bin::R<Vec<_>>>()?;
+        if c.u8()?!=0 {
+            for len in lengths {
+                let (mut a,mut b)=(0,0);
+                for i in 0..len {
+                    let d=u32::from(c.u16()?);
+                    if i>=2 && a!=b && a!=d && b!=d {
+                        indices.extend(if i%2==0 {[a,b,d]} else {[b,a,d]});
+                    }
+                    (a,b)=(b,d);
+                }
             }
-            if corner >= 2 && a != b && a != d && b != d {
-                let face = if corner % 2 == 0 { [a, b, d] } else { [b, a, d] };
-                faces.push(face.map(|i| vertices[i]));
-            }
-            (a, b) = (b, d);
         }
+    } else {
+        let points=c.u32()? as usize;
+        if c.u8()?!=0 {
+            if points!=declared*3 {return Err("inconsistent NiTriShapeData triangle count".into());}
+            for _ in 0..points {indices.push(u32::from(c.u16()?));}
+        }
+        for _ in 0..c.u16()? {let k=usize::from(c.u16()?);c.skip(k*2)?;}
     }
-    Ok(faces)
+    if indices.iter().any(|&i|i as usize>=n) {return Err("triangle index outside geometry".into());}
+    Ok(Data{vertices,uvs,indices})
 }
 
-fn texture_slot(c: &mut Cur) -> Result<bool> {
-    let present = c.u8()? != 0;
-    if present {
-        c.skip(16)?; // source, clamp/filter, UV set
-        if c.u8()? != 0 {
-            c.skip(32)?;
-        } // UV transform
-    }
-    Ok(present)
+fn slot(c:&mut Cur,version:u32)->Result<Option<Slot>> {
+    if c.u8()?==0 {return Ok(None);}
+    let source=c.i32()?;c.skip(8)?;
+    let uv_set=c.u32()? as usize;
+    if version<0x1400_0004 {c.skip(4)?;}
+    if c.u8()?!=0 {return Err("unsupported authored texture UV transform".into());}
+    Ok(Some(Slot{source,uv_set}))
 }
 
-fn block(c: &mut Cur, kind: &str) -> Result<Block> {
+// Static regional scenery uses the installed bind transform. Consume animation keys so
+// siblings after a controller keep their proper block boundaries.
+fn keys(c:&mut Cur,value_bytes:usize)->Result<()> {
+    let n=c.u32()? as usize;
+    if n!=0 {
+        let key=c.u32()?;
+        let bytes=match key {1|5=>4+value_bytes,2=>4+3*value_bytes,3=>16+value_bytes,_=>return Err("unknown NIF key interpolation".into())};
+        c.skip(n*bytes)?;
+    }
+    Ok(())
+}
+
+fn block(c:&mut Cur,kind:&str,version:u32)->Result<Block> {
     match kind {
         "NiNode" => {
-            let (xf, collision) = av(c)?;
-            let children = refs(c)?;
-            refs(c)?; // effects
-            return Ok(Block::Node {
-                xf,
-                children,
-                collision,
-            });
+            let av=av(c)?;let children=refs(c)?;refs(c)?;
+            return Ok(Block::Node(av,children))
         }
-        "NiTriStrips" => {
-            let (xf, collision) = av(c)?;
-            let data = c.i32()?;
-            if c.i32()? != -1 || collision != -1 {
-                return Err("expected static NiTriStrips under the colliding root".into());
+        "NiTriShape"|"NiTriStrips" => {
+            let av=av(c)?;let data=c.i32()?;
+            if c.i32()?!=-1 {return Err("unsupported skinned geometry".into());}
+            if c.u8()?!=0 {sized(c)?;c.skip(4)?;}
+            return Ok(Block::Geometry(av,data));
+        }
+        "NiTriShapeData"|"NiTriStripsData" =>return Ok(Block::Data(data(c,version,kind=="NiTriStripsData")?)),
+        "NiTransformController"=>{c.skip(30+usize::from(version==0x0a01_006a))?;}
+        "NiPathInterpolator"=>{c.skip(24)?;}
+        "NiTransformInterpolator"=>{c.skip(36+3*usize::from(version==0x0a01_006a))?;}
+        "NiFloatData"=>keys(c,4)?,
+        "NiPosData"=>keys(c,12)?,
+        "NiTransformData"=>{
+            let n=c.u32()? as usize;
+            if n>0 {
+                match c.u32()? {
+                    4=>for _ in 0..3 {keys(c,4)?;},
+                    1|2=>c.skip(n*20)?,
+                    3=>c.skip(n*32)?,
+                    _=>return Err("unknown NIF quaternion key interpolation".into()),
+                }
             }
-            if c.u8()? != 0 {
-                sized_bytes(c)?;
-                c.skip(4)?;
-            } // shader
-            return Ok(Block::Geometry { data, xf });
+            keys(c,12)?;keys(c,4)?;
         }
-        "NiTriStripsData" => return Ok(Block::Strips(strips(c)?)),
-        "bhkNiTriStripsShape" => {
-            c.skip(32)?; // material, radius, unused bytes, grow-by
-            let scale = c.vec3()?;
-            c.skip(4)?;
-            let strips = refs(c)?;
-            let filters = refs(c)?; // one HavokFilter per strip block
-            if filters.len() != strips.len() || filters.iter().any(|f| f & 0xff != 1) {
-                return Err("expected static collision layers in bhkNiTriStripsShape".into());
+        "BSXFlags"=>{sized(c)?;c.skip(4)?;}
+        "BSFurnitureMarker"=>{sized(c)?;let n=c.u32()? as usize;c.skip(16*n)?;}
+        "NiBinaryExtraData"|"NiStringExtraData"=>{sized(c)?;sized(c)?;}
+        "NiMaterialProperty"=>{
+            object(c)?;c.skip(12)?;
+            let [r,g,b]=c.vec3()?;
+            c.skip(28)?; // specular, emissive, glossiness
+            let alpha=c.f32()?;
+            return Ok(Block::Material([r,g,b,alpha]));
+        }
+        "NiVertexColorProperty"=>{object(c)?;c.skip(10)?;}
+        "NiSpecularProperty"=>{object(c)?;c.skip(2)?;}
+        "NiStencilProperty"=>{object(c)?;c.skip(25)?;return Ok(Block::Stencil(c.u32()?==3));}
+        "NiAlphaProperty"=>{object(c)?;let flags=c.u16()?;let threshold=c.u8()?;
+            return Ok(Block::Alpha((flags&0x201!=0).then_some(f32::from(threshold)/255.)));}
+        "NiTexturingProperty"=>{
+            object(c)?;c.skip(4)?;
+            let n=c.u32()?;
+            if !(5..=10).contains(&n){return Err("invalid texture slot count".into());}
+            let mut base=None;
+            for i in 0..n {
+                let current=slot(c,version)?;
+                if i==0 {base=current;} else if i==5 && current.is_some() {c.skip(24)?;}
             }
-            return Ok(Block::Shape { strips, scale });
+            for _ in 0..c.u32()? {if slot(c,version)?.is_some(){c.skip(4)?;}}
+            return Ok(Block::Texture(base));
         }
-        "bhkMoppBvTreeShape" => {
-            let shape = c.i32()?;
-            c.skip(16)?; // unused bytes and MOPP scale
-            let size = c.u32()? as usize;
-            c.skip(16 + size)?; // offset and acceleration bytecode
-            return Ok(Block::Mopp(shape));
+        "NiSourceTexture"=>{
+            object(c)?;let external=c.u8()?!=0;let path=c.sized_string()?;c.skip(18)?;
+            if !external {return Err("embedded NiSourceTexture".into());}
+            return Ok(Block::Source(crate::texture_path(&path)));
         }
-        "bhkRigidBody" => {
-            let shape = c.i32()?;
-            // WorldObjectCInfo, EntityCInfo, RigidBodyCInfo550_660. Only bhkRigidBodyT
-            // applies the serialized body transform. This non-T body uses node space.
-            c.skip(224)?;
-            refs(c)?; // constraints
-            c.skip(4)?; // body flags
-            return Ok(Block::Body(shape));
-        }
-        "bhkCollisionObject" => {
-            let target = c.i32()?;
-            c.skip(2)?;
-            return Ok(Block::Collision {
-                target,
-                body: c.i32()?,
-            });
-        }
-        "BSXFlags" => {
-            sized_bytes(c)?;
-            c.skip(4)?;
-        }
-        "NiStringExtraData" | "NiBinaryExtraData" => {
-            sized_bytes(c)?;
-            sized_bytes(c)?;
-        }
-        "NiMaterialProperty" => {
-            object_net(c)?;
-            c.skip(56)?;
-        }
-        "NiVertexColorProperty" => {
-            object_net(c)?;
-            c.skip(10)?;
-        }
-        "NiTexturingProperty" => {
-            object_net(c)?;
-            c.skip(4)?; // apply mode
-            let slots = c.u32()?;
-            if !(5..=10).contains(&slots) {
-                return Err("unexpected TES4 texture slot count".into());
-            }
-            for i in 0..slots {
-                if texture_slot(c)? && i == 5 {
-                    c.skip(24)?;
-                } // bump map parameters
-            }
-            for _ in 0..c.u32()? {
-                if texture_slot(c)? {
-                    c.skip(4)?;
-                } // shader map ID
-            }
-        }
-        "NiSourceTexture" => {
-            object_net(c)?;
-            c.skip(1)?;
-            sized_bytes(c)?; // file path
-            c.skip(18)?; // pixel data ref, preferences, static/direct render flags
-        }
-        _ => return Err(format!("unsupported TES4 NIF block {kind}").into()),
+        _ if kind.starts_with("bhk")=>return havok::block(c,kind),
+        _ =>return Err(format!("unsupported TES4 NIF block {kind}").into())
     }
-    Ok(Block::Property)
+    Ok(Block::Other)
 }
 
-fn static_mesh(blocks: &[Block], root: i32) -> Result<(Vec<Triangle>, Vec<Triangle>)> {
-    let get = |id: i32| blocks.get(id as usize);
-    let Some(Block::Node {
-        xf,
-        children,
-        collision,
-    }) = get(root)
-    else {
-        return Err("expected a NiNode root".into());
-    };
-    let mut visual = Vec::new();
-    for &child in children {
-        if child == -1 {
-            continue;
-        }
-        let Some(Block::Geometry { data, xf: local }) = get(child) else {
-            return Err("expected static NiTriStrips child".into());
-        };
-        let Some(Block::Strips(tris)) = get(*data) else {
-            return Err("missing visual strips".into());
-        };
-        let transform = xf.then(local);
-        visual.extend(tris.iter().map(|t| t.map(|p| transform.apply(p))));
-    }
-    let Some(Block::Collision { target, body }) = get(*collision) else {
-        return Err("missing root collision".into());
-    };
-    if *target != root {
-        return Err("collision target differs from root".into());
-    }
-    let Some(Block::Body(mopp)) = get(*body) else {
-        return Err("missing static rigid body".into());
-    };
-    let Some(Block::Mopp(shape)) = get(*mopp) else {
-        return Err("missing collision tree".into());
-    };
-    let Some(Block::Shape { strips, scale }) = get(*shape) else {
-        return Err("missing collision strips shape".into());
-    };
-    let mut faces = Vec::new();
-    for &id in strips {
-        let Some(Block::Strips(tris)) = get(id) else {
-            return Err("missing collision strip data".into());
-        };
-        faces.extend(
-            tris.iter()
-                .map(|t| t.map(|p| xf.apply([p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]]))),
-        );
-    }
-    Ok((visual, faces))
+fn get(blocks:&[Block], id:i32)->Result<&Block>{
+    blocks.get(id as usize).ok_or_else(||format!("NIF reference {id} outside blocks").into())
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<(Vec<Triangle>, Vec<Triangle>)> {
-    let header = b"Gamebryo File Format, Version 20.0.0.4\n";
-    let mut c = Cur::new(bytes.strip_prefix(header).ok_or("expected TES4 NIF 20.0.0.4")?);
-    if c.u32()? != 0x1400_0004 || c.u8()? != 1 || c.u32()? != 11 {
-        return Err("unsupported TES4 NIF version, endianness or user version".into());
+fn visit(blocks:&[Block], id:i32,parent:&Xf,props:&[i32],hidden:bool,model:&mut Model,depth:usize)->Result<()> {
+    if depth>96 {return Err("cyclic or excessively deep NIF graph".into());}
+    let b=get(blocks,id)?;
+    let av=match b {Block::Node(a,_)|Block::Geometry(a,_)=>a,_=>return Err("invalid NiAVObject reference".into())};
+    let xf=parent.then(&av.xf);
+    let props=[props,&av.props].concat();
+    // EditorMarker geometry is visible in the Construction Set, including the
+    // wire cage around animated butterflies. Runtime geometry can share the same root.
+    let hidden=hidden||av.hidden||av.name.to_ascii_lowercase().starts_with("editormarker");
+    if av.collision>=0 {
+        let Block::Collision(target,body)=get(blocks,av.collision)? else {return Err("invalid collision reference".into())};
+        if *target!=id {return Err("collision target differs from owning NiAVObject".into());}
+        havok::collect(blocks,*body,&xf,&mut model.collision,0)?;
     }
-    let count = c.u32()? as usize;
-    if c.u32()? != 11 {
-        return Err("expected Bethesda stream version 11".into());
+    match b {
+        Block::Node(_,children)=> for &child in children {
+            if child>=0 {visit(blocks,child,&xf,&props,hidden,model,depth+1)?;}
+        }
+        Block::Geometry(_,data) if !hidden=>{
+            let Block::Data(d)=get(blocks,*data)? else {return Err("missing visual geometry".into())};
+            let (mut texture,mut tc,mut alpha_test,mut two_sided)=(None,0,None,false);
+            let mut material=[1.;4];
+            for p in props {
+                match get(blocks,p)? {
+                    Block::Texture(Some(slot))=>{
+                        let Block::Source(path)=get(blocks,slot.source)? else {return Err("missing NiSourceTexture".into())};
+                        texture=Some(path.clone());tc=slot.uv_set;
+                    }
+                    Block::Material(color)=>material=*color,
+                    Block::Alpha(alpha)=>alpha_test=*alpha,
+                    Block::Stencil(both)=>two_sided=*both,
+                    _=>{}
+                }
+            }
+            let uv=d.uvs.get(tc);
+            if texture.is_some() && uv.is_none(){return Err(format!("{} has no UV set {tc}",av.name).into());}
+            let vertices=d.vertices.iter().enumerate().map(|(i,v)|MeshVertex{
+                position:xf.apply(v.position),normal:xf.rotate(v.normal),uv:uv.map_or([0.;2],|u|u[i]),color:std::array::from_fn(|j|(f32::from(v.color[j])*material[j].clamp(0.,1.)).round() as u8)
+            }).collect();
+            model.shapes.push(MeshShape{name:av.name.clone(),vertices,indices:d.indices.clone(),texture,alpha_test,two_sided});
+        }
+        _=>{}
     }
-    for _ in 0..3 {
-        c.export_string()?;
-    } // author and export info
-    let ntypes = c.u16()?;
-    let types = (0..ntypes)
-        .map(|_| c.sized_string())
-        .collect::<crate::bin::R<Vec<_>>>()?;
-    let indices = c.bytes(count * 2)?;
-    if c.u32()? != 0 {
-        return Err("unsupported TES4 NIF groups".into());
+    Ok(())
+}
+
+pub(super) fn decode(bytes:&[u8])->Result<Model> {
+    let end=bytes.iter().position(|&b|b==b'\n').ok_or("missing NIF header line")?;
+    if !bytes.starts_with(b"Gamebryo File Format, Version ") {return Err("not Gamebryo NIF".into());}
+    let mut c=Cur::new(&bytes[end+1..]);
+    let version=c.u32()?;
+    if !matches!(version,0x1400_0004|0x0a02_0000|0x0a01_006a) {return Err(format!("unsupported NIF version {version:08X}").into());}
+    if version>=0x1400_0004 && c.u8()?!=1 {return Err("expected little endian NIF".into());}
+    let user=c.u32()?;let count=c.u32()? as usize;let stream=c.u32()?;
+    if !matches!(user,10|11) || !(5..=11).contains(&stream){return Err(format!("unsupported TES4 NIF user/stream {user}/{stream}").into());}
+    for _ in 0..3 {c.export_string()?;}
+    let ntypes=c.u16()?;
+    let types=(0..ntypes).map(|_|c.sized_string()).collect::<crate::bin::R<Vec<_>>>()?;
+    let indices=c.bytes(count*2)?;
+    if c.u32()?!=0 {return Err("unsupported NIF groups".into());}
+    let mut blocks=Vec::new();
+    for (i,index) in indices.chunks_exact(2).enumerate() {
+        let index=u16::from_le_bytes(index.try_into().unwrap());
+        let kind=types.get(index as usize).ok_or("invalid NIF block type")?;
+        // Gamebryo 10.1 prefixes each ordinary block with a zero link sentinel.
+        if version==0x0a01_006a && !kind.starts_with("bhk") && c.u32()?!=0 {return Err("invalid 10.1 block separator".into());}
+        blocks.push(block(&mut c,kind,version).map_err(|e|format!("block {i} {kind}: {e}"))?);
     }
-    let mut blocks = Vec::new();
-    for (i, index) in indices.chunks_exact(2).enumerate() {
-        let index = u16::from_le_bytes(index.try_into().unwrap());
-        let kind = types
-            .get(index as usize)
-            .ok_or("TES4 NIF type index out of bounds")?;
-        blocks.push(block(&mut c, kind).map_err(|e| format!("TES4 NIF block {i} ({kind}): {e}"))?);
-    }
-    let roots = refs(&mut c)?;
-    if roots.len() != 1 || c.left() != 0 {
-        return Err("unexpected static TES4 NIF footer".into());
-    }
-    static_mesh(&blocks, roots[0])
+    let roots=refs(&mut c)?;
+    if roots.is_empty()||c.left()!=0 {return Err("invalid TES4 NIF footer".into());}
+    let mut model=Model{shapes:Vec::new(),collision:Vec::new()};
+    for id in roots {visit(&blocks,id,&Xf::ID,&[],false,&mut model,0)?;}
+    Ok(model)
 }
