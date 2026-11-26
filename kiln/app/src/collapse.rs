@@ -16,15 +16,12 @@ pub struct Collapse {
     head: usize,
     pub eye_offset: Vec3,
     /// The camera on the last two ticks and its speed: it follows the head through a critically
-    /// damped spring, so the killing blow's jerk of the head doesn't snap the view.
+    /// damped spring (`fight.fallen_follow`), so the killing blow's jerk of the head doesn't snap the view.
     cam: (Vec3, Vec3),
     cam_rate: Vec3,
     /// Seconds since you fell.
     time: f32,
 }
-
-/// How tightly the camera follows your falling head (rad/s).
-const CAMERA_FOLLOW: f32 = 12.0;
 
 impl Collapse {
     /// Your skeleton's ragdoll, built once at bind with its joints fitted there (as for his body),
@@ -62,16 +59,17 @@ impl Collapse {
         self.rd.body_bone.iter().position(|b| *b == Some(bone))
     }
 
-    pub fn step(&mut self, dt: f32, ground: &Collision) {
+    /// One tick of the fall. `ft` gives the camera's follow rate, lift above the head and settle time.
+    pub fn step(&mut self, dt: f32, ground: &Collision, ft: &crate::fight::FightTune) {
         if !self.active { return; }
         self.rd.step(dt, ground);
         // The view starts where your eye was and settles a little above the head as you go down,
         // so it watches the fight from the ground rather than from inside your own collar.
         self.time += dt;
-        let u = (self.time / 0.6).min(1.0);
-        let offset = self.eye_offset.lerp(Vec3::Y * 0.3, u * u * (3.0 - 2.0 * u));
+        let u = (self.time / ft.fallen_settle.max(1e-3)).min(1.0);
+        let offset = self.eye_offset.lerp(Vec3::Y * ft.fallen_lift, u * u * (3.0 - 2.0 * u));
         let target = self.head_at(1.0) + offset;
-        let (w, x) = (CAMERA_FOLLOW, self.cam.1 - target);
+        let (w, x) = (ft.fallen_follow, self.cam.1 - target);
         let e = (-w * dt).exp();
         let t = (self.cam_rate + x * w) * dt;
         self.cam_rate = (self.cam_rate - t * w) * e;

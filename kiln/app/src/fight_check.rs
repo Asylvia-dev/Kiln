@@ -691,11 +691,11 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
 
         // Your death, drawn at render rate: your body collapses through the same physics as his,
         // the camera rides your head down, and the restart puts you back with sword in hand.
-        struct Death { down: Option<f32>, restart: Option<f32>, low: f32, finite: bool, sunk: f32, kick: f32, cam_jolt: f32, fresh: bool, gone: bool, grip: f32, hash: u32 }
+        struct Death { down: Option<f32>, restart: Option<f32>, low: f32, finite: bool, sunk: f32, kick: f32, cam_jolt: f32, fresh: bool, gone: bool, grip: f32, stir: f32, stir_on: f32, hash: u32 }
         let die = |a: &mut Arena, frames: &mut Vec<Frame>| -> Death {
             let mut p = a.stage(2.0, 607, base);
             a.b.fight.as_mut().unwrap().you.hp = 5.0;
-            let mut d = Death { down: None, restart: None, low: f32::MAX, finite: true, sunk: 0.0, kick: 0.0, cam_jolt: 0.0, fresh: false, gone: false, grip: f32::MAX, hash: 0 };
+            let mut d = Death { down: None, restart: None, low: f32::MAX, finite: true, sunk: 0.0, kick: 0.0, cam_jolt: 0.0, fresh: false, gone: false, grip: f32::MAX, stir: 0.0, stir_on: 0.0, hash: 0 };
             let (mut clock, mut cam, mut first_speed) = (0.0f32, Vec::new(), None);
             for k in 0..((base.fight.restart + 12.0) / 0.007) as usize {
                 let dt = frame_dt(k);
@@ -725,8 +725,11 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
                 if ev.iter().any(|e| matches!(e, Event::Restart)) { d.restart = Some(clock); break; }
             }
             d.cam_jolt = jolt(&cam).0;
-            // Two ticks into the new round: health, your animated body and the sword in hand.
-            for _ in 0..2 { a.step(&mut p, Input::default()); }
+            // Two ticks into the new round: health, your animated body, the sword in hand, and his
+            // centre moving no faster than his footwork as your capsules come back from where they
+            // were parked (a push from them would add to it).
+            let his_speed = |rd: &crate::ragdoll::Ragdoll| (0..rd.phys.bodies.len()).find(|&i| rd.body_bone[i].is_some() && rd.names[i].contains("COM")).map_or(f32::MAX, |i| rd.phys.bodies[i].v.len());
+            for _ in 0..2 { a.step(&mut p, Input::default()); d.stir = d.stir.max(his_speed(&a.b.rd)); }
             let f = a.fight();
             d.fresh = f.foe.health.hp == max && f.you.hp == max;
             d.gone = f.collapse.as_ref().is_none_or(|c| !c.active) && fight::fallen_eye(&a.b, 1.0).is_none();
@@ -734,6 +737,13 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
             let eye = to_local(a.b.rd.origin, p.body.eye(1.0));
             let hand = sword::place(eye, sword::view_basis(p.yaw, 0.0), kiln_core::swing::guard()).0;
             d.grip = (g - hand).len();
+            // And a restart with you standing where he gets up.
+            let home = a.b.home;
+            p.body = Body::at(a.ground, home.x, home.y, home.z);
+            p.body.streaming = true;
+            a.tune.apply_to(&mut p.body.tune);
+            fight::restart(&mut a.b, a.ground, &a.tune);
+            for _ in 0..2 { a.step(&mut p, Input::default()); d.stir_on = d.stir_on.max(his_speed(&a.b.rd)); }
             d
         };
         // Both deaths start from fighters loaded fresh, so the comparison is of the collapse itself.
@@ -741,8 +751,9 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
         let d = die(&mut a, &mut you_fall_frames);
         a.b = build(arch, ground, f0, yaw0, &base);
         let again = die(&mut a, &mut Vec::new());
-        let pass = d.down.is_some() && d.restart.is_some() && d.fresh && d.low < 0.4 && d.finite && d.sunk < 0.05 && d.kick < 3.0 && d.cam_jolt < 1.0 && d.gone && d.grip < 0.4 && d.hash == again.hash;
+        let pass = d.down.is_some() && d.restart.is_some() && d.fresh && d.low < 0.4 && d.finite && d.sunk < 0.05 && d.kick < 3.0 && d.cam_jolt < 1.0 && d.gone && d.grip < 0.4 && d.stir < base.fight.walk + 0.5 && d.hash == again.hash;
         println!("{} at zero health you die: {}; your body collapses with no first-tick kick (fastest body gains {:.2} m/s), its head comes to rest {:.2} m above the ground, nothing sinks ({:.3} m), the camera rides it down with a largest frame-to-frame jolt of {:.2} m/s; the fight restarts {} with both at full health, your body back on its feet and the sword in hand ({:.2} m from your guard); two deaths give the same bits ({:08x} / {:08x})", verdict(pass), d.down.map(|t| format!("down at {t:.2} s")).unwrap_or("never down".into()), d.kick, d.low, d.sunk, d.cam_jolt, d.restart.zip(d.down).map(|(r, t)| format!("{:.1} s later", r - t)).unwrap_or("never".into()), d.grip, d.hash, again.hash);
+        println!("      his body on the restart's first two ticks: his centre moves at most {:.2} m/s (his footwork is {:.1}), or {:.2} m/s with you standing where he gets up", d.stir, base.fight.walk, d.stir_on);
         ok &= pass;
     }
 

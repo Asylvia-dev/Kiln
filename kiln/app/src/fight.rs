@@ -47,6 +47,11 @@ pub struct FightTune {
     pub hip_spring: f32,
     pub landing_crouch: f32,
     pub landing_margin: f32,
+    /// Your fall: how tightly the camera follows your head (rad/s), how far above it the view
+    /// settles (m) and over how many seconds.
+    pub fallen_follow: f32,
+    pub fallen_lift: f32,
+    pub fallen_settle: f32,
 }
 
 impl Default for FightTune {
@@ -55,6 +60,7 @@ impl Default for FightTune {
             ai: AiTune::default(), damage: DamageTune::default(), track: Track::default(), walk: 3.0,
             turn_rate: 5.0, stagger_blow: 16.0, stagger_time: 0.55, reel_soft: 0.25, knockback: 0.05,
             restart: 4.0, guard_height: 1.8, hip_spring: 16.0, landing_crouch: 0.2, landing_margin: 0.05,
+            fallen_follow: 12.0, fallen_lift: 0.3, fallen_settle: 0.6,
         }
     }
 }
@@ -835,7 +841,7 @@ pub fn tick(b: &mut Bandit, you: &mut You, ground: &Collision, t: &Tuning, dt: f
             events.extend(more);
         }
         if let Some(c) = fight.collapse.as_mut().filter(|c| c.active) {
-            c.step(dt, ground);
+            c.step(dt, ground, &t.fight);
             // Your feet follow where your body fell, as his do when he reels.
             let centre = c.centre();
             let k = (6.0 * dt).min(1.0);

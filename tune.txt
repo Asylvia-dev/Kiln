@@ -270,3 +270,12 @@ body.landing_crouch = 0.2
 # How much lower than a landing needs the hips go, so a deeper plant finds them ready (m)
 body.landing_margin = 0.05
 
+# How tightly the camera follows your head down when you fall (rad/s)
+fight.fallen_follow = 12
+
+# How far above your fallen head the view settles (m)
+fight.fallen_lift = 0.3
+
+# Seconds the fallen view takes to rise to that height
+fight.fallen_settle = 0.6
+
