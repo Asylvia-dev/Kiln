@@ -4,6 +4,8 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- Press E at Whiterun’s main gate to enter the city. Walk through the Plains District to the market, look up at Dragonsreach, and use the gate to return to the tundra.
+- Save inside Whiterun with F5. F9 or a fresh launch with `--load` restores your spot and heading inside the walls.
 - Walk past the textured lighthouse, boardwalks and houses of Seyda Neen with `--world morrowind`.
 - Explore the wooded shore at the Imperial Prison sewer exit with `--world oblivion`. Both worlds accept `--cell X Y` and use your usual movement controls.
 - Walk through the doors of the Riverwood Trader and Sleeping Giant Inn and return where Skyrim places you outside.

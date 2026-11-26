@@ -109,31 +109,40 @@ impl App {
     /// Dropping the worker joins it, so a queued exterior result cannot reach an interior.
     pub(crate) fn restore(&mut self, next: Save) -> Result<()> {
         let visits = self.visits.as_ref().ok_or("no active place")?;
-        let files = self.files.as_ref().ok_or("no Skyrim world loaded")?;
         visits.validate(&next)?;
-        let w = scene(files, &next, self.initial.radius, true)?;
+        let files = visits.files_for(next.place).clone();
+        let unopposed = visits.unopposed(next.place);
+        let w = scene(&files, &next, self.initial.radius, true)?;
         let ground = Collision::build(&w);
         let mut body = restored_body(&ground, &next)?;
         body.third = self.body.third;
         self.tune.value.apply_to(&mut body.tune);
-        let meshes = visits.targets(files, &next)?;
+        let meshes = visits.targets(&files, &next)?;
         let state = self.state.as_mut().ok_or("place change before window initialization")?;
         let gpu = &mut state.gpu;
         let mut cam = Camera { yaw: next.yaw, pitch: 0.0, pos: body.eye(1.0), fov_y: self.cam.fov_y };
         cam.pos = player_body::first_eye(cam.pos, cam.yaw, cam.pitch);
-        let new_avatar = if body.interior && self.avatar.is_none() {
+        let new_avatar = if unopposed && self.avatar.is_none() {
             Some(IndoorAvatar::load(files.archives(), &ground, &body, &cam, &self.tune.value)?)
         } else { None };
         drop(self.stream.take());
         self.world = None;
         if body.interior {
+            gpu.upload(&w);
+            self.world = Some(w);
+        } else {
+            gpu.clear_static_scene();
+            self.initial.centre = w.centre;
+            let mut uploader = gpu.stream_uploader();
+            gpu.set_chunk(w.centre, uploader.prepare(&w));
+            self.stream = Some(stream::Stream::new(files.clone(), uploader, self.initial));
+        }
+        if unopposed {
             if let Some(b) = self.bandit.take() {
                 let visible = gpu.dynamic_visibility();
                 for id in 0..visible.len() { gpu.set_dynamic_visible(id, false); }
                 self.parked = Some((b, visible));
             }
-            gpu.upload(&w);
-            self.world = Some(w);
             if let Some(mut avatar) = new_avatar {
                 avatar.upload(gpu);
                 self.avatar = Some(avatar);
@@ -144,11 +153,6 @@ impl App {
             if let Some(hud) = &mut self.hud { hud.bars = Default::default(); }
         } else {
             if let Some(a) = &self.avatar { a.hide(gpu); }
-            gpu.clear_static_scene();
-            self.initial.centre = w.centre;
-            let mut uploader = gpu.stream_uploader();
-            gpu.set_chunk(w.centre, uploader.prepare(&w));
-            self.stream = Some(stream::Stream::new(files.clone(), uploader, self.initial));
             if let Some((b, visibility)) = self.parked.take() {
                 for (id, visible) in visibility.into_iter().enumerate() { gpu.set_dynamic_visible(id, visible); }
                 self.bandit = Some(b);
@@ -165,6 +169,7 @@ impl App {
                 b.rd.save_pose();
             }
         }
+        self.files = Some(files);
         gpu.reset_history();
         self.body = body;
         self.cam = cam;
