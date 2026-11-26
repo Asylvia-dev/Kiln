@@ -26,6 +26,84 @@ pub struct Land {
     pub heights: Vec<f32>,
 }
 
+/// A block of one title's exterior. Paths are normalized keys local to this region's install.
+pub struct Region {
+    pub source: Source,
+    pub centre: (i32, i32),
+    pub metres_per_unit: f32,
+    pub cell_units: u32,
+    pub lands: Vec<PaintedLand>,
+    pub placements: Vec<Placement>,
+    pub models: BTreeMap<String, Model>,
+    pub textures: BTreeMap<String, Image>,
+    pub issues: Vec<Issue>,
+}
+
+pub struct PaintedLand {
+    pub grid: Land,
+    pub colors: Vec<[u8; 3]>,
+    /// Water surface in the same native units as the height grid.
+    pub water: Option<f32>,
+    pub patches: Vec<PaintPatch>,
+}
+
+pub struct PaintPatch {
+    /// Southwest vertex in the cell height grid. Adjacent patches share an edge.
+    pub origin: [usize; 2],
+    pub side: usize,
+    pub layers: Vec<PaintLayer>,
+}
+
+pub struct PaintLayer {
+    pub texture: String,
+    /// Final contributions in west-to-east rows from the south, after compositing in title order.
+    pub weights: Vec<f32>,
+}
+
+pub struct Placement {
+    pub reference: u32,
+    pub cell: (i32, i32),
+    pub model: String,
+    pub position: [f32; 3],
+    pub rotation: [f32; 3],
+    pub scale: f32,
+}
+
+pub struct Model {
+    pub shapes: Vec<MeshShape>,
+    pub collision: Vec<[[f32; 3]; 3]>,
+}
+
+pub struct MeshShape {
+    pub name: String,
+    pub vertices: Vec<MeshVertex>,
+    pub indices: Vec<u32>,
+    pub texture: Option<String>,
+    pub alpha_test: Option<f32>,
+    pub two_sided: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct MeshVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    pub color: [u8; 4],
+}
+
+pub struct Image {
+    pub format: crate::dds::Format,
+    pub width: u32,
+    pub height: u32,
+    pub levels: Vec<Vec<u8>>,
+}
+
+pub struct Issue {
+    pub cell: (i32, i32),
+    pub asset: String,
+    pub reason: String,
+}
+
 pub struct Landmark {
     pub reference: u32,
     pub base: String,
