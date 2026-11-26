@@ -12,6 +12,10 @@ pub struct Shape {
     pub uvs: Vec<[f32; 2]>,
     pub colors: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
+    /// Pivot and orientation for camera-facing effect art, in mesh root space.
+    pub billboard: Option<Xf>,
+    /// An animated effect material can be transparent in its dormant bind pose.
+    pub effect_controller: bool,
     /// SSE BSSubIndexTriShape segments, in index offsets. Empty segments keep their slot.
     pub segments: Vec<std::ops::Range<usize>>,
     pub diffuse: Option<String>,
@@ -261,6 +265,16 @@ pub fn skeleton(bytes: &[u8]) -> Result<Vec<Bone>, Eof> {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Mesh, Eof> {
+    parse_shapes(bytes, false)
+}
+
+/// Include translucent effect-shader triangles for the world-space spell pass.
+/// Opaque world loading continues to skip them.
+pub fn parse_effect(bytes: &[u8]) -> Result<Mesh, Eof> {
+    parse_shapes(bytes, true)
+}
+
+fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
     let (blocks, strings) = read_header(bytes)?;
     let mut mesh = Mesh::default();
     for b in &blocks {
@@ -277,9 +291,9 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, Eof> {
     };
 
     // Walk from block 0 (the root node).
-    let mut stack: Vec<(usize, Xf)> = vec![(0, Xf::ID)];
+    let mut stack = vec![(0, Xf::ID, None)];
     let mut seen = vec![false; blocks.len()];
-    while let Some((bi, parent)) = stack.pop() {
+    while let Some((bi, parent, billboard)) = stack.pop() {
         if bi >= blocks.len() || seen[bi] {
             continue;
         }
@@ -309,7 +323,8 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, Eof> {
             }
             for ch in children {
                 if ch >= 0 {
-                    stack.push((ch as usize, xf));
+                    let facing = if effect_art && b.kind == "NiBillboardNode" { Some(xf) } else { billboard };
+                    stack.push((ch as usize, xf, facing));
                 }
             }
         } else if b.kind == "BSTriShape" || b.kind == "BSSubIndexTriShape" || b.kind == "BSMeshLODTriShape" || b.kind == "BSDynamicTriShape" {
@@ -327,7 +342,7 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, Eof> {
             let ntri = c.u16()? as usize;
             let nvert = c.u16()? as usize;
             let data_size = c.u32()? as usize;
-            let mut shape = Shape { name: name_of(av.name), ..Default::default() };
+            let mut shape = Shape { name: name_of(av.name), billboard, ..Default::default() };
             if data_size > 0 {
                 let stride = ((desc & 0xf) * 4) as usize;
                 let vdata = c.bytes(nvert * stride)?;
@@ -381,7 +396,7 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, Eof> {
                     continue;
                 }
             }
-            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set)? {
+            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
                 continue;
             }
             finish(&mut shape);
@@ -401,12 +416,12 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, Eof> {
             c.u8()?; // material needs update
             let shader = c.i32()?;
             let alpha = c.i32()?;
-            let mut shape = Shape { name: name_of(av.name), ..Default::default() };
+            let mut shape = Shape { name: name_of(av.name), billboard, ..Default::default() };
             if !tri_shape_data(&blocks, data, &xf, &mut shape)? {
                 bump(&mut mesh.skipped, "NiTriShape without data");
                 continue;
             }
-            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set)? {
+            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
                 continue;
             }
             finish(&mut shape);
@@ -732,7 +747,7 @@ fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape) -> R<
 }
 
 /// Reads the shader (diffuse texture, two-sidedness) and alpha settings. False = don't draw this shape.
-fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skipped: &mut HashMap<&'static str, usize>, texture_set: &dyn Fn(i32) -> Vec<String>) -> R<bool> {
+fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skipped: &mut HashMap<&'static str, usize>, texture_set: &dyn Fn(i32) -> Vec<String>, effect_art: bool) -> R<bool> {
     match usize::try_from(shader).ok().and_then(|i| blocks.get(i)) {
         Some(sb) if sb.kind == "BSLightingShaderProperty" => {
             let mut sc = Cur::new(sb.data);
@@ -765,8 +780,27 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             shape.mat = Material { flags1: f1, flags2: f2, uv_offset, uv_scale, emissive, emissive_mult, alpha, glossiness, specular, specular_strength, shader_type };
         }
         Some(sb) if sb.kind == "BSEffectShaderProperty" => {
-            bump(skipped, "effect shader");
-            return Ok(false);
+            if !effect_art {
+                bump(skipped, "effect shader");
+                return Ok(false);
+            }
+            // nif.xml BSEffectShaderProperty, SSE. Animated controllers are separate blocks.
+            let mut sc = Cur::new(sb.data);
+            sc.i32()?; // name
+            let extra = sc.u32()? as usize;
+            sc.skip(extra * 4)?;
+            shape.effect_controller = sc.i32()? >= 0;
+            shape.mat.flags1 = sc.u32()?;
+            shape.mat.flags2 = sc.u32()?;
+            shape.mat.uv_offset = [sc.f32()?, sc.f32()?];
+            shape.mat.uv_scale = [sc.f32()?, sc.f32()?];
+            let source = sc.sized_string()?;
+            shape.diffuse = (!source.is_empty()).then_some(source);
+            sc.skip(4 + 16)?; // clamp, lighting influence, angle and opacity falloff
+            shape.mat.emissive = sc.vec3()?;
+            shape.mat.alpha = sc.f32()?;
+            shape.mat.emissive_mult = sc.f32()?;
+            shape.two_sided = true;
         }
         _ => {
             bump(skipped, "no lighting shader");
