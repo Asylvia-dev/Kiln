@@ -203,8 +203,21 @@ impl App {
         check(stream.resident().iter().any(|t| t.centre == cell) && self.ground.terrain(feet.x, feet.z).is_some(),
             "Tamriel did not restore the resident door tile and its LAND")?;
         let gpu = &self.state.as_ref().ok_or("missing exterior renderer")?.gpu;
+        let b = self.bandit.as_ref().ok_or("Tamriel yard bandit was not restored")?;
+        // A fighting bandit owns its animated geometry and weapon; the stationary
+        // road bystander has its skinned meshes registered directly on Bandit.
+        let ids = if let Some(f) = &b.fight {
+            f.draw(&b.rd, gpu, &b.sword_mesh, 1.0);
+            &f.foe.sword_ids
+        } else {
+            let pose = b.rd.bone_world(&b.ch, 1.0);
+            for (part, &id) in b.ids.iter().enumerate() {
+                gpu.update_dynamic(id, &b.ch.skin(part, &pose), b.rd.model());
+            }
+            &b.ids
+        };
         let visible = gpu.dynamic_visibility();
-        check(!gpu.interior_only() && self.bandit.as_ref().is_some_and(|b| b.ids.iter().any(|&i| visible.get(i) == Some(&true))),
+        check(!gpu.interior_only() && ids.iter().any(|&i| visible.get(i) == Some(&true)),
             "Tamriel did not restore the exterior renderer and visible yard bandit")?;
         let frame = gpu.capture(&self.cam, 320, 180);
         let foreground: HashSet<_> = frame.chunks_exact(4).skip(320 * 90).map(|p| [p[0]/8, p[1]/8, p[2]/8]).collect();

@@ -27,7 +27,7 @@ The deferred light pass takes the resolved XCLL/LTMP ambient RGB, directional RG
 
 E picks the nearest eligible visible triangle within two metres of the eye. Pickup removes the exact instance from the draw batches, collision and activation targets. English FULL strings name the item. I browses the carried stacks. F5 and F9 write and restore `%USERPROFILE%\Kiln-data\saves\quicksave.kiln`. `--load <file>` also restores a save at launch. Each v1 stack records its original placement, base and quantity. The app verifies these against the installed master before applying a load. Pose uses render-space metres and camera yaw in radians.
 
-`--interior-trip --shot shots/interiors-trader.png` walks from Riverwood's road, takes the Trader's Iron Mace, returns to Tamriel and saves. The writer exits before a fresh reader starts with `--load`. The reader checks the outdoor pose and re-enters the room to check inventory and world geometry.
+`--interior-trip --shot shots/interiors-trader.png` walks from Riverwood's road, takes the Trader's Iron Mace, returns to Tamriel and saves. The writer exits before a fresh reader starts with `--load`. The reader checks the outdoor pose and re-enters the room to check inventory and world geometry. Matched GPU captures check that the mace disappears from view. F5 and F9 exercise an isolated slot. A third process starts directly in the saved room, holds its footing and walks back outside. Passing gate runs clean up their own saves. The screenshot command retains the outdoor save for play.
 
 ## Installed TES3 and TES4 exterior checks
 

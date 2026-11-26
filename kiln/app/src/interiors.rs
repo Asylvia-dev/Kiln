@@ -143,4 +143,3 @@ pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32, streaming: boo
         else { files.load_static(cell.0, cell.1, radius) }
     }
 }
-
