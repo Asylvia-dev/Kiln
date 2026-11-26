@@ -67,7 +67,7 @@ fn compact_slots_do_not_change_precedence_or_master_indices() {
     assert_eq!(id(0x0323_4567), 0x0323_4567);
     assert!(order.resolve(5, 0).unwrap().is_none());
     assert!(order.resolve(5, 0x0000_1000).is_err());
-    assert!(order.resolve(5, 0x0400_0abc).is_err());
+    assert_eq!(id(0x0400_0abc), 0x0300_0abc);
 }
 
 #[test]

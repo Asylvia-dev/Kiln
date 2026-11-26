@@ -382,10 +382,9 @@ impl LoadOrder {
             if raw < 0x800 || (local < 0x800 && (entry.header.version < 1.71 || entry.header.masters.is_empty())) {
                 0 // hardcoded forms in the game master
             } else {
-                *entry
-                    .origins
-                    .get(slot)
-                    .ok_or_else(|| EsmError(format!("{}: {raw:08X} exceeds MAST/self table", entry.header.name)))?
+                // xEdit's FixedFormID clamps excess file indices to self. The shipped
+                // Skyrim.esm contains these too (for example raw 0123C00E, with no MAST).
+                entry.origins[slot.min(entry.header.masters.len())]
             };
         Self::owned_form(&self.plugins[owner], local).map(Some)
     }
