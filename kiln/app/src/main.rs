@@ -1,6 +1,7 @@
 //! Kiln: runs the user's own Skyrim install on a new engine.
 //!   kiln-app [--data <Skyrim\Data>] [--cell X Y] [--radius N] [--spawn x z]
 //!   kiln-app --shot out.png [--top] [--cam x y z yawDeg pitchDeg]   offscreen frame, for checks
+//!   kiln-app --world morrowind|oblivion [--cell X Y] [--shot out.png | --check-textures]
 //!   kiln-app --walk [--shot out.png]                                scripted movement test
 //!   kiln-app --seyda-neen-walk | --imperial-sewer-walk [--data DIR]   installed TES3/TES4 walks
 //!   kiln-app --road-crossing                                        Riverwood to Honningbrew boundary check
@@ -35,6 +36,8 @@ mod jump_cut_check;
 mod magic_check;
 mod magic_data;
 mod exterior_walk;
+mod province;
+mod province_scene;
 mod road_crossing;
 mod road_trip;
 mod whiterun;
@@ -96,6 +99,8 @@ struct Args {
     cam: Option<[f32; 5]>,
     walk: bool,
     exterior: Option<kiln_formats::exterior::Source>,
+    world: Option<kiln_formats::exterior::Source>,
+    check_textures: bool,
     road_crossing: bool,
     road_play: bool,
     whiterun_play: bool,
@@ -123,6 +128,7 @@ fn args() -> Args {
     let mut a = Args {
         cell: (5, -11), radius: 3, spawn: (328.0, 665.0),
         data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
+        world: None, check_textures: false,
         road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
@@ -139,6 +145,17 @@ fn args() -> Args {
             "--shot" => { a.shot = v.get(i + 1).cloned(); i += 1; }
             "--top" => a.top = true,
             "--cam" => { a.cam = Some([num(i + 1), num(i + 2), num(i + 3), num(i + 4), num(i + 5)]); i += 5; }
+            "--world" => {
+                use kiln_formats::exterior::Source;
+                a.world = match v.get(i + 1).map(String::as_str) {
+                    Some("morrowind") => Some(Source::Morrowind),
+                    Some("oblivion") => Some(Source::Oblivion),
+                    Some("skyrim") => None,
+                    _ => { eprintln!("--world requires skyrim, morrowind or oblivion"); std::process::exit(2); }
+                };
+                i += 1;
+            }
+            "--check-textures" => a.check_textures = true,
             "--walk" => a.walk = true,
             "--seyda-neen-walk" => a.exterior = Some(kiln_formats::exterior::Source::Morrowind),
             "--imperial-sewer-walk" => a.exterior = Some(kiln_formats::exterior::Source::Oblivion),
@@ -191,7 +208,13 @@ fn args() -> Args {
         }
         i += 1;
     }
-    if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
+    if let Some(source) = a.world {
+        if !v.iter().any(|s| s == "--cell") { a.cell = province::start_cell(source); }
+        if a.shot.is_some() { a.frames.get_or_insert(2); a.live_shot = true; }
+    } else if a.check_textures {
+        eprintln!("--check-textures requires --world morrowind or oblivion");
+        std::process::exit(2);
+    } else if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
     else if a.whiterun_bench { a.cell = (6, -3); a.radius = 1; }
     else if a.road_trip { a.cell = (5, -11); a.radius = 3; }
     else if a.road_play || a.road_bench { a.cell = (6,-9); a.radius = 1; }
@@ -413,7 +436,10 @@ fn main() {
         }
         return;
     }
-    let data = world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA.");
+    let data = match a.world {
+        Some(source) => province::data_dir(source, a.data.clone()),
+        None => world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA."),
+    };
     println!("kiln: reading {}", data.display());
     if a.whiterun_view {
         let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-view.png"));
@@ -492,7 +518,7 @@ fn main() {
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
     let play_shot = a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.magic || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
-    let files = (live || region_play).then(|| world::WorldFiles::open(&data).expect("index Skyrim exterior"));
+    let files = (a.world.is_none() && (live || region_play)).then(|| world::WorldFiles::open(&data).expect("index Skyrim exterior"));
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
         let (centre, feet, yaw) = region_routes::player_start(files.as_ref().unwrap(), region).unwrap_or_else(|e| {
             eprintln!("Could not start a crossing in region {region:?}: {e}");
@@ -521,18 +547,27 @@ fn main() {
             road_crossing::RoadReplay::new(index).expect("record reference walk")
         })
     } else { None };
-    let w = if live {
-        files.as_ref().unwrap().load_start(a.cell.0, a.cell.1, a.radius)
+    let mut province_start = None;
+    let w = if let Some(source) = a.world {
+        let (w, start) = province::load(source, &data, a.cell, a.check_textures).unwrap_or_else(|e| {
+            eprintln!("FAIL {} at {:?}: {e}", source.edition(), a.cell); std::process::exit(1);
+        });
+        province_start = Some(start);
+        w
+    } else if live {
+        files.as_ref().unwrap().load_start(a.cell.0, a.cell.1, a.radius).expect("load world")
     } else {
-        world::load(&data, a.cell.0, a.cell.1, a.radius)
-    }.expect("load world");
+        world::load(&data, a.cell.0, a.cell.1, a.radius).expect("load world")
+    };
     println!("kiln: {}", w.stats);
     let t = std::time::Instant::now();
     let ground = Collision::build(&w);
     println!("kiln: collision: {} triangles in {:?}", ground.triangle_count(), t.elapsed());
     if let Some(r) = replay.as_mut().filter(|_| a.static_bench) { r.static_baseline(); }
     let route_start = if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
-    let body = if a.road_play || a.road_bench {
+    let mut body = if let Some(start) = &province_start {
+        Body::spawn(&ground, start.x, start.z)
+    } else if a.road_play || a.road_bench {
         let at = replay.as_ref().map(|r| r.spawn()).unwrap_or_else(road_crossing::road_spawn);
         Body::at(&ground, at.x, at.y, at.z)
     } else if let Some((feet, _)) = route_start {
@@ -543,6 +578,12 @@ fn main() {
         std::process::exit(1);
     }
 
+    if a.check_textures {
+        if let Err(e) = province::walk(a.world.unwrap(), a.cell, &ground, &mut body, province_start.as_ref().unwrap().yaw) {
+            eprintln!("FAIL {e}"); std::process::exit(1);
+        }
+        return;
+    }
     if a.magic {
         magic_check::run(&data, &w, &ground, body.feet(1.0)).expect("Riverwood magic check");
         return;
@@ -1295,11 +1336,12 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
-    let start_yaw = if let Some(r) = &replay { r.heading() }
+    let start_yaw = if let Some(start) = &province_start { start.yaw }
+        else if let Some(r) = &replay { r.heading() }
         else if let Some((_, yaw)) = route_start { yaw }
         else if a.road_play { road_crossing::road_yaw() }
         else { start_yaw(&w, body.feet(1.0)) };
-    let mut cam = Camera { pos: body.feet(1.0) + Vec3::Y * EYE, yaw: start_yaw, pitch: -0.05, fov_y: 70f32.to_radians() };
+    let mut cam = Camera { pos: body.feet(1.0) + Vec3::Y * EYE, yaw: start_yaw, pitch: province_start.as_ref().map_or(-0.05, |s| s.pitch), fov_y: 70f32.to_radians() };
     if let Some(c) = a.cam {
         cam.pos = Vec3::new(c[0], c[1], c[2]);
         cam.yaw = c[3].to_radians();
@@ -1320,6 +1362,7 @@ fn main() {
     if a.road_bench { body.tune = DEFAULTS; }
     // The bandit, three metres in front of you, facing you.
     let bandit = (|| {
+        if a.world.is_some() { return None; }
         let arch = kiln_formats::bsa::Archives::open_data_dir(&data).ok()?;
         let ch = body::Character::load(&arch, SKELETON, &BANDIT).ok()?;
         let rag = kiln_formats::nif::ragdoll(&arch.read(SKELETON).ok()??).ok()?;
@@ -1345,7 +1388,7 @@ fn main() {
         });
         Some(Bandit { ch, rag, rd, ids: Vec::new(), home, yaw, sword, carry: sword::Carry::default(), sword_mesh, sword_ids: Vec::new(), player, fight })
     })();
-    if bandit.is_none() {
+    if a.world.is_none() && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
     }
     let initial_pose = bandit.as_ref().map_or_else(guard_pose, |b| {
@@ -1362,7 +1405,7 @@ fn main() {
         frames: 0, fps_frames: 0, fps_t: 0.0, max_frames: a.frames, jump_queued: false,
         bandit, tune, tune_poll: 0.0, hit_queued: None, reset_queued: false,
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
-        sounds: kiln_formats::bsa::Archives::open_data_dir(&data).ok().map(|arch| audio::Sounds::load(&arch)),
+        sounds: a.world.is_none().then(|| kiln_formats::bsa::Archives::open_data_dir(&data).ok()).flatten().map(|arch| audio::Sounds::load(&arch)),
         noise: 0, swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(),
         last_pose: initial_pose, hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, hud: None,
     };
@@ -1954,13 +1997,14 @@ impl ApplicationHandler for App {
         let mut gpu = Gpu::new(&adapter, config.format);
         self.hud = Some(hud::Hud::new(&gpu.device, config.format));
         surface.configure(&gpu.device, &config);
-        let files = self.files.take().expect("exterior files");
+        let files = self.files.take();
         let mut uploader = gpu.stream_uploader();
-        {
-            let w = self.world.take().expect("initial exterior");
-            gpu.set_chunk(self.initial.centre, uploader.prepare(&w));
-        }
+        let w = self.world.take().expect("initial exterior");
+        if files.is_some() { gpu.set_chunk(self.initial.centre, uploader.prepare(&w)); }
+        else { gpu.upload(&w); }
+        drop(w);
         if self.static_bench {
+            let files = files.expect("Skyrim replay needs exterior files");
             let replay = self.replay.as_ref().expect("preloaded replay");
             let mut loaded = vec![self.initial.centre];
             for tile in self.initial.along(replay.path(), stream::spawn_velocity(self.cam.yaw)) {
@@ -1973,7 +2017,7 @@ impl ApplicationHandler for App {
             }
             assert!(loaded.contains(&replay.incoming_tile()), "preloaded route is missing its destination tile");
             println!("kiln: preloaded route tiles {loaded:?}");
-        } else {
+        } else if let Some(files) = files {
             let mut stream = stream::Stream::new(files, uploader, self.initial);
             // Let the first neighbouring tile prepare while characters and the first frame upload.
             let p = self.body.cur;

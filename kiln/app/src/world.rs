@@ -649,7 +649,7 @@ impl Surface {
 
 /// Box-filtered mips for an uncompressed 4-byte texture that ships without them (the object LOD
 /// atlas), so it doesn't shimmer at a distance.
-fn mip_chain(levels: &mut Vec<Vec<u8>>, w: u32, h: u32) {
+pub(crate) fn mip_chain(levels: &mut Vec<Vec<u8>>, w: u32, h: u32) {
     let (mut w, mut h) = (w as usize, h as usize);
     while w > 1 || h > 1 {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));

@@ -20,9 +20,11 @@ echo "== walk test"; bash kiln/build.sh build --release -p kiln-app
 echo "== Morrowind GOTY (Steam), Seyda Neen lighthouse"
 bash kiln/build.sh run --release -p kiln-formats --example tes3_probe -- "$MW"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$MW" --seyda-neen-walk
+"$CARGO_TARGET_DIR/release/kiln-app" --world morrowind --data "$MW" --check-textures
 echo "== Oblivion Remastered (Steam classic data), Imperial Prison sewer exit"
 bash kiln/build.sh run --release -p kiln-formats --example tes4_probe -- "$OB"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$OB" --imperial-sewer-walk
+"$CARGO_TARGET_DIR/release/kiln-app" --world oblivion --data "$OB" --check-textures
 echo "== road crossing"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --road-crossing
 echo "== the whole road: Riverwood to Honningbrew Meadery and back, three times, through the streaming worker"
