@@ -2,6 +2,22 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — The bandit fights with the player's own sword system
+
+- **The same machinery, an AI on the inputs.** He has the core's movement for his feet, the installed clips through a second `PlayerBody` in the bandit's armour, the same `Swing` state machine and a second physical `Sword` in the same physics world. His mind (`core/src/ai.rs`) only presses, releases and blocks, as a mouse would. A separate enemy combat system would drift from the player's in feel and in physics.
+- **What we took from For Honor, Bannerlord, Kingdom Come and Chivalry 2.** This comes from those games' public descriptions and design talks, not from their code:
+  - Attacks have a readable wind-up of their own length, 0.3–0.54 s here. For Honor and Chivalry 2 both make the wind-up phase the thing you read.
+  - He perceives your swing about 0.22 s late. Bannerlord and For Honor tune bot difficulty by decision delay and defend probability, never by perfect reads.
+  - His defence is a roll: block about half, step back from a fifth, miss the rest. Bannerlord's skill-scaled block chance, including picking the wrong answer, is the model.
+  - He holds a fighting distance, drifts sideways and steps in during the wind-up, as Bannerlord and KCD fighters keep spacing.
+  - He rests between attacks and punishes openings (a stopped or missed swing, a stagger) with a quicker wind-up. For Honor's punishes and KCD's pacing are the model.
+  - Every value is in `tune.txt` under `bandit.*`.
+- **A powered ragdoll that tracks the clip, drawn from the clip while he is steady.** His physical body follows the animated pose through stiffer drives (`Ragdoll::track`), so blades meet the body he shows. A blow softens the drives as before. The drawn body blends to the physical one while he is soft, so a stagger reads through physics, and fully when he dies limp. Drawing the ragdoll at all times put 18 capsules' lag and foot slide on screen during every cut.
+- **The player's body is kinematic capsules.** Copies of his own capsules follow your drawn skeleton by velocity. That gives his blade something to land on without simulating the player's body. Your sword already lived in his world, so blade-on-blade contact is one more pair.
+- **One damage rule.** Damage is impulse above a floor, times a zone multiplier (head 1.7, torso 1, leg 0.7, arm 0.6, hand 0.35), capped per blow. It is latched per strike so a blade resting on a body counts once. A blow of 16 N·s or a heavy staggers either fighter. At zero health the fight restarts 4 s later.
+- **Measured:** at 1.45 m his cuts and overheads meet a raised guard. From 1.2 m in, a downward cut or overhead can pass it, and a thrust slips under a high guard. His strike distance is therefore 1.45 m and thrusts are 12% of his attacks.
+- **No pathfinding yet.** He walks straight at you, so a fence between you stops him. The scripted fights are staged along open ground.
+
 ## 2026-11-25 — Preserve the farm and castle between the near cells and the horizon
 
 From Honningbrew the farmhouse roof was visible while its fence, crops and the painted ground beneath it disappeared. Retain reduced material detail for those source placements and share their geometry across regions. Store the original LAND paint and colour in compact controls so the eye can move across the province without loading a full-detail neighborhood for each visible field. Use the authored horizon atlas beyond the distance where the ground tiles read.

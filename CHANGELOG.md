@@ -2,6 +2,16 @@
 
 What changed for someone playing, newest first. One line per change, in a player's words.
 
+## 2026-11-26
+
+- The bandit fights back. He closes in, circles at sword's length and attacks with the same cuts, thrust and overhead as you. Each attack has a wind-up you can read, and its direction and timing vary.
+- He raises his guard against some of your swings and steps back from others. When your swing is stopped or misses, he presses in.
+- His blade stops on your raised guard and on scenery, just as yours does.
+- A hard blow or an overhead staggers him through his body, and he gathers himself before he fights on. A hard blow staggers you too.
+- Health for both of you: a blow costs more the harder it lands, and most on the head. At zero health the fallen fighter goes down, and the fight starts over a few seconds later. R restarts it at once.
+- Two thin health bars, yours at the bottom and his at the top, appear only while you fight.
+- New fight settings in `tune.txt`: the bandit's reactions, guard and wind-up times, health and damage.
+
 ## 2026-11-25
 
 - From the Honningbrew road you can see the farm fences, planted ground and individual pines below Whiterun, the pitched upper roofs of Dragonsreach, and banks of cloud along the mountain skyline.
