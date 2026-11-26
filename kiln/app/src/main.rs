@@ -2,6 +2,7 @@
 //!   kiln-app [--data <Skyrim\Data>] [--cell X Y] [--radius N] [--spawn x z]
 //!   kiln-app --shot out.png [--top] [--cam x y z yawDeg pitchDeg]   offscreen frame, for checks
 //!   kiln-app --walk [--shot out.png]                                scripted movement test
+//!   kiln-app --seyda-neen-walk | --imperial-sewer-walk [--data DIR]   installed TES3/TES4 walks
 //!   kiln-app --road-crossing                                        Riverwood to Honningbrew boundary check
 //!   kiln-app --road-play                                            walk the streamed road yourself
 //!   kiln-app --whiterun-play                                        walk the approach facing Whiterun
@@ -27,6 +28,7 @@ mod audio;
 mod block_check;
 mod carry_check;
 mod jump_cut_check;
+mod exterior_walk;
 mod road_crossing;
 mod whiterun;
 mod regions;
@@ -82,6 +84,7 @@ struct Args {
     top: bool,
     cam: Option<[f32; 5]>,
     walk: bool,
+    exterior: Option<kiln_formats::exterior::Source>,
     road_crossing: bool,
     road_play: bool,
     whiterun_play: bool,
@@ -102,7 +105,7 @@ fn args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args {
         cell: (5, -11), radius: 3, spawn: (328.0, 665.0),
-        data: None, shot: None, top: false, cam: None, walk: false,
+        data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
         road_crossing: false, road_play: false, road_bench: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
@@ -120,6 +123,8 @@ fn args() -> Args {
             "--top" => a.top = true,
             "--cam" => { a.cam = Some([num(i + 1), num(i + 2), num(i + 3), num(i + 4), num(i + 5)]); i += 5; }
             "--walk" => a.walk = true,
+            "--seyda-neen-walk" => a.exterior = Some(kiln_formats::exterior::Source::Morrowind),
+            "--imperial-sewer-walk" => a.exterior = Some(kiln_formats::exterior::Source::Oblivion),
             "--road-crossing" => a.road_crossing = true,
             "--road-play" => a.road_play = true,
             "--whiterun-play" => a.whiterun_play = true,
@@ -377,6 +382,13 @@ impl Body {
 fn main() {
     let started = std::time::Instant::now();
     let mut a = args();
+    if let Some(source) = a.exterior {
+        if let Err(e) = exterior_walk::run(source, a.data, a.shot) {
+            eprintln!("FAIL {} exterior walk: {e}", source.edition());
+            std::process::exit(1);
+        }
+        return;
+    }
     let data = world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA.");
     println!("kiln: reading {}", data.display());
     if a.whiterun_view {

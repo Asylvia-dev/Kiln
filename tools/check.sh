@@ -8,6 +8,8 @@ set -e
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TEMP:-/tmp}/kiln-target}"
 DATA="${SKYRIM_DATA:-E:/SteamLibrary/steamapps/common/Skyrim Special Edition/Data}"
+MW="${MORROWIND_DATA:-E:/SteamLibrary/steamapps/common/Morrowind/Data Files}"
+OB="${OBLIVION_DATA:-E:/SteamLibrary/steamapps/common/Oblivion Remastered/OblivionRemastered/Content/Dev/ObvData/Data}"
 
 echo "== tripwires"; bash tools/tripwires.sh
 echo "== core tests"; bash kiln/build.sh test
@@ -15,6 +17,12 @@ echo "== core tests"; bash kiln/build.sh test
 echo "== format probe"; bash kiln/build.sh run --release -p kiln-formats --example probe -- "$DATA" 5 -11
 echo "== walk test"; bash kiln/build.sh build --release -p kiln-app
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --walk
+echo "== Morrowind GOTY (Steam), Seyda Neen lighthouse"
+bash kiln/build.sh run --release -p kiln-formats --example tes3_probe -- "$MW"
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$MW" --seyda-neen-walk
+echo "== Oblivion Remastered (Steam classic data), Imperial Prison sewer exit"
+bash kiln/build.sh run --release -p kiln-formats --example tes4_probe -- "$OB"
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$OB" --imperial-sewer-walk
 echo "== road crossing"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --road-crossing
 echo "== all Tamriel exterior regions"
