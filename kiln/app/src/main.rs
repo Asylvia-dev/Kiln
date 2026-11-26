@@ -3,6 +3,7 @@
 //!   kiln-app --shot out.png [--top] [--cam x y z yawDeg pitchDeg]   offscreen frame, for checks
 //!   kiln-app --world morrowind|oblivion [--cell X Y] [--shot out.png | --check-textures]
 //!   kiln-app --interior-trip [--shot shots/trader.png]               Riverwood door, pickup and fresh-process reload
+//!   kiln-app --whiterun-trip [--shot shots/whiterun-plains.png]      walk the gate, market and cold-load return
 //!   kiln-app --load <file>                                          resume a Kiln save
 //!   kiln-app --walk [--shot out.png]                                scripted movement test
 //!   kiln-app --seyda-neen-walk | --imperial-sewer-walk [--data DIR]   installed TES3/TES4 walks
@@ -61,6 +62,7 @@ mod hud;
 mod save;
 mod interiors;
 mod interior_trip;
+mod whiterun_trip;
 mod ragdoll;
 mod sword;
 mod tuning;
@@ -146,6 +148,9 @@ fn args() -> Args {
     while i < v.len() {
         match v[i].as_str() {
             "--load" => { a.load = Some(v.get(i + 1).filter(|s| !s.starts_with("--")).unwrap_or_else(|| { eprintln!("--load requires a save file"); std::process::exit(2) }).into()); i += 1; }
+            "--whiterun-trip" => a.trip = Some(interior_trip::Phase::CityParent),
+            "--whiterun-trip-enter" => a.trip = Some(interior_trip::Phase::CityEnter),
+            "--whiterun-trip-return" => a.trip = Some(interior_trip::Phase::CityReturn),
             "--interior-trip" => a.trip = Some(interior_trip::Phase::Parent),
             "--interior-trip-write" => a.trip = Some(interior_trip::Phase::Write),
             "--interior-trip-read" => a.trip = Some(interior_trip::Phase::Read),
@@ -232,7 +237,8 @@ fn args() -> Args {
     } else if a.check_textures {
         eprintln!("--check-textures requires --world morrowind or oblivion");
         std::process::exit(2);
-    } else if a.trip.is_some() { a.cell = (5, -11); a.radius = 1; }
+    } else if a.trip == Some(interior_trip::Phase::CityEnter) { a.cell = whiterun_trip::START_CELL; a.radius = 1; }
+    else if a.trip.is_some() { a.cell = (5, -11); a.radius = 1; }
     else if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
     else if a.whiterun_bench { a.cell = (6, -3); a.radius = 1; }
     else if a.road_trip { a.cell = (5, -11); a.radius = 3; }
@@ -542,6 +548,10 @@ fn main() {
         interior_trip::launch(&data, a.shot.as_deref()).unwrap_or_else(|e| { eprintln!("FAIL interior trip: {e}"); std::process::exit(1) });
         return;
     }
+    if a.trip == Some(interior_trip::Phase::CityParent) {
+        whiterun_trip::launch(&data, a.shot.as_deref()).unwrap_or_else(|e| interiors::start_error("finish Whiterun trip", e));
+        return;
+    }
     let loaded = a.load.as_deref().map(save::Save::read).transpose().unwrap_or_else(|e| {
         eprintln!("Could not read Kiln save: {e}"); std::process::exit(1)
     });
@@ -611,7 +621,8 @@ fn main() {
     let route_start = if a.trip == Some(interior_trip::Phase::Write) {
         let wp = &road_trip::ROUTE[0];
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
-    } else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
+    } else if a.trip == Some(interior_trip::Phase::CityEnter) { Some(whiterun_trip::player_start(&ground)) }
+    else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
     let mut body = if let Some(saved) = &loaded {
         interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
