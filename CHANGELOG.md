@@ -4,7 +4,7 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
-- The whole road holds under your feet: from Riverwood over the bridge, down the switchbacks and along the river to the steps of Honningbrew Meadery's door, and home again, walking or sprinting, three round trips in one session. `--road-trip-bench` replays three round trips in the game window.
+- Launch with `--road-trip-bench` to watch three round trips from Riverwood over the bridge to the steps of Honningbrew Meadery's door and home, walking and sprinting, on ground that streams in as you go.
 
 ## 2026-11-25
 

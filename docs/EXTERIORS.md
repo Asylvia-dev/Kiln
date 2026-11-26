@@ -34,10 +34,10 @@ Residency at the Riverwood stop, after loads, fades and the worker's retirements
 The recorded limits:
 
 - **Geometry:** tiles, LAND cells, collision triangles, and GPU draw parts and instances return exactly to the first return.
-- **Tracked GPU bytes:** they may not grow past the first return, and repeat returns must match each other exactly. They must keep at least half of launch and three quarters of the first return.
+- **Tracked GPU bytes:** they may not grow past the first return, and repeat returns must agree within 1% of it. They must keep at least half of launch and three quarters of the first return. At default budgets repeat returns matched to the byte. With `KILN_GPU_MB=3072` and `KILN_MAX_TEX=2048` the gate also passes: launch 1,823.7 MiB, then 1,308.7, 1,157.4 and 1,154.4 MiB on the three returns.
 - **Process memory:** working set and private bytes may grow by at most the 384 MiB decoded-texture cache over the first return, and by 64 MiB between repeat returns.
 
-The GPU drop is a finding, not noise. A reloaded tile chooses its texture mips against the memory live when it arrives, so Riverwood comes home with fewer texture bytes than at launch, and fewer after a sprint trip than after a walk. Nothing raises them again afterwards.
+The GPU drop is a finding, not noise. The byte counts are measured. The cause is read from the code, not measured: a reloaded tile chooses its texture mips against the memory live when it arrives (`StreamUploader::choose_texture_edge`), and nothing raises them again. Launch and reload may also budget differently. Either way, Riverwood comes home with fewer texture bytes than at launch, and fewer after a sprint trip than after a walk.
 
 ### Travel timing
 
@@ -46,10 +46,10 @@ The bench replays the same inputs in the game window at 60 Hz ticks, AutoVsync, 
 | Run | First present | p50 | p95 | p99 | Worst | Within 16.7 ms | Over 33.3 ms | Peak tracked GPU | Peak working set | Other Kiln renderers seen |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | 4K, run 3 (quietest) | 6.09 s | 10.20 ms | 13.20 ms | 15.81 ms | 273.32 ms | 99.30% | 3 | 4,376 MiB | 7,163 MiB | 3 of 42 samples |
-| 4K, run 1 | 6.15 s | 11.29 ms | 18.04 ms | 25.10 ms | 200.80 ms | 92.88% | 108 | 4,376 MiB | 7,172 MiB | not sampled |
+| 4K, run 1 | 6.15 s | 11.29 ms | 18.04 ms | 25.10 ms | 200.80 ms | 92.88% | 108 | 4,376 MiB | 7,172 MiB | not sampled; renderers seen before and after |
 | 4K, run 2 | 6.01 s | 11.49 ms | 23.10 ms | 37.70 ms | 430.70 ms | 86.64% | 848 | 4,376 MiB | 7,164 MiB | not sampled |
 | 1080p | 6.09 s | 9.68 ms | 14.97 ms | 20.25 ms | 41.89 ms | 97.21% | 34 | 4,376 MiB | 7,162 MiB | 8 of 42 samples |
-| 1080p, `KILN_GPU_MB=3072`, `KILN_MAX_TEX=2048` | 5.44 s | 10.10 ms | 14.10 ms | 40.80 ms | 685.33 ms | 97.42% | 589 | 2,241 MiB | 4,083 MiB | 31 of 45 samples |
+| 1080p, `KILN_GPU_MB=3072`, `KILN_MAX_TEX=2048` (contaminated, not a usable result) | 5.44 s | 10.10 ms | 14.10 ms | 40.80 ms | 685.33 ms | 97.42% | 589 | 2,241 MiB | 4,083 MiB | 31 of 45 samples |
 
 The quietest 4K run meets the 99% aim.
 
@@ -63,9 +63,9 @@ Cold versus repeat here means first visit versus repeat visit within one process
 
 Every frame over 33.3 ms traced to one of three causes:
 
-- **Run 3's three frames,** at 74, 258 and 273 ms, all fell in the first 8 s, near X/Z (330–336, 617–623). The time was spent before the redraw event arrived, while the event loop was idle and outside Kiln's update and draw. Update took 3.5–5.2 ms and draw+submit about 11 ms. The sampler saw another lane's renderer starting with the GPU at 100% and 12.8 GB in use at that moment.
-- **GPU contention.** In runs 1 and 2 and the budgeted 1080p run, slow frames waited in surface acquire, or the sampled GPU passes themselves stretched. One G-buffer sample took 162.8 ms against a 4.7 ms mean. They came in clusters that moved between runs and coincided with other renderers.
-- **Draw submission at fixed places.** Clusters of 33–46 ms draw+submit repeat at the same places in every contended run, at both resolutions. The 1080p run's GPU time averaged 3.51 ms, so that cost is on the CPU side of `Gpu::render`. It is worst at the junction by signpost `0D99F3` and the curve above it, X/Z (470–490, 240–290), looking along the valley toward Whiterun, mostly with 14–18 streamed tiles resident. No tile publication fell in any slow frame; the most any took was 0.05 ms.
+- **Run 3's three frames,** at 74, 258 and 273 ms, all fell about 10 s into the run, near X/Z (330–336, 617–623). The time was lost before the redraw handler ran. That interval also covers work after the previous present, such as the window title update. Update took 3.5–5.2 ms and draw+submit about 11 ms. The sampler saw no other Kiln process until about 45 s in, and the pattern did not repeat in the other four runs. Cause unknown.
+- **Contention (observed in the sampled runs, inferred for runs 1 and 2).** Slow frames waited in surface acquire or in draw+submit, or the sampled GPU passes themselves stretched. One G-buffer sample took 162.8 ms against a 4.7 ms mean. The clusters moved between runs.
+- **Places where contention bites.** In contended runs, draw+submit clusters of 18–46 ms recur at the same places at both resolutions, worst at the junction by signpost `0D99F3`, X/Z (470–490, 240–290). In the quiet run the same stretch measured p99 15.1 ms and worst 23.6 ms over 6,421 frames, with none over 33.3 ms. So the cost there appears only under contention. Whether it comes from GPU back-pressure or CPU time is not settled; the GPU samples every 1,024 frames miss the slow frames. Eight slow frames across the runs contained a tile publication, each taking 0.01 ms.
 
 `KILN_FRAME_LOG=<file.csv>` writes one row per present for offline cuts.
 

@@ -37,7 +37,7 @@ For longer journeys, compare the horizon after walking several regions with a fr
 **Status, 2026-11-26: the road passes.** The road now runs 55 waypoints from Riverwood's village road over the bridge to the stairs at the meadery door. Three round trips (walk, sprint, a reversal across the first tile seam) replay through the streaming worker in `tools/check.sh`. Every tick and every crossing matches a direct load. Riverwood's residency returns exactly, within recorded memory limits. In the window, all three trips ran with zero held steps. The quietest 4K run kept 99.30% of travel frames within 16.7 ms. Matched views after walking differ from a fresh launch only in backdrop mountains. Open items:
 
 - Riverwood's textures come home at reduced mips.
-- A CPU draw-submission cost recurs at the junction below Whiterun.
+- Under GPU contention, frame times stretch at the same places, worst at the junction below Whiterun.
 - Lanes sharing the GPU contaminated most timings; a clean retake is pending.
 - No cold-disk run yet.
 
