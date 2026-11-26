@@ -160,7 +160,7 @@ damage.hand = 0.35
 damage.leg = 0.7
 
 # Most one blow can take, as a share of full health
-damage.cap = 0.6
+damage.cap = 0.45
 
 # Blow (N·s) that staggers whoever takes it (a heavy always does)
 fight.stagger_blow = 16
@@ -236,4 +236,25 @@ bandit.track_arm_hz = 8
 
 # How tightly his body follows his feet (Hz)
 bandit.track_root_hz = 4
+
+# Beyond this distance he lets you go and waits (m)
+bandit.aggro = 12
+
+# Closer than this he backs off (m)
+bandit.too_close = 1
+
+# He answers attacks started within this distance (m)
+bandit.defend_range = 2.6
+
+# How long a step back lasts (s)
+bandit.evade_time = 0.4
+
+# How long he holds an overhead past the moment it turns heavy (s)
+bandit.heavy_hold = 0.25
+
+# How long he backs off after a strike (s)
+bandit.recover_step = 0.35
+
+# Muscle softness above which a staggered fighter is still reeling (0..1.5)
+fight.reel_soft = 0.25
 

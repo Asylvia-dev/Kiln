@@ -127,6 +127,8 @@ pub struct AiTune {
     pub recover_step: f32,
     /// Sideways drift while spacing, as a share of walking speed.
     pub strafe: f32,
+    /// Farther away than this he loses interest and waits where he is.
+    pub aggro: f32,
 }
 
 impl Default for AiTune {
@@ -136,7 +138,7 @@ impl Default for AiTune {
             block_chance: 0.5, evade_chance: 0.2, guard_hold: 0.35, evade_time: 0.4,
             telegraph: 0.42, telegraph_spread: 0.12, press_telegraph: 0.3, press_chance: 0.7,
             heavy_chance: 0.2, thrust_chance: 0.12, heavy_hold: 0.25, rest_min: 0.9, rest_max: 2.0,
-            recover_step: 0.35, strafe: 0.35,
+            recover_step: 0.35, strafe: 0.35, aggro: 12.0,
         }
     }
 }
@@ -223,7 +225,9 @@ impl Brain {
             self.plan = Plan::Down;
             return Act::default();
         }
-        if s.foe.down {
+        // You are down, or gone: he lowers his sword and waits. A strike already under way finishes.
+        let busy = matches!(self.plan, Plan::Windup | Plan::Strike) && s.attacking;
+        if s.foe.down || (s.dist > t.aggro && !busy) {
             self.plan = Plan::Stand;
             return act;
         }
@@ -382,6 +386,8 @@ mod tests {
         assert!(far.forward > 0.9 && b.plan == Plan::Approach);
         let near = b.think(&Senses { dist: 0.6, ready: true, ..Senses::default() }, DT);
         assert!(near.forward < -0.5);
+        let gone = b.think(&Senses { dist: 30.0, ready: true, ..Senses::default() }, DT);
+        assert!(gone.forward == 0.0 && gone.start.is_none() && b.plan == Plan::Stand, "he lets a distant foe go");
     }
 
     #[test]

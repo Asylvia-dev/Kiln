@@ -20,6 +20,8 @@ struct Input {
     cut: Option<Option<CutSide>>,
     /// Keep the primary button down (an overhead).
     hold: bool,
+    /// Middle mouse: the jab.
+    jab: bool,
 }
 
 struct Player {
@@ -102,6 +104,7 @@ impl Arena<'_> {
             p.swing.primary_with_flick(p.last, Footwork::Standing, side);
             if inp.hold { p.held = true; } else { p.swing.release_primary(); }
         }
+        if inp.jab { p.swing.thrust_press(p.last); }
         if p.held && !inp.hold {
             p.swing.release_primary();
             p.held = false;
@@ -140,7 +143,8 @@ impl Arena<'_> {
 }
 
 /// Films the fight from the side, tiled four across.
-fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &str, orbit: f32) {
+/// `orbit` turns the camera from the side (0) toward your back; None films from your own eye.
+fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &str, orbit: Option<f32>) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, force_fallback_adapter: false })).expect("no GPU adapter");
     let mut g = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
@@ -154,17 +158,26 @@ fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &
     let mut shots = Vec::new();
     for f in frames {
         let avatar = b.player.as_ref().unwrap();
-        avatar.draw(&g, &f.you.0, f.you.1, f.you.2, false, false);
+        avatar.draw(&g, &f.you.0, f.you.1, f.you.2, orbit.is_none(), false);
         let foe = &b.fight.as_ref().unwrap().foe;
         foe.anim.draw(&g, &f.him.0, f.him.1, f.him.2, false, false);
         for (k, id) in yours.iter().enumerate() { g.update_dynamic(*id, &mesh.parts[k].0, f.you.3); }
         for (k, id) in foe.sword_ids.iter().enumerate() { g.update_dynamic(*id, &mesh.parts[k].0, f.him.3); }
-        let mid = (f.you.1 + f.him.1) * 0.5;
-        let across = (f.him.1 - f.you.1).with_y(0.0).normalize_or(Vec3::X);
-        let side = Vec3::new(across.z, 0.0, -across.x);
-        let eye = mid + (side * orbit.cos() - across * orbit.sin()) * 2.8 + Vec3::Y * 1.35;
-        let to = mid + Vec3::Y * 1.0 - eye;
-        let cam = Camera { pos: eye, yaw: (-to.x).atan2(-to.z), pitch: (to.y / to.length()).asin(), fov_y: 55f32.to_radians() };
+        let cam = match orbit {
+            Some(orbit) => {
+                let mid = (f.you.1 + f.him.1) * 0.5;
+                let across = (f.him.1 - f.you.1).with_y(0.0).normalize_or(Vec3::X);
+                let side = Vec3::new(across.z, 0.0, -across.x);
+                let eye = mid + (side * orbit.cos() - across * orbit.sin()) * 2.8 + Vec3::Y * 1.35;
+                let to = mid + Vec3::Y * 1.0 - eye;
+                Camera { pos: eye, yaw: (-to.x).atan2(-to.z), pitch: (to.y / to.length()).asin(), fov_y: 55f32.to_radians() }
+            }
+            None => {
+                let eye = player_body::first_eye(f.you.1 + Vec3::Y * crate::EYE, f.you.2, -0.05);
+                let eye = avatar.clear_collar(eye, f.you.2, &f.you.0, f.you.1, f.you.2);
+                Camera { pos: eye, yaw: f.you.2, pitch: -0.05, fov_y: 70f32.to_radians() }
+            }
+        };
         shots.push(g.capture(&cam, fw, fh));
     }
     let (img, tw, th) = gpu::tile(&shots, fw, fh, (shots.len() as u32).min(4));
@@ -216,6 +229,20 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
     if std::env::var("KILN_FIGHT_PROBE").is_ok() {
         use kiln_core::ai::Attack;
         let still = { let mut t = base; t.fight.walk = 0.0; t.fight.ai.rest_min = 99.0; t.fight.ai.rest_max = 99.0; t.fight.ai.block_chance = 0.0; t.fight.ai.evade_chance = 0.0; t };
+        // Your attacks on him standing still, for comparison with his on you.
+        for (name, cut, jab, hold) in [("left", Some(Some(CutSide::Left)), false, 0), ("right", Some(Some(CutSide::Right)), false, 0), ("down", Some(Some(CutSide::Down)), false, 0), ("jab", None, true, 0), ("overhead", Some(None), false, 32)] {
+            for d in [1.0f32, 1.2, 1.4] {
+                let mut p = a.stage(d, 9, still);
+                for _ in 0..20 { a.step(&mut p, Input::default()); }
+                let (mut best, mut part, mut tip) = (0f32, String::new(), 0f32);
+                for k in 0..90 {
+                    a.step(&mut p, Input { cut: if k == 0 { cut } else { None }, jab: jab && k == 0, hold: k < hold, ..Input::default() });
+                    if p.swing.striking() { tip = tip.max(a.b.sword.tip_speed(&a.b.rd)); }
+                    if let Some((_, j, _)) = a.b.sword.contact(&a.b.rd) { if j.len() > best { best = j.len(); part = a.fight().last_blow.as_ref().map(|b| b.1.clone()).unwrap_or_default(); } }
+                }
+                println!("     probe yours {name} at {d:.1} m: tip {tip:.1} m/s, strongest contact {best:.1} N·s on {part}, his health {:.1}", a.fight().foe.health.hp);
+            }
+        }
         for block in [false, true] {
             for attack in [Attack::Cut(CutSide::Left), Attack::Cut(CutSide::Right), Attack::Cut(CutSide::Down), Attack::Thrust, Attack::Overhead] {
                 for d in [1.0f32, 1.2, 1.4] {
@@ -237,7 +264,7 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
                     }
                     println!("     probe {attack:?} at {d:.1} m, guard {block}: tip {tip:.1} m/s, clash {clash:.1}, first blow {first:?}, health lost {:.1}, dist now {:.2}; {phases}", hp0 - a.fight().you.hp, a.dist(&p));
                     if let (Some(out), true) = (shot, d == 1.2) {
-                        film(w, &mut a, &frames, &out.replace(".png", &format!("-probe-{attack:?}-{block}.png").replace(['(', ')'], "")), 1.0);
+                        film(w, &mut a, &frames, &out.replace(".png", &format!("-probe-{attack:?}-{block}.png").replace(['(', ')'], "")), Some(1.0));
                     }
                 }
             }
@@ -279,52 +306,52 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
         let t = tune_with(&|t| { t.fight.ai.heavy_chance = 0.3; t.fight.ai.thrust_chance = 0.0; t.fight.ai.rest_min = 0.5; t.fight.ai.rest_max = 0.9; });
         let mut p = a.stage(2.0, 202, t);
         let (mut strikes, mut stopped, mut landed) = (0, 0, 0);
-        let mut striking = false;
-        let mut clashed = false;
+        let mut counted = false;
         for k in 0..900 {
+            let was = a.fight().foe.swing.striking();
             let ev = a.step(&mut p, Input { block: k > 5, ..Input::default() });
             let f = a.fight();
             let now = f.foe.swing.striking();
-            if now && !striking { strikes += 1; clashed = false; }
-            if now && f.clash_impulse(&a.b.rd) > 0.2 && !clashed { clashed = true; stopped += 1; }
-            striking = now;
+            if now && !was { strikes += 1; counted = false; }
+            // Stopped: blade on blade sent his committed strike back (a rebound, or a heavy's bite).
+            if was && !counted && ev.iter().any(|e| matches!(e, Event::Clash { .. })) && (f.foe.swing.phase == Phase::Rebound || f.foe.swing.heavy()) { stopped += 1; counted = true; }
             landed += ev.iter().filter(|e| matches!(e, Event::Landed { yours: false, .. })).count();
-            if shot.is_some() && k % 6 == 0 && guard_frames.len() < 16 && (now || !guard_frames.is_empty()) { guard_frames.push(a.frame(&p)); }
+            if shot.is_some() && k % 4 == 0 && guard_frames.len() < 12 && (f.foe.swing.phase != Phase::Guard || !guard_frames.is_empty()) { guard_frames.push(a.frame(&p)); }
             if strikes >= 4 && !now { break; }
         }
         let hp = a.fight().you.hp;
-        println!("     his last blow: {:?}", a.fight().last_blow);
         // A strike can also fall short when you drift apart; what matters is that none gets through.
         let pass = strikes >= 3 && stopped >= 2 && landed == 0 && hp == max;
-        println!("{} your raised guard stops his cuts and overheads: of {strikes} strikes, {stopped} meet your blade, {landed} land, the rest fall short; your health {hp:.0}/{max:.0}", verdict(pass));
+        println!("{} your raised guard stops his cuts and overheads (thrusts left out: one can slip under a high guard): of {strikes} strikes, {stopped} are stopped by your blade, {landed} land, the rest fall short; your health {hp:.0}/{max:.0}", verdict(pass));
         ok &= pass;
     }
 
     // 3. Unguarded, his attack lands and costs you health.
     let mut hit_frames = Vec::new();
     {
-        let mut p = a.stage(2.0, 303, base);
-        let mut first = None;
-        let mut after = 0;
+        let t = tune_with(&|t| { t.fight.damage.max = 100_000.0; });
+        let mut p = a.stage(2.0, 303, t);
+        let big = t.fight.damage.max;
+        let (mut first, mut after, mut strikes, mut hurting) = (None, 0, 0, 0);
+        let mut hp = big;
         for k in 0..900 {
+            let was = a.fight().foe.swing.striking();
             let ev = a.step(&mut p, Input::default());
-            if shot.is_some() && k % 4 == 0 {
+            if a.fight().foe.swing.striking() && !was { strikes += 1; }
+            let now = a.fight().you.hp;
+            if now < hp { hurting += 1; }
+            if shot.is_some() && after < 12 && k % 4 == 0 {
                 hit_frames.push(a.frame(&p));
                 if first.is_none() && hit_frames.len() > 9 { hit_frames.remove(0); }
             }
-            if first.is_some() {
-                after += 1;
-                if after >= 12 { break; }
-                continue;
+            if first.is_some() { after += 1; }
+            if let (true, Some(Event::Landed { strength, .. }), true) = (first.is_none(), ev.iter().find(|e| matches!(e, Event::Landed { yours: false, .. })), now < hp) {
+                first = Some((k, *strength, big - now, a.fight().last_blow.as_ref().map(|b| b.1.clone()).unwrap_or_default()));
             }
-            let hurt = a.fight().you.hp < max;
-            if let (Some(Event::Landed { strength, .. }), true) = (ev.iter().find(|e| matches!(e, Event::Landed { yours: false, .. })), hurt) {
-                first = Some((k, *strength, a.fight().you.hp));
-            }
+            hp = now;
         }
-        println!("     his blow: {:?}", a.fight().last_blow);
-        let pass = first.is_some_and(|(_, _, hp)| hp < max);
-        println!("{} unguarded, his attack lands and costs you health: {}", verdict(pass), first.map(|(k, s, hp)| format!("after {:.2} s, blow strength {s:.2}, health {hp:.1}/{max:.0}", k as f32 * DT)).unwrap_or("he never landed in 15 s".into()));
+        let pass = first.is_some() && hurting >= 2;
+        println!("{} unguarded, his attacks land and cost you health: {}; over 15 s {hurting} of his {strikes} strikes hurt you, {:.0} health in all", verdict(pass), first.map(|(k, s, lost, part)| format!("the first after {:.2} s on your {}, strength {s:.2}, {lost:.1} health", k as f32 * DT, part.trim_start_matches("your "))).unwrap_or("he never landed in 15 s".into()), big - hp);
         ok &= pass;
     }
 
@@ -342,9 +369,10 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
             if inp.cut.is_some() { swings += 1; outcome = None; }
             let was = p.swing.striking();
             let ev = a.step(&mut p, inp);
+            let guarded = a.fight().foe.swing.block_engaged();
             for e in &ev {
                 match e {
-                    Event::Clash { .. } if was && outcome.is_none() => { outcome = Some(false); blocked += 1; }
+                    Event::Clash { .. } if was && guarded && outcome.is_none() => { outcome = Some(false); blocked += 1; }
                     Event::Landed { yours: true, .. } if outcome.is_none() => { outcome = Some(true); landed += 1; }
                     _ => {}
                 }
@@ -360,15 +388,18 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
     // 5. A hard hit staggers him through his body, and he recovers and fights on.
     let mut stagger_frames = Vec::new();
     {
-        let t = tune_with(&|t| { t.fight.ai.block_chance = 0.0; t.fight.ai.evade_chance = 0.0; t.fight.ai.rest_min = 9.0; t.fight.ai.rest_max = 9.0; t.fight.ai.press_chance = 0.0; });
-        let mut p = a.stage(1.3, 505, t);
-        for _ in 0..150 { if a.dist(&p) < 1.15 { break; } a.step(&mut p, Input { mz: 0.8, ..Input::default() }); }
+        // A light cut that lands hard: the stagger comes from the blow's impulse, not a heavy flag.
+        let t = tune_with(&|t| { t.fight.walk = 0.0; t.fight.ai.block_chance = 0.0; t.fight.ai.evade_chance = 0.0; t.fight.ai.rest_min = 9.0; t.fight.ai.rest_max = 9.0; t.fight.ai.press_chance = 0.0; });
+        let mut p = a.stage(1.0, 505, t);
+        for _ in 0..20 { a.step(&mut p, Input::default()); }
         let chest = a.b.rd.names.iter().position(|n| n.contains("Spine2")).unwrap();
         let (mut hit, mut staggered_at, mut recovered_at, mut peak, mut low) = (None, None, None, 0f32, f32::MAX);
         for k in 0..360 {
-            let inp = Input { cut: (k == 0).then_some(None), hold: k < 32, mz: if k < 32 && a.dist(&p) > 1.1 { 0.5 } else { 0.0 }, ..Input::default() };
+            let inp = Input { cut: (k == 0).then_some(Some(CutSide::Right)), ..Input::default() };
             let ev = a.step(&mut p, inp);
-            if hit.is_none() { hit = ev.iter().find_map(|e| if let Event::Landed { yours: true, strength, .. } = e { Some((k, *strength)) } else { None }); }
+            if hit.is_none() && ev.iter().any(|e| matches!(e, Event::Landed { yours: true, .. })) {
+                hit = a.fight().last_blow.as_ref().map(|b| (k, b.2, b.1.clone(), p.swing.heavy()));
+            }
             let f = a.fight();
             if f.foe.staggered && staggered_at.is_none() { staggered_at = Some(k); }
             if staggered_at.is_some() && !f.foe.staggered && recovered_at.is_none() { recovered_at = Some(k); }
@@ -382,8 +413,9 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
         let (_, stray) = a.balance();
         let plan = a.fight().foe.brain.plan;
         let back = recovered_at.zip(staggered_at).map(|(r, s)| (r - s) as f32 * DT);
-        let pass = hit.is_some() && staggered_at.is_some() && peak > 0.08 && low > 0.6 && back.is_some_and(|t| t < 3.0) && stray < 0.1 && plan != Plan::Reel;
-        println!("{} a heavy overhead staggers him: {}, his chest is thrown {peak:.2} m off his pose, his centre stays {low:.2} m up, he recovers {} and ends {stray:.3} m from his pose ({plan:?})", verdict(pass), hit.map(|(k, s)| format!("lands at {:.2} s (strength {s:.2})", k as f32 * DT)).unwrap_or("never lands".into()), back.map(|t| format!("in {t:.2} s")).unwrap_or("not within 6 s".into()));
+        let hard = hit.as_ref().is_some_and(|h| h.1 >= t.fight.stagger_blow && !h.3);
+        let pass = hard && staggered_at.is_some() && peak > 0.08 && low > 0.6 && back.is_some_and(|t| t < 3.0) && stray < 0.1 && plan != Plan::Reel;
+        println!("{} a hard blow staggers him through his body: {}, his chest is thrown {peak:.2} m off his pose, his centre stays {low:.2} m up, he recovers {} and ends {stray:.3} m from his pose ({plan:?})", verdict(pass), hit.as_ref().map(|(k, j, part, _)| format!("a light cut lands at {:.2} s on his {part}, {j:.1} N·s (staggers from {:.0})", *k as f32 * DT, t.fight.stagger_blow)).unwrap_or("never lands".into()), back.map(|t| format!("in {t:.2} s")).unwrap_or("not within 6 s".into()));
         ok &= pass;
     }
 
@@ -451,7 +483,7 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
                 let ready = p.swing.phase == Phase::Guard;
                 let block = (k / 90) % 3 == 2;
                 let cut = (ready && !block && d < 1.7 && k % 40 == 0).then_some(if k % 80 == 0 { Some(CutSide::Left) } else { None });
-                let inp = Input { mz: if d > 1.5 { 0.5 } else { 0.0 }, mx: if (k / 120) % 2 == 0 { 0.3 } else { -0.3 }, block, cut, hold: false };
+                let inp = Input { mz: if d > 1.5 { 0.5 } else { 0.0 }, mx: if (k / 120) % 2 == 0 { 0.3 } else { -0.3 }, block, cut, ..Input::default() };
                 a.step(&mut p, inp);
                 digest = digest.rotate_left(1) ^ a.fight().hash(&a.b.rd);
                 if trace {
@@ -480,7 +512,9 @@ pub fn run(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, grou
 
     if let Some(out) = shot {
         for (frames, name) in [(&guard_frames, "guard"), (&hit_frames, "hit"), (&stagger_frames, "stagger"), (&death_frames, "death")] {
-            if !frames.is_empty() { film(w, &mut a, frames, &out.replace(".png", &format!("-fight-{name}.png")), 0.0); }
+            if !frames.is_empty() { film(w, &mut a, frames, &out.replace(".png", &format!("-fight-{name}.png")), Some(0.0)); }
+        }
+        if !guard_frames.is_empty() { film(w, &mut a, &guard_frames, &out.replace(".png", "-fight-guard-eye.png"), None);
         }
     }
     println!("kiln: fight checks took {:.1} s", t0.elapsed().as_secs_f32());

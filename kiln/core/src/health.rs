@@ -37,7 +37,7 @@ pub struct DamageTune {
 
 impl Default for DamageTune {
     fn default() -> Self {
-        DamageTune { max: 100.0, per_impulse: 2.2, floor: 2.0, head: 1.7, arm: 0.6, hand: 0.35, leg: 0.7, cap: 0.6 }
+        DamageTune { max: 100.0, per_impulse: 2.2, floor: 2.0, head: 1.7, arm: 0.6, hand: 0.35, leg: 0.7, cap: 0.45 }
     }
 }
 
