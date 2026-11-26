@@ -439,7 +439,9 @@ impl Fight {
         let to_you = Vec3::new(you_feet.x - me.x, 0.0, you_feet.z - me.z);
         let dist = to_you.length();
         // Something in the way: he follows a path round it, and the path is how far you are.
-        let steer = if f.health.dead() { None } else { self.pursuit.steer(me, you_feet, dt) };
+        // Not mid-swing: a cut already under way finishes where he stands.
+        let swinging = matches!(f.swing.phase, Phase::Prepare | Phase::Windup { .. } | Phase::Strike { .. });
+        let steer = if f.health.dead() || swinging { None } else { self.pursuit.steer(ground, me, you_feet, dt) };
         f.reel = (f.reel - dt).max(0.0);
         if f.staggered && f.reel <= 0.0 && rd.soft <= ft.reel_soft {
             f.staggered = false;

@@ -899,7 +899,7 @@ fn around(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>) -> boo
                     let bj = j as f32 * std::f32::consts::TAU / 16.0;
                     let h = floor(ground, p + Vec3::new(bj.sin(), 0.0, bj.cos()) * dist);
                     let Some(th) = on(h) else { continue };
-                    if m.clear(th, crate::nav::to_nav(h), crate::nav::to_nav(p)) { continue; }
+                    if m.clear(th, crate::nav::to_nav(h), crate::nav::to_nav(p), 1.0) { continue; }
                     let mut path = Vec::new();
                     let Some(len) = m.path(crate::nav::to_nav(h), th, crate::nav::to_nav(p), tp, 0.35, 6000, &mut path) else { continue };
                     if len < dist + 1.5 || len > 4.0 * dist || walks_through(h, p) { continue; }
@@ -908,6 +908,54 @@ fn around(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>) -> boo
                 }
             }
         }
+    }
+    // At sword's length: pairs the mesh calls cut off. Each would turn him away from the fight
+    // if the path round is a real detour, so count those his body could walk straight through.
+    let (mut pairs, mut cut, mut small, mut turned, mut turned_open) = (0, 0, 0, 0, 0);
+    let mut notch = None;
+    for ring in 0..8 {
+        for i in 0..if ring == 0 { 1 } else { 16 } {
+            let ang = i as f32 * std::f32::consts::TAU / 16.0;
+            let p = floor(ground, a.f0 + Vec3::new(ang.sin(), 0.0, ang.cos()) * (ring as f32 * 4.0));
+            let Some(tp) = on(p) else { continue };
+            for dist in [1.5f32, 2.0, 2.5] {
+                for j in 0..16 {
+                    let bj = j as f32 * std::f32::consts::TAU / 16.0;
+                    let h = floor(ground, p + Vec3::new(bj.sin(), 0.0, bj.cos()) * dist);
+                    let Some(th) = on(h) else { continue };
+                    pairs += 1;
+                    if m.clear(th, crate::nav::to_nav(h), crate::nav::to_nav(p), 1.0) { continue; }
+                    cut += 1;
+                    let mut path = Vec::new();
+                    match m.path(crate::nav::to_nav(h), th, crate::nav::to_nav(p), tp, 0.35, 6000, &mut path) {
+                        Some(l) if l - (h - p).with_y(0.0).length() >= 1.0 && !crate::pursuit::line_open(ground, h, p) => {
+                            turned += 1;
+                            if walks_through(h, p) {
+                                turned_open += 1;
+                                notch = notch.or(Some((p, h)));
+                            }
+                        }
+                        _ => small += 1,
+                    }
+                }
+            }
+        }
+    }
+    println!("      at sword's length near the spawn: of {pairs} pairs the mesh cuts off {cut}; {small} of those are a detour under 1 m or have no scenery across the line (he fights on), {turned} send him round, and his body could have walked straight through {turned_open} of them");
+    // A duel staged at the first of those: he may walk round, but he must still fight.
+    let mut ok = true;
+    if let Some((p, h)) = notch {
+        let d = h - p;
+        let mut pl = a.stage_at(p, h, (-d.x).atan2(-d.z), 43, base);
+        let mut round_for = 0.0;
+        for _ in 0..(8.0 / DT) as usize {
+            a.step(&mut pl, Input::default());
+            if a.fight().pursuit.blocked { round_for += DT; }
+        }
+        let attacks = a.fight().foe.brain.tally.attacks;
+        let pass = attacks >= 2;
+        ok &= pass;
+        println!("{} at one such spot he still fights: over 8 s he starts {attacks} attacks and spends {round_for:.1} s walking round", verdict(pass));
     }
     let Some((you, home, len, corners)) = spot else {
         println!("FAIL he walks round an obstacle to reach you: no blocked spot with a path found near the spawn");
@@ -930,7 +978,7 @@ fn around(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>) -> boo
             closest = closest.min(dist);
             let f = a.fight();
             let me = f.foe.walker.feet(1.0);
-            let open = on(me).is_some_and(|t| m.clear(t, crate::nav::to_nav(me), crate::nav::to_nav(p.body.feet(1.0))));
+            let open = on(me).is_some_and(|t| m.clear(t, crate::nav::to_nav(me), crate::nav::to_nav(p.body.feet(1.0)), 1.0));
             if arrived.is_none() && dist < reach && open { arrived = Some(clock); }
             if std::env::var("KILN_AROUND_TRACE").is_ok() && k % 40 == 0 { println!("AROUND off={off} t={clock:.2} dist={dist:.2} plan={:?} fwd={:.2} strafe={:.2} blocked={} path={} plans={} me=({:.2},{:.2},{:.2}) yaw={:.2} v=({:.2},{:.2})", f.foe.brain.plan, f.foe.act.forward, f.foe.act.strafe, f.pursuit.blocked, f.pursuit.path.len(), f.pursuit.plans, me.x, me.y, me.z, f.foe.yaw, f.foe.walker.cur.vx, f.foe.walker.cur.vz); }
             // On the path, past the settle every fresh start has in its first moments.
@@ -956,5 +1004,5 @@ fn around(a: &mut Arena, w: &crate::world::WorldData, shot: Option<&str>) -> boo
             film(w, a, &frames, &out.replace(".png", "-fight-around-eye.png"), None, None);
         }
     }
-    pass
+    pass && ok
 }

@@ -110,15 +110,17 @@ impl NavMesh {
     }
 
     /// Whether the straight line from `a` (on triangle `from`) to `b` stays on the mesh: it
-    /// crosses only edges that have a triangle beyond them, until it reaches the one under `b`.
-    pub fn clear(&self, from: u32, a: V3, b: V3) -> bool {
+    /// crosses only edges that have a triangle beyond them, until it reaches the one under `b`,
+    /// at `b`'s height within `reach` (not a deck above or the ground below).
+    pub fn clear(&self, from: u32, a: V3, b: V3, reach: f32) -> bool {
+        let height = b.z;
         let (a, b) = (flat(a), flat(b));
         let d = b - a;
         let mut t = from;
         let mut came = NONE;
         for _ in 0..4096 {
-            if self.over(t, b).is_some() {
-                return true;
+            if let Some(z) = self.over(t, b) {
+                return (z - height).abs() <= reach;
             }
             // Leave through the edge the line crosses outward first (beyond where it came in).
             let [p0, p1, p2] = self.corners(t).map(flat);
@@ -225,7 +227,7 @@ impl NavMesh {
             let (c, free) = corners[i];
             let prev = if i == 0 { a } else { corners[i - 1].0 };
             let next = corners[i + 1].0;
-            let shortcut = free && self.locate(prev, 2.0).is_some_and(|t| self.clear(t, prev, next));
+            let shortcut = free && self.locate(prev, 2.0).is_some_and(|t| self.clear(t, prev, next, 2.0));
             if shortcut {
                 corners.remove(i);
                 i = i.saturating_sub(1);
@@ -380,7 +382,7 @@ mod tests {
         let m = grid(6, &[]);
         let (a, b) = (v3(0.5, 0.5, 0.0), v3(5.5, 4.5, 0.0));
         let (ta, tb) = (m.locate(a, 1.0).unwrap(), m.locate(b, 1.0).unwrap());
-        assert!(m.clear(ta, a, b));
+        assert!(m.clear(ta, a, b, 1.0));
         let mut out = Vec::new();
         let len = m.path(a, ta, b, tb, 0.3, 1000, &mut out).unwrap();
         assert_eq!(out, vec![b]);
@@ -394,7 +396,7 @@ mod tests {
         let m = grid(6, &holes);
         let (a, b) = (v3(1.5, 1.0, 0.0), v3(5.5, 1.0, 0.0));
         let (ta, tb) = (m.locate(a, 1.0).unwrap(), m.locate(b, 1.0).unwrap());
-        assert!(!m.clear(ta, a, b), "the wall blocks the straight line");
+        assert!(!m.clear(ta, a, b, 1.0), "the wall blocks the straight line");
         let mut out = Vec::new();
         let r = 0.3;
         let len = m.path(a, ta, b, tb, r, 1000, &mut out).unwrap();
@@ -433,5 +435,8 @@ mod tests {
         assert_eq!(m.locate(v3(1.5, 0.5, 0.1), 1.0), Some(0));
         assert_eq!(m.locate(v3(1.5, 0.5, 2.9), 1.0), Some(1));
         assert_eq!(m.locate(v3(1.5, 0.5, 1.5), 1.0), None);
+        // From the ground to someone on the deck above: not a straight walk.
+        assert!(!m.clear(0, v3(1.5, 0.5, 0.0), v3(1.6, 0.6, 3.0), 1.0));
+        assert!(m.clear(0, v3(1.5, 0.5, 0.0), v3(1.6, 0.6, 0.0), 1.0));
     }
 }

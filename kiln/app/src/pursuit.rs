@@ -2,6 +2,7 @@
 //! while the straight walk is cut off. In the open, or with either of you off the mesh, nothing
 //! here changes what he does.
 
+use crate::collision::Collision;
 use crate::nav::{from_nav, to_nav, Nav};
 use glam::Vec3;
 use kiln_core::m::V3;
@@ -15,6 +16,9 @@ const REACH: f32 = 1.0;
 const BUDGET: usize = 6000;
 /// How long the straight line must stay open before he stops following the path (s).
 const CLEAR_HOLD: f32 = 0.25;
+/// How much longer than the straight line a path must be before he leaves the fight to walk it
+/// (m): a notch in the mesh between you at sword's length is not worth turning away for.
+const MIN_DETOUR: f32 = 1.0;
 /// A path corner counts as reached within this distance (m).
 const REACHED: f32 = 0.4;
 /// He heads for the point this far ahead along the path (m), so he takes corners as curves.
@@ -52,7 +56,7 @@ impl Pursuit {
 
     /// The point he should head for this tick (a look-ahead along the path) and how far he has
     /// to go along it, or `None` to walk straight at you as he always has.
-    pub fn steer(&mut self, me: Vec3, you: Vec3, dt: f32) -> Option<(Vec3, f32)> {
+    pub fn steer(&mut self, ground: &Collision, me: Vec3, you: Vec3, dt: f32) -> Option<(Vec3, f32)> {
         let nav = self.nav.clone()?;
         if self.off {
             return None;
@@ -63,7 +67,7 @@ impl Pursuit {
             self.blocked = false;
             return None;
         };
-        let clear = m.clear(ta, a, b);
+        let clear = m.clear(ta, a, b, REACH);
         if self.blocked && clear {
             self.clear_for += dt;
             if self.clear_for >= CLEAR_HOLD {
@@ -72,9 +76,25 @@ impl Pursuit {
         } else {
             self.clear_for = 0.0;
         }
+        // The mesh has notches round small props that a body walks through: only scenery
+        // actually across the line sends him round.
+        if !clear && !self.blocked && line_open(ground, me, you) {
+            return None;
+        }
         if !clear && !self.blocked {
-            self.blocked = true;
-            self.planned = None;
+            let mut path = Vec::new();
+            let straight = (V3 { z: 0.0, ..b } - V3 { z: 0.0, ..a }).len();
+            match m.path(a, ta, b, tb, RADIUS, BUDGET, &mut path) {
+                Some(len) if len - straight >= MIN_DETOUR => {
+                    self.blocked = true;
+                    self.path = path;
+                    self.best = len;
+                    self.planned = Some((ta, tb));
+                    (self.since_plan, self.stalled) = (0.0, 0.0);
+                    self.plans += 1;
+                }
+                _ => return None,
+            }
         }
         if !self.blocked {
             self.heading = None;
@@ -155,4 +175,33 @@ impl Pursuit {
         }
         h ^ self.clear_for.to_bits().rotate_left(17) ^ self.stalled.to_bits().rotate_left(23)
     }
+}
+
+/// Whether the straight line from `a` to `b` (feet, render space) is free of scenery at knee and
+/// chest height.
+pub fn line_open(ground: &Collision, a: Vec3, b: Vec3) -> bool {
+    for h in [0.5f32, 1.2] {
+        let (p, q) = (a + Vec3::Y * h, b + Vec3::Y * h);
+        let d = q - p;
+        let mut hit = false;
+        ground.tris_in_box(p.min(q) - Vec3::splat(0.1), p.max(q) + Vec3::splat(0.1), |[v0, v1, v2]| {
+            if hit { return; }
+            // Moller-Trumbore, the segment as t in 0..1.
+            let (e1, e2) = (v1 - v0, v2 - v0);
+            let pv = d.cross(e2);
+            let det = e1.dot(pv);
+            if det.abs() < 1e-9 { return; }
+            let inv = 1.0 / det;
+            let tv = p - v0;
+            let u = tv.dot(pv) * inv;
+            if !(0.0..=1.0).contains(&u) { return; }
+            let qv = tv.cross(e1);
+            let v = d.dot(qv) * inv;
+            if v < 0.0 || u + v > 1.0 { return; }
+            let t = e2.dot(qv) * inv;
+            if (0.0..=1.0).contains(&t) { hit = true; }
+        });
+        if hit { return false; }
+    }
+    true
 }
