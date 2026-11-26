@@ -427,8 +427,16 @@ fn fs(i: VOut, @builtin(front_facing) front: bool) -> GOut {
             colour = mix(horizon, ground.albedo, blend);
             if ((g.debug.x & 2u) == 0u) { n = normalize(mix(ng,ground.normal,blend)); }
         }
+        // The control texture's alpha holds the LAND paint's grass cover, interpolated in one sample.
+        let dims = vec2<f32>(textureDimensions(t_orm));
+        let grid = clamp((vec2<f32>(i.world.x, -i.world.z) - mat.detail.yz) * mat.detail.x, vec2<f32>(0.0), vec2<f32>(dims.y - 1.0));
+        let grass = textureSampleLevel(t_orm, samp, (grid + 0.5) / dims, 0.0).a;
+        let canopy = grass_canopy(colour, grass * smoothstep(0.75, 0.9, ng.y), i.world, ng);
+        colour = mix(colour, canopy.colour, canopy.cover);
+        n = normalize(mix(n, ng, canopy.cover * 0.7));
         let velocity = (i.cur.xy / i.cur.w - i.prev.xy / i.prev.w) * vec2<f32>(0.5,-0.5);
-        return GOut(vec4<f32>(colour,0.0), vec4<f32>(oct_encode(n),0.85,0.0), vec4<f32>(0.375,1.0,0.0,0.0), velocity);
+        let f0 = mix(0.03, 0.0045, canopy.cover);
+        return GOut(vec4<f32>(colour,0.0), vec4<f32>(oct_encode(n),mix(0.85, 0.9, canopy.cover),0.0), vec4<f32>(f0 * 12.5,1.0,0.0,0.0), velocity);
     }
     let replace = (mat.flags & F_DETAIL) == 0u;
     let tt = normalize(tg - n * dot(n, tg));

@@ -125,6 +125,54 @@ fn snow_lift(c: vec3<f32>, mean_luma: f32, mixed: bool) -> vec3<f32> {
     return min(c * g, vec3<f32>(0.9));
 }
 
+fn hash(c: vec2<i32>, k: u32) -> f32 {
+    var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u) ^ (k * 0xcb1ab31fu);
+    h = h ^ (h >> 13u);
+    h = h * 0x5bd1e995u;
+    h = h ^ (h >> 15u);
+    return f32(h & 0xffffffu) / 16777216.0;
+}
+
+// Smooth value noise on a world lattice: grass clumps and colour patches.
+fn vnoise(p: vec2<f32>, k: u32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let t = fract(p);
+    let s = t * t * (3.0 - 2.0 * t);
+    let a = hash(i, k);
+    let b = hash(i + vec2<i32>(1, 0), k);
+    let c = hash(i + vec2<i32>(0, 1), k);
+    let d = hash(i + vec2<i32>(1, 1), k);
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+// The dense grass canopy as seen past its last blade ring. Blades take their colour from the
+// ground under them (grass.wgsl); the ground shaders apply the same colour as the blades thin
+// out, so the field keeps its colour to the horizon instead of turning to bare paint at 70 m.
+const GRASS_REACH: f32 = 70.0;
+// The blades' rendered colour relative to the ground colour they derive from: their light tips
+// brighten them and almost no blue survives. Matched within a few display levels against the
+// blades on the slope below the Honningbrew overlook (KILN_DEBUG=nograss,canopyall).
+const CANOPY_GAIN: vec3<f32> = vec3<f32>(1.3, 1.32, 0.45);
+struct Canopy { colour: vec3<f32>, cover: f32 };
+fn grass_canopy(ground: vec3<f32>, density: f32, world: vec3<f32>, n: vec3<f32>) -> Canopy {
+    var c: Canopy;
+    c.cover = 0.0;
+    c.colour = ground;
+    if ((g.debug.x & 32768u) != 0u || g.debug.y == 1u || density < 0.004) { return c; }
+    let p = world.xz;
+    let beyond = select(smoothstep(GRASS_REACH * 0.75, GRASS_REACH, distance(p, g.cam_pos.xz)), 1.0, (g.debug.x & 65536u) != 0u);
+    if (beyond <= 0.0) { return c; }
+    let l = luma(ground);
+    let lush = max(mix(vec3<f32>(l), ground, 1.5), vec3<f32>(0.0)) * vec3<f32>(0.88, 1.08, 0.7);
+    let tint = mix(vec3<f32>(0.9, 1.0, 0.85), vec3<f32>(1.15, 1.08, 0.8), vnoise(p * 0.35, 14u));
+    c.colour = lush * tint * CANOPY_GAIN;
+    // Seen at a glancing angle the blades hide the ground; from above some shows between them.
+    let v = normalize(g.cam_pos.xyz - world);
+    let facing = abs(dot(v, n));
+    c.cover = beyond * min(pow(density, 0.6) * 1.3, 1.0) * mix(1.0, 0.8, facing * facing);
+    return c;
+}
+
 // Interleaved gradient noise (Jimenez 2014), animated per frame.
 fn ign(p: vec2<f32>, frame: f32) -> f32 {
     let q = p + 5.588238 * (frame % 64.0);

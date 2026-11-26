@@ -54,26 +54,6 @@ const STONE_STEP: f32 = 0.16;
 const SEG: u32 = 4u;
 const ROOT: f32 = 0.03;
 
-fn hash(c: vec2<i32>, k: u32) -> f32 {
-    var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u) ^ (k * 0xcb1ab31fu);
-    h = h ^ (h >> 13u);
-    h = h * 0x5bd1e995u;
-    h = h ^ (h >> 15u);
-    return f32(h & 0xffffffu) / 16777216.0;
-}
-
-// Smooth value noise on a world lattice, for clumps.
-fn vnoise(p: vec2<f32>, k: u32) -> f32 {
-    let i = vec2<i32>(floor(p));
-    let t = fract(p);
-    let s = t * t * (3.0 - 2.0 * t);
-    let a = hash(i, k);
-    let b = hash(i + vec2<i32>(1, 0), k);
-    let c = hash(i + vec2<i32>(0, 1), k);
-    let d = hash(i + vec2<i32>(1, 1), k);
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
-}
-
 struct Blade {
     ok: bool,
     base: vec3<f32>,

@@ -242,13 +242,22 @@ fn fs(i: VOut) -> GOut {
     let b = -cross(n, t);
     var nw = normalize(t * nts.x + b * nts.y + n * max(nts.z, 0.05));
     if ((g.debug.x & 2u) != 0u) { nw = n; }
+    var surface_rough = rough * inv;
+    // Past the blades, the grass canopy over this ground (the bake's density, as grass.wgsl reads it).
+    let canopy = grass_canopy(albedo, grass * inv * smoothstep(0.75, 0.9, n.y), i.world, n);
+    if (canopy.cover > 0.0) {
+        albedo = mix(albedo, canopy.colour, canopy.cover);
+        nw = normalize(mix(nw, n, canopy.cover * 0.7));
+        surface_rough = mix(surface_rough, 0.9, canopy.cover);
+    }
     var o: GOut;
     o.albedo = vec4<f32>(albedo, 0.0);
-    o.normal = vec4<f32>(oct_encode(nw), rough * inv, 0.0);
+    o.normal = vec4<f32>(oct_encode(nw), surface_rough, 0.0);
     // In the ground bake (debug.y = 1) the emissive channel carries grass density instead.
     let bake = select(0.0, grass * inv * smoothstep(0.75, 0.9, n.y), g.debug.y == 1u);
     let fourth = select(metal * inv, stones * inv, g.debug.y == 1u);
-    o.material = vec4<f32>(0.03 * 12.5, ao * inv, bake, fourth);
+    // Grass reflects the sky off thin blades: about 15% of a solid surface's specular coverage.
+    o.material = vec4<f32>(mix(0.03, 0.0045, canopy.cover) * 12.5, ao * inv, bake, fourth);
     let c = i.cur.xy / i.cur.w;
     let pp = i.prev.xy / i.prev.w;
     o.velocity = (c - pp) * vec2<f32>(0.5, -0.5);
