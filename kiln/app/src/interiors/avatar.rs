@@ -7,9 +7,9 @@ use glam::Vec3;
 use kiln_core::{m::V3, physics::segment_triangle, swing::{guard, CutAim, Dir, Phase, Swing}};
 
 pub(crate) struct IndoorAvatar {
-    player: PlayerBody,
-    rig: Ragdoll,
-    blade: Sword,
+    pub(crate) player: PlayerBody,
+    pub(crate) rig: Ragdoll,
+    pub(crate) blade: Sword,
     carry: Carry,
     prop: Prop,
     prop_ids: Vec<usize>,
@@ -88,6 +88,10 @@ impl IndoorAvatar {
     }
 
     pub(crate) fn tick(&mut self, you: &mut You, ground: &Collision, tune: &Tuning, dt: f32) -> Vec<Event> {
+        self.tick_with_equip(you, ground, tune, dt, false)
+    }
+
+    pub(crate) fn tick_with_equip(&mut self, you: &mut You, ground: &Collision, tune: &Tuning, dt: f32, regrip: bool) -> Vec<Event> {
         let body = &you.body;
         let grounded = body.cur.on_ground > 0.5;
         let took_off = body.jumping && body.prev.on_ground > 0.5;
@@ -105,6 +109,7 @@ impl IndoorAvatar {
         self.player.tick(ground, feet, yaw, grounded, dt);
         let target = self.player.motion_target(feet, origin, eye, basis, you.swing, command, carried, dt);
         *you.last_pose = sword::unplace(eye, basis, target.0, target.1);
+        if regrip { self.blade.teleport(&mut self.rig, target); }
         self.blade.set_force(&mut self.rig, &tune.sword, Sword::force_for(you.swing, &tune.combat));
         self.blade.drive_pose(&mut self.rig, you.swing, target, dt);
         self.rig.step(dt, ground);
@@ -123,13 +128,19 @@ impl IndoorAvatar {
     }
 
     pub(crate) fn draw(&self, gpu: &Gpu, ground: &Collision, body: &Body, cam: &mut Camera, aim: &CutAim, alpha: f32) {
+        self.draw_with_cast(gpu, ground, body, cam, aim, alpha, None);
+    }
+
+    pub(crate) fn draw_with_cast(&self, gpu: &Gpu, ground: &Collision, body: &Body, cam: &mut Camera, aim: &CutAim,
+        alpha: f32, cast: Option<&crate::casting::Casting>) {
         let basis = aim.render(sword::view_basis(cam.yaw, cam.pitch), alpha);
         let physical = self.blade.pose(&self.rig, alpha);
         let (grip, q) = if body.fly { physical } else { self.carry.drawn(physical, to_local(self.rig.origin, body.eye(alpha)), basis, alpha) };
         let model = sword::mesh_model(self.rig.model(), grip, q);
+        let blade_visible = !body.fly && cast.is_none_or(|c| c.has_sword());
         for (part, &id) in self.prop.parts.iter().zip(&self.prop_ids) {
-            gpu.set_dynamic_visible(id, !body.fly);
-            if !body.fly { gpu.update_dynamic(id, &part.0, model); }
+            gpu.set_dynamic_visible(id, blade_visible);
+            if blade_visible { gpu.update_dynamic(id, &part.0, model); }
         }
         let feet = body.feet(alpha);
         let yaw = player_body::heading(basis);
@@ -139,6 +150,10 @@ impl IndoorAvatar {
                 else { self.player.clear_collar(cam.pos, cam.yaw, &pose, feet, yaw) };
         }
         self.player.draw(gpu, &pose, feet, yaw, !body.third, body.fly);
+        if let Some(cast) = cast {
+            let palms = self.player.hand_inputs(&pose, feet, yaw, cast.origin);
+            gpu.set_spell_frame(&crate::live_magic::frame(cast, palms, alpha));
+        }
     }
 
     pub(crate) fn hide(&self, gpu: &Gpu) {
@@ -148,7 +163,7 @@ impl IndoorAvatar {
     }
 }
 
-fn third_person_camera(ground: &Collision, eye: Vec3, desired: Vec3) -> Vec3 {
+pub(crate) fn third_person_camera(ground: &Collision, eye: Vec3, desired: Vec3) -> Vec3 {
     let arm = desired - eye;
     let Some(dir) = arm.try_normalize() else { return eye };
     let Some(distance) = ground.raycast_distance(eye, dir, arm.length()) else { return desired };
@@ -160,6 +175,74 @@ fn third_person_camera(ground: &Collision, eye: Vec3, desired: Vec3) -> Vec3 {
 mod tests {
     use super::*;
     use crate::world::{find_data_dir, game_to_render};
+
+    #[test]
+    #[ignore = "installed Skyrim SE"]
+    fn a_charged_bolt_hits_the_trader_interior_and_stays_in_that_cell() {
+        use crate::casting::{Casting, Edge};
+        use kiln_core::{magic::Equipped, swing::Footwork};
+        let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
+        let exterior = files.references_at((5, -11), 1).unwrap();
+        let entry = exterior.iter().find(|r| r.form == 0x1341f).unwrap().teleport.unwrap();
+        let room = files.load_interior(0x133c9, &Default::default()).unwrap();
+        let ground = Collision::build(&room);
+        let feet = game_to_render().transform_point3(entry.pos.into());
+        let mut body = Body::at(&ground, feet.x, feet.y, feet.z);
+        body.interior = true;
+        let cam = Camera { pos: body.eye(1.0), yaw: -entry.rot[2], pitch: -0.55, fov_y: 70f32.to_radians() };
+        let t = Tuning::default();
+        let mut avatar = IndoorAvatar::load(files.archives(), &ground, &body, &cam, &t).unwrap();
+        let records = kiln_formats::magic::MagicRecords::read(files.plugin()).unwrap();
+        let mut cast = Casting::load(&records, feet).unwrap();
+        let spell = cast.recipe([0, 1], 0).unwrap();
+        let before = cast.caster.magicka;
+        let direction = sword::view_basis(cam.yaw, cam.pitch).rotate(V3::Y);
+        let (mut swing, mut aim, mut last, mut landed) = (Swing::new(), CutAim::default(), guard(), false);
+        let button = |down| Edge::Button { hand: 0, down, feet: Footwork::Standing, flick: None };
+        cast.queue(Edge::Equip(0, Equipped::Spell(spell.clone())));
+        cast.queue(button(true));
+        let mut contact = None;
+        for k in 0..100 {
+            if k == spell.charge_ticks() { cast.queue(button(false)); }
+            body.tick(&ground, 0., 0., cam.yaw, 0);
+            let mut you = You { body: &mut body, swing: &mut swing, cut_aim: &mut aim, last_pose: &mut last,
+                landed: &mut landed, cam_yaw: cam.yaw, cam_pitch: cam.pitch, sprint_held: false };
+            cast.tick_unopposed(&mut avatar, &mut you, &ground, &t, [direction; 2]);
+            if let Some(burst) = cast.bursts.first() {
+                assert!(burst.impact.hits.is_empty());
+                contact = Some(burst.impact.point);
+                break;
+            }
+        }
+        let contact = contact.expect("no collision with the Trader interior");
+        let mana = cast.caster.magicka;
+        assert!((before - mana - spell.cost()).abs() < 0.001 && cast.bolts.is_empty());
+        cast.queue(button(true));
+        cast.enter_scene(feet + Vec3::X * 100.0);
+        assert!(cast.bolts.is_empty() && cast.bursts.is_empty());
+        assert!(cast.caster.hands[0].charge().is_none() && matches!(cast.caster.hands[0].equipped(), Equipped::Spell(_)));
+        assert_eq!(cast.caster.magicka, mana);
+        cast.queue(Edge::Equip(0, Equipped::Sword));
+        for returning in [false, true] {
+            if returning {
+                // A restored physical rig starts in right guard. The saved left sword must
+                // reach its actual grip before the first contact or interpolated draw.
+                let eye = to_local(avatar.rig.origin, body.eye(1.));
+                avatar.blade.teleport(&mut avatar.rig, sword::place(eye, sword::view_basis(cam.yaw, cam.pitch), guard()));
+                cast.enter_scene(feet);
+            }
+            body.tick(&ground, 0., 0., cam.yaw, 0);
+            let mut you = You { body: &mut body, swing: &mut swing, cut_aim: &mut aim, last_pose: &mut last,
+                landed: &mut landed, cam_yaw: cam.yaw, cam_pitch: cam.pitch, sprint_held: false };
+            cast.tick_unopposed(&mut avatar, &mut you, &ground, &t, [direction; 2]);
+        }
+        let basis = aim.render(sword::view_basis(cam.yaw, cam.pitch), 1.);
+        let eye = to_local(avatar.rig.origin, body.eye(1.));
+        let wanted = sword::place(eye, basis, last).0;
+        assert!((wanted - sword::place(eye, basis, guard()).0).len() > 0.08);
+        assert!((avatar.blade.pose(&avatar.rig, 0.).0 - wanted).len() < 0.001, "left blade crossed the body on arrival");
+        println!("Trader scenery hit at {contact:?}, cost {:.2} magicka, door preserved the equipped recipe and resources", spell.cost());
+    }
 
     #[test]
     #[ignore = "installed Skyrim SE"]

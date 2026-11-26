@@ -3,6 +3,9 @@
 
 mod notice;
 
+mod spell_text;
+pub use spell_text::TextLine;
+
 /// One filled rectangle in pixels, with a linear RGBA colour.
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -84,6 +87,7 @@ pub struct Hud {
     pipeline: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
     pub bars: Bars,
+    pub panel: Vec<Rect>,
     notice: notice::Notice,
     clock: Option<((u8, u8), notice::Notice)>,
 }
@@ -110,7 +114,7 @@ impl Hud {
             multiview: None,
             cache: None,
         });
-        Hud { pipeline, buffer: Self::buffer(device, 16), bars: Bars::default(), notice: Default::default(), clock: None }
+        Hud { pipeline, buffer: Self::buffer(device, 16), bars: Bars::default(), panel: Vec::new(), notice: Default::default(), clock: None }
     }
 
     fn buffer(device: &wgpu::Device, rectangles: usize) -> wgpu::Buffer {
@@ -140,6 +144,7 @@ impl Hud {
             for r in &mut rects[start..] { r.y0 -= h * 0.05; r.y1 -= h * 0.05; }
         }
         self.notice.append(&mut rects, w, h);
+        rects.extend_from_slice(&self.panel);
         rects
     }
 

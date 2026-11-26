@@ -56,6 +56,33 @@ impl App {
         r.advance(delta, self.visits.as_ref().unwrap().save.place, self.body.feet(1.0), None);
     }
 
+    fn leave_trader_charged(&mut self) -> Result<()> {
+        use crate::KeyCode;
+        use winit::event::{ElementState, MouseButton};
+
+        let clock = self.resident.as_ref().unwrap().snapshot();
+        check(self.spell_key(KeyCode::KeyM) && self.magic.as_ref().unwrap().book.open, "spellmaker did not open")?;
+        self.update(3.0 * crate::DT);
+        check(self.resident.as_ref().unwrap().snapshot() == clock, "spellmaker advanced the resident clock")?;
+        self.spell_key(KeyCode::KeyM);
+        self.spell_key(KeyCode::Digit2);
+        let magic = self.magic.as_ref().unwrap();
+        let mana = magic.cast.caster.magicka;
+        let ticks = magic.book.composed.charge_ticks();
+        self.hand_button(MouseButton::Right, ElementState::Pressed);
+        for _ in 0..ticks { self.update(crate::DT); }
+        check(self.magic.as_ref().unwrap().cast.caster.hands[0].charge() == Some(ticks), "spell did not charge in the Trader")?;
+
+        self.walk_and_use(0x133e9, false)?;
+        self.hand_button(MouseButton::Right, ElementState::Released);
+        self.update(crate::DT);
+        let cast = &self.magic.as_ref().unwrap().cast;
+        check(cast.caster.hands[0].charge().is_none() && cast.bolts.is_empty() && cast.bursts.is_empty()
+            && cast.caster.magicka == mana, "releasing a charge from the Trader fired or spent magicka in Riverwood")?;
+        println!("PASS spellmaker paused the resident clock and the Trader exit cancelled the held charge without spending magicka");
+        Ok(())
+    }
+
     pub(crate) fn npc_day(&mut self) -> Result<()> {
         let r = self.resident.as_mut().ok_or("missing scheduled resident")?;
         let rebuilt = Life::read(self.files.as_ref().unwrap(), self.visits.as_ref().unwrap())?;
@@ -142,7 +169,7 @@ impl App {
             check(r.snapshot() == saved.resident.unwrap() && r.life.schedule.sample(r.tick) == expected && !r.active, "F9 lost mid-walk state")?;
             self.npc_wait(12, 0);
             check(!self.resident.as_ref().unwrap().active, "physical actor active in Trader")?;
-            self.walk_and_use(0x133e9, false)?;
+            self.leave_trader_charged()?;
             let r = self.resident.as_ref().unwrap();
             let p = r.life.schedule.sample(r.tick);
             check(self.snapshot().place == Place::world(WORLD) && r.active && p == rebuilt.schedule.sample(r.tick)

@@ -8,6 +8,10 @@ mod arm_mesh;
 #[path = "grip_check.rs"]
 mod grip_check;
 
+#[path = "hand_socket.rs"]
+mod hand_socket;
+pub use crate::combat_motion::HandPose;
+
 use crate::{arms, body::Character, char_model, gpu::Gpu, sword, to_local};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use kiln_core::{
@@ -39,6 +43,7 @@ struct Limb {
 
 pub struct PlayerBody {
     kit: [&'static str; 5],
+    hands: hand_socket::Hands,
     ch: Character,
     authored: Option<authored_body::AuthoredBody>,
     bind: Vec<Mat4>,
@@ -253,7 +258,8 @@ impl PlayerBody {
         }
         let first_visible = ch.parts.iter().map(|p| !p.name.starts_with(kit[3]) && !p.name.starts_with(kit[4])).collect();
         let authored = authored_body::AuthoredBody::load(archives, &ch, local[weapon]).map_err(|e| eprintln!("kiln: native combat motion unavailable: {e}")).ok();
-        Ok(Self { kit, ch, authored, bind, local, spine, clavicle, palm_axis, weapon, neck, arms, fore_twist, elbow: None, legs, ids: Vec::new(), first_visible, gait: Gait::new(), hips: Hips::default() })
+        let hands = hand_socket::Hands::new(&ch.skel, &bind, spine, clavicle)?;
+        Ok(Self { kit, hands, ch, authored, bind, local, spine, clavicle, palm_axis, weapon, neck, arms, fore_twist, elbow: None, legs, ids: Vec::new(), first_visible, gait: Gait::new(), hips: Hips::default() })
     }
 
     /// Forget the feet and elbow carried from earlier ticks, as if just loaded. The clips reset
@@ -345,6 +351,7 @@ impl PlayerBody {
     /// The wrist can reach the same point with many elbow positions. Carry its swivel at
     /// simulation rate so a new stroke cannot swap between them in a single rendered frame.
     pub fn advance_arm(&mut self, feet: Vec3, yaw: f32, origin: Vec3, grip: V3, q: Q, dt: f32) {
+        let (grip, q) = self.hands.sword_frame(feet, yaw, origin, grip, q);
         let (desired, _) = self.authored_bones(feet, yaw, origin, grip, q, 1.0, None)
             .unwrap_or_else(|| self.bones(feet, yaw, origin, grip, q, 1.0, None));
         let arm = self.arms[1];
@@ -386,8 +393,14 @@ impl PlayerBody {
     /// The returned hand error is the distance from the held sword socket, in metres.
     pub fn pose(&self, feet: Vec3, yaw: f32, origin: Vec3, grip: V3, q: Q, alpha: f32) -> (Vec<Mat4>, f32) {
         let tracked = self.elbow.map(|(a,b)| a.slerp(b, alpha));
-        if let Some(result) = self.authored_bones(feet, yaw, origin, grip, q, alpha, tracked) { return result; }
-        self.bones(feet, yaw, origin, grip, q, alpha, tracked)
+        let (grip, q) = self.hands.sword_frame(feet, yaw, origin, grip, q);
+        let (mut pose, error) = self.authored_bones(feet, yaw, origin, grip, q, alpha, tracked)
+            .unwrap_or_else(|| self.bones(feet, yaw, origin, grip, q, alpha, tracked));
+        self.hands.place(&mut pose);
+        if let Some(arms) = self.authored.as_ref().and_then(|s| s.clips.hands.as_ref()) {
+            arms.pose(&self.ch.skel, &mut pose, alpha);
+        }
+        (pose, error)
     }
 
     fn bones(&self, feet: Vec3, yaw: f32, origin: Vec3, grip: V3, q: Q, alpha: f32, tracked: Option<Quat>) -> (Vec<Mat4>, f32) {

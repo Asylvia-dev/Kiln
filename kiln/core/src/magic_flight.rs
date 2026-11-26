@@ -117,6 +117,7 @@ impl Bolt {
     }
 
     pub fn body(&self) -> &Body { &self.flight.bodies[0] }
+    pub fn spell(&self) -> &Arc<Spell> { &self.spell }
     pub fn projectile_form(&self) -> u32 { self.spell.missile.form }
     pub fn active(&self) -> bool { self.active }
 

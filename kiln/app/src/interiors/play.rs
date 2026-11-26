@@ -146,6 +146,12 @@ impl App {
             gpu.set_chunk(w.centre, uploader.prepare(&w));
             self.stream = Some(stream::Stream::new(files.clone(), uploader, self.initial));
         }
+        // F9 can leave a fallen fight. Start its new round before the destination parks it.
+        if let Some(b) = self.bandit.as_mut().filter(|b| fight::you_fell(b).is_some()) {
+            let fight_ground = if unopposed { &self.ground } else { &ground };
+            fight::restart(b, fight_ground, &self.tune.value);
+            if let Some(magic) = &mut self.magic { magic.cast.reset(); }
+        }
         if unopposed {
             if let Some(b) = self.bandit.take() {
                 let visible = gpu.dynamic_visibility();
@@ -170,13 +176,18 @@ impl App {
                 if let Some(b) = &mut self.bandit { b.upload(gpu); }
             }
             if let Some(b) = &mut self.bandit {
-                if fight::you_fell(b).is_some() { fight::restart(b, &ground, &self.tune.value); }
                 b.carry = Default::default();
                 if let Some(p) = &mut b.player { p.reset(); }
                 let eye = crate::to_local(b.rd.origin, body.eye(1.0));
                 b.sword.teleport(&mut b.rd, sword::place(eye, sword::view_basis(cam.yaw, cam.pitch), guard()));
                 b.rd.save_pose();
+            } else if let Some(avatar) = &mut self.avatar {
+                avatar.enter(&ground, &body, &cam);
             }
+        }
+        if let Some(magic) = &mut self.magic {
+            magic.cast.enter_scene(body.feet(1.0));
+            gpu.set_spell_frame(&crate::gpu::SpellFrame::default());
         }
         self.files = Some(files);
         gpu.reset_history();

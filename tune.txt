@@ -1,5 +1,15 @@
 # Kiln live tuning. Edit and save while the game runs; changes apply at once.
 
+# Effective mass of a launched spell carrier (kg).
+magic.projectile_mass_kg = 2.24
+
+# Fraction of carrier momentum at the centre of a splash.
+magic.splash_impulse_ratio = 0.5
+
+# Fraction of maximum magicka restored each second after the delay.
+magic.regen_fraction_s = 0.03
+magic.regen_delay_s = 1.0
+
 # Spine, neck and head muscle stiffness (Hz)
 stance.spine_hz = 6.5
 
