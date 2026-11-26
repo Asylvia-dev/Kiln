@@ -1,6 +1,8 @@
 //! Kiln: runs the user's own Skyrim install on a new engine.
 //!   kiln-app [--data <Skyrim\Data>] [--cell X Y] [--radius N] [--spawn x z]
 //!   kiln-app --shot out.png [--top] [--cam x y z yawDeg pitchDeg]   offscreen frame, for checks
+//!   kiln-app --interior-trip [--shot shots/trader.png]               Riverwood door, pickup and fresh-process reload
+//!   kiln-app --load <file>                                          resume a Kiln save
 //!   kiln-app --walk [--shot out.png]                                scripted movement test
 //!   kiln-app --seyda-neen-walk | --imperial-sewer-walk [--data DIR]   installed TES3/TES4 walks
 //!   kiln-app --road-crossing                                        Riverwood to Honningbrew boundary check
@@ -52,6 +54,8 @@ mod fight;
 mod gpu;
 mod hud;
 mod save;
+mod interiors;
+mod interior_trip;
 mod ragdoll;
 mod sword;
 mod tuning;
@@ -87,6 +91,8 @@ enum RegionCommand {
 
 struct Args {
     data: Option<String>,
+    load: Option<std::path::PathBuf>,
+    trip: Option<interior_trip::Phase>,
     cell: (i32, i32),
     radius: i32,
     spawn: (f32, f32),
@@ -120,7 +126,7 @@ fn args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args {
         cell: (5, -11), radius: 3, spawn: (328.0, 665.0),
-        data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
+        load: None, trip: None, data: None, shot: None, top: false, cam: None, walk: false, exterior: None,
         road_crossing: false, road_play: false, road_bench: false, road_trip: false, road_trip_views: false, static_bench: false,
         whiterun_play: false, whiterun_check: false, whiterun_view: false, whiterun_bench: false,
         region: None, size: None,
@@ -130,6 +136,10 @@ fn args() -> Args {
     let mut i = 0;
     while i < v.len() {
         match v[i].as_str() {
+            "--load" => { a.load = Some(v.get(i + 1).filter(|s| !s.starts_with("--")).expect("--load requires a save file").into()); i += 1; }
+            "--interior-trip" => a.trip = Some(interior_trip::Phase::Parent),
+            "--interior-trip-write" => a.trip = Some(interior_trip::Phase::Write),
+            "--interior-trip-read" => a.trip = Some(interior_trip::Phase::Read),
             "--data" => { a.data = v.get(i + 1).cloned(); i += 1; }
             "--cell" => { a.cell = (num(i + 1) as i32, num(i + 2) as i32); i += 2; }
             "--radius" => { a.radius = num(i + 1) as i32; i += 1; }
@@ -188,7 +198,8 @@ fn args() -> Args {
         }
         i += 1;
     }
-    if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
+    if a.trip.is_some() { a.cell = (5, -11); a.radius = 1; }
+    else if a.whiterun_play { a.cell = whiterun::START_CELL; a.radius = 1; }
     else if a.whiterun_bench { a.cell = (6, -3); a.radius = 1; }
     else if a.road_trip { a.cell = (5, -11); a.radius = 3; }
     else if a.road_play || a.road_bench { a.cell = (6,-9); a.radius = 1; }
@@ -318,6 +329,7 @@ struct Body {
     third: bool,
     limits: (f32, f32, f32, f32),
     streaming: bool,
+    interior: bool,
 }
 
 impl Body {
@@ -346,13 +358,15 @@ impl Body {
     fn at(ground: &Collision, x: f32, y: f32, z: f32) -> Body {
         let s = PState { x, y, z, on_ground: 1.0, stamina: 100.0, max_stamina: 100.0, ..Default::default() };
         let e = ground.half_extent;
-        Body { prev: s, cur: s, eye_prev: y, eye_height: y, eye_velocity: 0.0, jumping: false, acc: 0.0, tune: DEFAULTS, fly: false, third: false, streaming: false, limits: (e.0 + 8.0, e.1 - 8.0, e.2 + 8.0, e.3 - 8.0) }
+        Body { prev: s, cur: s, eye_prev: y, eye_height: y, eye_velocity: 0.0, jumping: false, acc: 0.0, tune: DEFAULTS, fly: false, third: false, streaming: false, interior: false, limits: (e.0 + 8.0, e.1 - 8.0, e.2 + 8.0, e.3 - 8.0) }
     }
     fn tick(&mut self, ground: &Collision, mx: f32, mz: f32, yaw: f32, flags: u32) -> bool {
         self.prev = self.cur;
         step_player(&mut self.cur, mx, mz, yaw, flags, 1.0, ground, &self.tune, DT);
-        if self.streaming {
-            if ground.terrain(self.cur.x, self.cur.z).is_none() || !self.cur.y.is_finite() {
+        if self.streaming || self.interior {
+            let supported = if self.interior { ground.floor(self.cur.x, self.cur.y, self.cur.z).is_finite() }
+                else { ground.terrain(self.cur.x, self.cur.z).is_some() };
+            if !supported || !self.cur.y.is_finite() {
                 self.cur = self.prev;
                 self.eye_prev = self.eye_height;
                 return false;
@@ -487,9 +501,21 @@ fn main() {
         std::process::exit(if pass { 0 } else { 1 });
     }
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
-    let play_shot = a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
+    if a.trip == Some(interior_trip::Phase::Parent) {
+        interior_trip::launch(&data, a.shot.as_deref()).unwrap_or_else(|e| { eprintln!("FAIL interior trip: {e}"); std::process::exit(1) });
+        return;
+    }
+    let loaded = a.load.as_deref().map(save::Save::read).transpose().unwrap_or_else(|e| {
+        eprintln!("Could not read Kiln save: {e}"); std::process::exit(1)
+    });
+    let play_shot = a.trip.is_some() || a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.magic || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
-    let files = (live || region_play).then(|| world::WorldFiles::open(&data).expect("index Skyrim exterior"));
+    let files = (live || region_play || loaded.is_some()).then(|| Arc::new(world::WorldFiles::open(&data).expect("index Skyrim")));
+    let visits = if (live && !a.road_bench) || loaded.is_some() {
+        let f = files.as_ref().unwrap();
+        let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
+        Some(interiors::Visits::open(f, &data, save).expect("read Riverwood stops"))
+    } else { None };
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
         let (centre, feet, yaw) = region_routes::player_start(files.as_ref().unwrap(), region).unwrap_or_else(|e| {
             eprintln!("Could not start a crossing in region {region:?}: {e}");
@@ -518,7 +544,11 @@ fn main() {
             road_crossing::RoadReplay::new(index).expect("record reference walk")
         })
     } else { None };
-    let w = if live {
+    let w = if let Some(saved) = &loaded {
+        let w = interiors::scene(files.as_ref().unwrap(), saved, a.radius).expect("load saved place");
+        a.cell = w.centre;
+        Ok(w)
+    } else if live {
         files.as_ref().unwrap().load_start(a.cell.0, a.cell.1, a.radius)
     } else {
         world::load(&data, a.cell.0, a.cell.1, a.radius)
@@ -528,14 +558,19 @@ fn main() {
     let ground = Collision::build(&w);
     println!("kiln: collision: {} triangles in {:?}", ground.triangle_count(), t.elapsed());
     if let Some(r) = replay.as_mut().filter(|_| a.static_bench) { r.static_baseline(); }
-    let route_start = if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
-    let body = if a.road_play || a.road_bench {
+    let route_start = if a.trip == Some(interior_trip::Phase::Write) {
+        let wp = &road_trip::ROUTE[0];
+        Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
+    } else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
+    let body = if let Some(saved) = &loaded {
+        interiors::restored_body(&ground, saved).expect("restore saved pose")
+    } else if a.road_play || a.road_bench {
         let at = replay.as_ref().map(|r| r.spawn()).unwrap_or_else(road_crossing::road_spawn);
         Body::at(&ground, at.x, at.y, at.z)
     } else if let Some((feet, _)) = route_start {
         Body::at(&ground, feet.x, feet.y, feet.z)
     } else { Body::spawn(&ground, a.spawn.0, a.spawn.1) };
-    if live && (ground.terrain(body.cur.x, body.cur.z).is_none() || !body.cur.y.is_finite()) {
+    if live && !body.interior && (ground.terrain(body.cur.x, body.cur.z).is_none() || !body.cur.y.is_finite()) {
         eprintln!("Kiln could not find playable Tamriel LAND near X/Z {:.2}/{:.2} in starting block {:?}. Use --region-play RX RY for a verified starting point.", body.cur.x, body.cur.z, a.cell);
         std::process::exit(1);
     }
@@ -1287,7 +1322,8 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
-    let start_yaw = if let Some(r) = &replay { r.heading() }
+    let start_yaw = if let Some(saved) = &loaded { saved.yaw }
+        else if let Some(r) = &replay { r.heading() }
         else if let Some((_, yaw)) = route_start { yaw }
         else if a.road_play { road_crossing::road_yaw() }
         else { start_yaw(&w, body.feet(1.0)) };
@@ -1307,37 +1343,12 @@ fn main() {
 
     let tune = tuning::TuneFile::open(std::path::Path::new("tune.txt"));
     let mut body = body;
-    body.streaming = true;
+    body.streaming = !body.interior;
     tune.value.apply_to(&mut body.tune);
     if a.road_bench { body.tune = DEFAULTS; }
-    // The bandit, three metres in front of you, facing you.
-    let bandit = (|| {
-        let arch = kiln_formats::bsa::Archives::open_data_dir(&data).ok()?;
-        let ch = body::Character::load(&arch, SKELETON, &BANDIT).ok()?;
-        let rag = kiln_formats::nif::ragdoll(&arch.read(SKELETON).ok()??).ok()?;
-        let opponent_yaw = if a.road_play || a.road_bench || route_start.is_some() { cam.yaw + std::f32::consts::PI } else { cam.yaw };
-        let (home, yaw) = bandit_spot(&ground, body.feet(1.0), opponent_yaw);
-        let mut rd = Bandit::stand_up(&ch, &rag, home, yaw, &tune.value.stance);
-        let sword_mesh = body::Prop::load(&arch, SWORD, &["Scb"]).ok()?;
-        let mut player = player_body::PlayerBody::load(&arch).map_err(|e| eprintln!("kiln: no player model: {e}")).ok();
-        let feet = body.feet(1.0);
-        let eye = to_local(rd.origin, body.eye(1.0));
-        let basis = sword::view_basis(cam.yaw, cam.pitch);
-        let ready = guard_pose();
-        let hand = if let Some(p) = &mut player {
-            p.tick(&ground, feet, cam.yaw, true, DT);
-            p.motion_target(feet, rd.origin, eye, basis, &kiln_core::swing::Swing::new(), ready, ready, 0.0)
-        } else { sword::place(eye, basis, ready) };
-        let sword = sword::Sword::attach(&mut rd, hand, &tune.value.sword);
-        // In Riverwood he fights. On the road and route timings he stays a still bystander.
-        let fights = !(a.road_play || a.road_bench || route_start.is_some());
-        let fight = fights.then(|| fight::Fight::load(&arch, &ground, home, yaw, &tune.value, 1)).and_then(|f| f.map_err(|e| eprintln!("kiln: the bandit can't fight: {e}")).ok()).map(|mut f| {
-            f.install(&mut rd, &ground, sword.body, &tune.value);
-            f
-        });
-        Some(Bandit { ch, rag, rd, ids: Vec::new(), home, yaw, sword, carry: sword::Carry::default(), sword_mesh, sword_ids: Vec::new(), player, fight })
-    })();
-    if bandit.is_none() {
+    let stationary = a.road_play || a.road_bench || route_start.is_some();
+    let bandit = (!body.interior).then(|| Bandit::load(files.as_ref().unwrap().archives(), &ground, &body, &cam, &tune.value, stationary)).flatten();
+    if !body.interior && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
     }
     let initial_pose = bandit.as_ref().map_or_else(guard_pose, |b| {
@@ -1346,7 +1357,7 @@ fn main() {
     });
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
-        files, stream: None, initial: stream::Tile { centre: a.cell, radius: a.radius },
+        files: files.unwrap(), visits, trip: a.trip, parked: None, avatar: None, stream: None, initial: stream::Tile { centre: a.cell, radius: a.radius },
         replay, static_bench: a.static_bench, failure: None, started,
         window_size: a.size, shot_path: a.shot, world: Some(w), ground, body, cam,
         state: None, keys: HashSet::new(), grabbed: false, last: std::time::Instant::now(),
@@ -1702,6 +1713,43 @@ struct Bandit {
 }
 
 impl Bandit {
+    fn load(arch: &kiln_formats::bsa::Archives, ground: &Collision, body: &Body, cam: &Camera, tune: &tuning::Tuning, stationary: bool) -> Option<Self> {
+        let ch = body::Character::load(arch, SKELETON, &BANDIT).ok()?;
+        let rag = kiln_formats::nif::ragdoll(&arch.read(SKELETON).ok()??).ok()?;
+        let opponent_yaw = if stationary { cam.yaw + std::f32::consts::PI } else { cam.yaw };
+        let (home, yaw) = bandit_spot(ground, body.feet(1.0), opponent_yaw);
+        let mut rd = Bandit::stand_up(&ch, &rag, home, yaw, &tune.stance);
+        let sword_mesh = body::Prop::load(arch, SWORD, &["Scb"]).ok()?;
+        let mut player = player_body::PlayerBody::load(arch).map_err(|e| eprintln!("kiln: no player model: {e}")).ok();
+        let feet = body.feet(1.0);
+        let eye = to_local(rd.origin, body.eye(1.0));
+        let basis = sword::view_basis(cam.yaw, cam.pitch);
+        let ready = guard_pose();
+        let hand = if let Some(p) = &mut player {
+            p.tick(ground, feet, cam.yaw, true, DT);
+            p.motion_target(feet, rd.origin, eye, basis, &kiln_core::swing::Swing::new(), ready, ready, 0.0)
+        } else { sword::place(eye, basis, ready) };
+        let sword = sword::Sword::attach(&mut rd, hand, &tune.sword);
+        // In Riverwood he fights. On the road and route timings he stays a still bystander.
+        let fights = !stationary;
+        let fight = fights.then(|| fight::Fight::load(arch, ground, home, yaw, tune, 1)).and_then(|f| f.map_err(|e| eprintln!("kiln: the bandit can't fight: {e}")).ok()).map(|mut f| {
+            f.install(&mut rd, ground, sword.body, tune);
+            f
+        });
+        Some(Bandit { ch, rag, rd, ids: Vec::new(), home, yaw, sword, carry: sword::Carry::default(), sword_mesh, sword_ids: Vec::new(), player, fight })
+    }
+
+    fn upload(&mut self, gpu: &mut Gpu) {
+        if let Some(f) = &mut self.fight {
+            f.upload(gpu, &self.sword_mesh);
+        } else {
+            let pose = self.rd.bone_world(&self.ch, 1.0);
+            self.ids = self.ch.parts.iter().enumerate().map(|(pi, part)| gpu.add_dynamic(&self.ch.skin(pi, &pose), &part.indices, &part.texture, part.alpha_test, part.two_sided)).collect();
+        }
+        self.sword_ids = self.sword_mesh.parts.iter().map(|(v, i, t, a, two)| gpu.add_dynamic(v, i, t, *a, *two)).collect();
+        if let Some(p) = &mut self.player { p.upload(gpu); }
+    }
+
     fn stand_up(ch: &body::Character, rag: &kiln_formats::nif::Ragdoll, home: Vec3, yaw: f32, st: &ragdoll::Stance) -> ragdoll::Ragdoll {
         let mut rd = ragdoll::Ragdoll::build(ch, rag, home, yaw);
         rd.fix_hinge_signs(kiln_core::m::Q::axis_angle(kiln_core::m::V3::Z, yaw).rotate(kiln_core::m::V3::Y));
@@ -1717,7 +1765,11 @@ fn to_local(origin: Vec3, p: Vec3) -> kiln_core::m::V3 {
 }
 
 struct App {
-    files: Option<world::WorldFiles>,
+    files: Arc<world::WorldFiles>,
+    visits: Option<interiors::Visits>,
+    trip: Option<interior_trip::Phase>,
+    parked: Option<(Bandit, Vec<bool>)>,
+    avatar: Option<interiors::IndoorAvatar>,
     stream: Option<stream::Stream>,
     initial: stream::Tile,
     replay: Option<road_crossing::RoadReplay>,
@@ -1891,12 +1943,14 @@ impl App {
                     if let Some(r) = &mut self.replay { r.blocked(); }
                     continue;
                 }
+                let mut you = fight::You {
+                    body: &mut self.body, swing: &mut self.swing, cut_aim: &mut self.cut_aim, last_pose: &mut self.last_pose,
+                    landed: &mut self.landed, cam_yaw: self.cam.yaw, cam_pitch: self.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
+                };
                 let events = if let Some(b) = &mut self.bandit {
-                    let mut you = fight::You {
-                        body: &mut self.body, swing: &mut self.swing, cut_aim: &mut self.cut_aim, last_pose: &mut self.last_pose,
-                        landed: &mut self.landed, cam_yaw: self.cam.yaw, cam_pitch: self.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
-                    };
                     fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
+                } else if let Some(avatar) = self.avatar.as_mut().filter(|_| you.body.interior) {
+                    avatar.tick(&mut you, &self.ground, &self.tune.value, DT)
                 } else { Vec::new() };
                 for e in events { self.feedback(e); }
                 if let Some(r) = &mut self.replay {
@@ -1930,7 +1984,7 @@ impl App {
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.state.is_some() { return; }
-        let attrs = Window::default_attributes().with_title("Kiln");
+        let attrs = Window::default_attributes().with_title("Kiln").with_visible(self.trip.is_none());
         let attrs = if let Some((w,h)) = self.window_size {
             attrs.with_inner_size(winit::dpi::PhysicalSize::new(w,h))
         } else { attrs.with_inner_size(winit::dpi::LogicalSize::new(1600,900)) };
@@ -1946,9 +2000,12 @@ impl ApplicationHandler for App {
         let mut gpu = Gpu::new(&adapter, config.format);
         self.hud = Some(hud::Hud::new(&gpu.device, config.format));
         surface.configure(&gpu.device, &config);
-        let files = self.files.take().expect("exterior files");
+        let files = self.files.clone();
         let mut uploader = gpu.stream_uploader();
-        {
+        if self.body.interior {
+            gpu.upload(self.world.as_ref().expect("initial interior"));
+            self.avatar = self.indoor_avatar(&mut gpu);
+        } else {
             let w = self.world.take().expect("initial exterior");
             gpu.set_chunk(self.initial.centre, uploader.prepare(&w));
         }
@@ -1965,7 +2022,7 @@ impl ApplicationHandler for App {
             }
             assert!(loaded.contains(&replay.incoming_tile()), "preloaded route is missing its destination tile");
             println!("kiln: preloaded route tiles {loaded:?}");
-        } else {
+        } else if !self.body.interior {
             let mut stream = stream::Stream::new(files, uploader, self.initial);
             // Let the first neighbouring tile prepare while characters and the first frame upload.
             let p = self.body.cur;
@@ -1981,18 +2038,13 @@ impl ApplicationHandler for App {
             println!("kiln: road timing on {}, {}x{}, {:?}, full scene preloaded: {}",
                 adapter.get_info().name, config.width, config.height, config.present_mode, self.static_bench);
         }
-        if let Some(b) = &mut self.bandit {
-            if let Some(f) = &mut b.fight {
-                f.upload(&mut gpu, &b.sword_mesh);
-            } else {
-                let pose = b.rd.bone_world(&b.ch, 1.0);
-                b.ids = b.ch.parts.iter().enumerate().map(|(pi, part)| gpu.add_dynamic(&b.ch.skin(pi, &pose), &part.indices, &part.texture, part.alpha_test, part.two_sided)).collect();
-            }
-            b.sword_ids = b.sword_mesh.parts.iter().map(|(v, i, t, a, two)| gpu.add_dynamic(v, i, t, *a, *two)).collect();
-            if let Some(p) = &mut b.player { p.upload(&mut gpu); }
-        }
+        if let Some(b) = &mut self.bandit { b.upload(&mut gpu); }
         let depth = gpu.depth_view(config.width, config.height);
         self.state = Some(State { window, surface, config, gpu, depth });
+        if let Some(phase) = self.trip {
+            self.failure = self.trip_run(phase).err().map(|e| e.to_string());
+            el.exit();
+        }
         self.last = std::time::Instant::now();
     }
 
@@ -2057,6 +2109,9 @@ impl ApplicationHandler for App {
                                         self.swing.tune = self.tune.value.swing;
                                         self.cut_aim = Default::default();
                                         self.last_pose = kiln_core::swing::guard();
+                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.body.interior) {
+                                            a.enter(&self.ground, &self.body, &self.cam);
+                                        }
                                         if let Some(b) = &mut self.bandit {
                                             b.carry = Default::default();
                                             let eye = to_local(b.rd.origin, self.body.eye(1.0));
@@ -2067,7 +2122,7 @@ impl ApplicationHandler for App {
                                 }
                                 KeyCode::KeyV => self.body.third = !self.body.third,
                                 KeyCode::Space => self.jump_queued = true,
-                                KeyCode::KeyE => self.hit_queued = Some(if self.keys.contains(&KeyCode::ShiftLeft) { self.tune.value.hard_hit } else { self.tune.value.shove }),
+                                KeyCode::KeyE | KeyCode::KeyI | KeyCode::F5 | KeyCode::F9 => self.visit_key(c),
                                 KeyCode::KeyR => self.reset_queued = true,
                                 _ => {}
                             }
@@ -2098,6 +2153,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.update(dt);
+                if let Some(hud) = &mut self.hud { hud.advance(dt); }
                 if self.failure.is_some() { el.exit(); return; }
                 let Some(s) = &self.state else { return };
                 let acquire = stamp();
@@ -2131,6 +2187,10 @@ impl ApplicationHandler for App {
                         player.draw(&s.gpu, &pose, feet, yaw, !self.body.third, self.body.fly);
                     }
                 }
+                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.body.interior) {
+                    let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
+                    avatar.draw(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha);
+                }
                 // Grass bends around your feet, his feet and his body (render space, metres).
                 {
                     let mut push = Vec::with_capacity(4);
@@ -2160,6 +2220,8 @@ impl ApplicationHandler for App {
                     let (you, him) = (self.body.feet(1.0), f.foe.walker.feet(1.0));
                     let engaged = (you - him).with_y(0.0).length() < 6.0 || f.over.is_some();
                     hud.bars.update(f.you.fraction(), f.foe.health.fraction(), engaged, dt);
+                }
+                if let Some(hud) = &mut self.hud {
                     hud.draw(&s.gpu.device, &s.gpu.queue, &view, s.config.width, s.config.height);
                 }
                 let rendered = stamp();
@@ -2193,7 +2255,7 @@ impl ApplicationHandler for App {
                 if self.fps_t > 0.5 {
                     let p = self.body.cur;
                     let mode = if self.body.fly { "fly" } else if self.body.third { "walk, 3rd person" } else { "walk" };
-                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  RMB: hold to block  WASD  Shift: sprint  Space: jump  V: camera  F: fly  E: shove  Shift+E: hit  R: reset bandit  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
+                    s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  RMB: hold to block  WASD  Shift: sprint  Space: jump  V: camera  F: fly  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
                     self.fps_frames = 0;
                     self.fps_t = 0.0;
                 }
@@ -2202,7 +2264,7 @@ impl ApplicationHandler for App {
                         self.failure = Some("frame limit truncated the road benchmark".into());
                     } else if let Some(path) = &self.shot_path {
                         let (w, h) = (s.config.width, s.config.height);
-                        let bars = self.hud.as_ref().map(|hud| hud.bars.rects(w as f32, h as f32)).unwrap_or_default();
+                        let bars = self.hud.as_ref().map(|hud| hud.rects(w as f32, h as f32)).unwrap_or_default();
                         let written = if bars.is_empty() { s.gpu.screenshot(&cam, w, h, std::path::Path::new(path)) } else {
                             // The health bars are an overlay on the window; stamp them into the capture too.
                             let mut rgba = s.gpu.capture(&cam, w, h);
