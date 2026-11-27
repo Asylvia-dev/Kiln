@@ -298,3 +298,40 @@ fn reader_preserves_unknown_fields_and_continues_at_the_next_boundary() {
     let vm = ix.vmad(rec, &[5, 0, 2, 0, 0, 0, 2, 0x80, 15]).unwrap();
     assert_eq!(vm.opaque_tail.unwrap().1, [2, 0x80, 15]);
 }
+
+fn with_reader(tag: &[u8; 4], fields: &[u8], check: impl FnOnce(&kiln_formats::esm::quest::QuestReader)) {
+    let p = Profile::new();
+    p.plugin("Skyrim.esm", 1, &[], &fixture::record(tag, 0, 0x800, fields));
+    let order = p.order("");
+    let ix = MergedIndex::build(&order).unwrap();
+    let reader =
+        kiln_formats::esm::quest::QuestReader::new(&ix, &Archives::from_load_order(&order).unwrap(), "English")
+            .unwrap();
+    check(&reader);
+}
+
+#[test]
+fn action_timer_uses_snam_after_end_phase_even_without_start_phase() {
+    use profile::field;
+    let mut fields = Vec::new();
+    for start in [None, Some(4u32)] {
+        fields.extend(field(b"ANAM", &2u16.to_le_bytes()));
+        fields.extend(field(b"LNAM", &[3, 1, 4, 1]));
+        if let Some(start) = start {
+            fields.extend(field(b"SNAM", &start.to_le_bytes()));
+        }
+        fields.extend(field(b"ENAM", &9u32.to_le_bytes()));
+        fields.extend(field(b"SNAM", &2.5f32.to_le_bytes()));
+        fields.extend(field(b"ANAM", &[]));
+    }
+    with_reader(b"SCEN", &fields, |r| {
+        let scene = r.scene(0x800).unwrap();
+        assert_eq!(scene.actions[0].start, None);
+        assert_eq!(scene.actions[1].start, Some(4));
+        for action in &scene.actions {
+            assert_eq!(action.seconds, Some(2.5));
+            assert_eq!(action.end, Some(9));
+            assert_eq!(action.lnam.as_deref(), Some([3, 1, 4, 1].as_slice()));
+        }
+    });
+}

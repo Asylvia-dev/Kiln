@@ -249,6 +249,8 @@ pub struct Action {
     pub kind: ActionKind,
     pub name: Option<String>,
     pub actor: Option<i32>,
+    /// xEdit labels action LNAM as unknown. Preserve its payload.
+    pub lnam: Option<Vec<u8>>,
     pub index: u32,
     pub flags: u32,
     pub start: Option<u32>,
@@ -765,6 +767,7 @@ impl<'a> QuestReader<'a> {
                         kind,
                         name: None,
                         actor: None,
+                        lnam: None,
                         index: 0,
                         flags: 0,
                         start: None,
@@ -785,12 +788,10 @@ impl<'a> QuestReader<'a> {
                 match &f.tag {
                     b"NAM0" => a.name = Some(latin1(f.b)),
                     b"ALID" => a.actor = Some(f.number()? as i32),
-                    b"LNAM" => {
-                        let _: [u8; 4] = f.b.try_into()?;
-                    }
+                    b"LNAM" => a.lnam = Some(f.b.to_vec()),
                     b"INAM" => a.index = f.number()?,
                     b"FNAM" => a.flags = f.number()?,
-                    b"SNAM" if a.start.is_none() => a.start = Some(f.number()?),
+                    b"SNAM" if a.end.is_none() => a.start = Some(f.number()?),
                     b"SNAM" => a.seconds = Some(f.float()?),
                     b"ENAM" => a.end = Some(f.number()?),
                     b"PNAM" => a.packages.push(source.link(f.number()?)?),
