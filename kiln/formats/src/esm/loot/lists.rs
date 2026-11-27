@@ -281,7 +281,10 @@ impl Fields<'_> {
         }))
     }
 
-    // wbDefinitionsTES5.pas: RegisterRecordDef(LVLI/LVLN), wbLeveledListEntry.
+    // LVLI/LVLN both use xEdit's TwbGameDefCommon.wbLeveledListEntry. The count
+    // and final padding are optional from member 3, and the default count is one.
+    // An eight-byte LVLO ends immediately after its form. A stored zero is distinct.
+    // https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsCommon.pas#L9107-L9121
     pub(super) fn leveled(&self) -> R<LeveledList> {
         self.check_count(
             b"LLCT",

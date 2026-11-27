@@ -776,6 +776,52 @@ fn lock_levels_flags_and_book_string_tables_remain_distinguishable() {
 }
 
 #[test]
+fn short_lvlo_defaults_only_the_omitted_count() {
+    for kind in [b"LVLI", b"LVLN"] {
+        let head = [&11u16.to_le_bytes()[..], &[0xa5, 0x5a], &RAW.to_le_bytes()].concat();
+        let fields = [
+            field(b"LVLO", &head),
+            field(b"LVLO", &[&head[..], &0u16.to_le_bytes()].concat()),
+            lvlo(RAW, 11, 7),
+        ]
+        .concat();
+        let LootKind::Leveled(l) = read(&index(kind, &fields, &[]), 0x900).unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(
+            l.entries
+                .iter()
+                .map(|e| (e.level, e.form, e.count))
+                .collect::<Vec<_>>(),
+            [1, 0, 7].map(|count| (11, Some(GLOBAL), count))
+        );
+    }
+}
+
+#[test]
+fn critical_on_death_depends_only_on_bit_zero_in_both_layouts() {
+    for (width, effect_at) in [(16, 12), (24, 16)] {
+        for (byte, on_death) in [(0xfe, false), (0xff, true)] {
+            let mut critical = vec![0; width];
+            critical[8] = byte;
+            critical[effect_at..effect_at + 4].copy_from_slice(&RAW.to_le_bytes());
+            let fields = [field(b"DATA", &[0; 10]), field(b"CRDT", &critical)].concat();
+            let LootKind::Item(Item {
+                details:
+                    ItemDetails::Weapon {
+                        critical: Some(c), ..
+                    },
+                ..
+            }) = read(&index(b"WEAP", &fields, &[]), 0x900).unwrap().kind
+            else {
+                panic!()
+            };
+            assert_eq!((c.on_death, c.effect), (on_death, Some(GLOBAL)));
+        }
+    }
+}
+
+#[test]
 fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
     let fields = [
         field(b"RNAM", &[0; 4]),

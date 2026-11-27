@@ -247,7 +247,7 @@ impl Fields<'_> {
                 Ok(Critical {
                     damage: word(b, 0),
                     multiplier: float(b, 4),
-                    on_death: b[8] != 0,
+                    on_death: b[8] & 1 != 0,
                     effect: self.link(num(b, effect_at))?,
                 })
             })
