@@ -252,13 +252,16 @@ impl Save {
     }
 
     pub fn write(&self, path: &Path, order: &LoadOrder) -> io::Result<()> {
-        let dir = save_dir()?;
-        if path.parent() != Some(dir.as_path()) {
+        self.write_in(&save_dir()?, path, order)
+    }
+
+    fn write_in(&self, dir: &Path, path: &Path, order: &LoadOrder) -> io::Result<()> {
+        if path.parent() != Some(dir) {
             return Err(invalid("save destination lies outside the profile saves directory"));
         }
         let contents = self.encode(order)?;
-        fs::create_dir_all(&dir)?;
-        let (temp, file) = create_unique(&dir, "quicksave", "tmp")?;
+        fs::create_dir_all(dir)?;
+        let (temp, file) = create_unique(dir, "quicksave", "tmp")?;
         let result = write_file(file, &contents).and_then(|_| fs::rename(&temp, path));
         if result.is_err() {
             let _ = fs::remove_file(&temp);
@@ -267,10 +270,13 @@ impl Save {
     }
 
     pub fn write_trip(&self, order: &LoadOrder) -> io::Result<PathBuf> {
+        self.write_trip_in(&save_dir()?, order)
+    }
+
+    pub(crate) fn write_trip_in(&self, dir: &Path, order: &LoadOrder) -> io::Result<PathBuf> {
         let contents = self.encode(order)?;
-        let dir = save_dir()?;
-        fs::create_dir_all(&dir)?;
-        let (path, file) = create_unique(&dir, "interior-trip", "kiln")?;
+        fs::create_dir_all(dir)?;
+        let (path, file) = create_unique(dir, "interior-trip", "kiln")?;
         if let Err(err) = write_file(file, &contents) {
             let _ = fs::remove_file(&path);
             return Err(err);
@@ -439,19 +445,19 @@ mod tests {
 
     #[test]
     fn replace_a_unique_slot_without_touching_the_quicksave() -> io::Result<()> {
-        let order = profile().order("");
+        let profile = profile();
+        let dir = profile.0.join("saves");
+        let order = profile.order("");
         let mut save = Save::new(Place::interior(42), [0.0; 3], 0.0);
-        let path = save.write_trip(&order)?;
-        let result = (|| -> io::Result<()> {
-            save.yaw = 2.0;
-            save.write(&path, &order)?;
-            assert_eq!(Save::read(&path, &order)?, save);
-            save.yaw = f32::NAN;
-            assert!(save.write(&path, &order).is_err());
-            assert_eq!(Save::read(&path, &order)?.yaw, 2.0);
-            Ok(())
-        })();
-        fs::remove_file(path)?;
-        result
+        let path = save.write_trip_in(&dir, &order)?;
+        save.yaw = 2.0;
+        save.write_in(&dir, &path, &order)?;
+        assert_eq!(Save::read(&path, &order)?, save);
+        save.yaw = f32::NAN;
+        assert!(save.write_in(&dir, &path, &order).is_err());
+        assert_eq!(Save::read(&path, &order)?.yaw, 2.0);
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        assert!(!dir.join("quicksave.kiln").exists());
+        Ok(())
     }
 }
