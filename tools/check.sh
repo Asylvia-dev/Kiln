@@ -38,6 +38,10 @@ SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats --test ins
 echo "== Skyrim SE plugin precedence, expansion placement and light FormIDs"
 bash kiln/build.sh run --release -p kiln-formats --example loadorder_probe -- "$DATA"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats --example loadorder_probe -- --ignored --test-threads=1
+echo "== quest, loot and sound records across the load order"
+bash kiln/build.sh run --release -p kiln-formats --example quest_probe -- "$DATA"
+bash kiln/build.sh run --release -p kiln-formats --example loot_probe -- "$DATA"
+bash kiln/build.sh run --release -p kiln-formats --example sound_probe -- "$DATA"
 echo "== walk test"; bash kiln/build.sh build --release -p kiln-app
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --walk
 echo "== Riverwood Trader and Sleeping Giant Inn door and lighting survey"

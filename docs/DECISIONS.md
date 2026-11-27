@@ -2,6 +2,20 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Readers keep what they can't interpret, and probes separate our errors from the data's
+
+Three reader families landed for quests and dialogue, loot, and sound. A Fable review of each found no misread field, and the same gap in all three: an unknown condition function, script property, subrecord or dangling entry failed the whole record. A player's modded install has all of those.
+
+- **Keep and report.** An unknown value becomes a variant holding its raw bytes, an unlisted subrecord is kept, a damaged entry costs that entry. The reader returns what it read beside a list of what it could not.
+- **A probe fails on our mistakes, not the game's.** Each probe lists the tags its reader consumes and ignores on purpose, and fails on any other tag, a decode error or a link to the wrong type. Defects in the shipped data are printed as a counted note: thirty `Skyrim.esm` cells name a sound region that exists in no plugin, and four quest links point at engine-defined, deleted or absent records.
+- **Selection stays out of the readers.** Leveled lists expose levels, counts and chance and a loop-free walk of what they can produce. Choosing is game logic.
+- **xEdit is the authority for widths and scales,** over a reviewer's recollection: script fragment indices are 32-bit, and a response's reset interval maps the raw 16-bit value across 24 hours.
+- **Voice and music need a decoder that Kiln doesn't have.** They are WMA audio. Five routes are costed in the swarm notes (`sound-findings.md`); adding a dependency is the owner's call and none is chosen.
+
+## 2026-11-27 — A lane lands after a Fable agent has reviewed its diff
+
+The owner's rule from wave 3 on, in their words: lanes "can merge with your permission or any fable agent", "after review from a fable agent". The earlier second readers ran on Opus and checked safety and scope. The Fable reviews checked field meanings against the formats and whether the types fit the code that will use them, and each led to a send-back the lane's own numbers could not have prompted. Loosening a gate threshold is still the owner's decision: the navigation check's fixed limit became a rate on their say.
+
 ## 2026-11-27 — Scale the navigation check to the installed order
 
 The owner chose a maximum of one malformed edge per 10,000 internal neighbour entries read. The ten-plugin profile contains 85 from Skyrim, 21 from Dawnguard and 116 from Dragonborn. A rate accommodates authored defects across expansions while exposing systematic misreads.
