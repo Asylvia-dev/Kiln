@@ -10,6 +10,10 @@ mod items;
 pub use items::*;
 mod lists;
 pub use lists::*;
+mod walk;
+pub use walk::{actor_sources, outcomes};
+mod weapon;
+pub use weapon::*;
 
 use super::{
     merged_records::checked_subrecords, sub, EsmError, MergedIndex, MergedRecord, REC_DELETED,
@@ -19,6 +23,7 @@ use std::cell::RefCell;
 
 pub type Link = Option<u32>;
 type R<T> = Result<T, EsmError>;
+type TargetTypes = &'static [&'static [u8; 4]];
 
 /// Supplier-local table containing a localized field's string ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,6 +87,10 @@ pub enum LootKind {
         template_flags: TemplateFlags,
         /// TPLT points to NPC_ or LVLN.
         template: Link,
+        /// INAM points to a death-item LVLI. DOFT and SOFT point to OTFT.
+        death_item: Link,
+        default_outfit: Link,
+        sleep_outfit: Link,
         inventory: Vec<InventoryEntry>,
         factions: Vec<Membership>,
     },
@@ -92,7 +101,11 @@ pub enum LootKind {
     Faction(Faction),
     Global(Global),
     Placed(Placed),
-    Cell(Ownership),
+    Cell {
+        ownership: Ownership,
+        /// XEZN points to ECZN.
+        encounter_zone: Link,
+    },
     Item(Item),
 }
 
@@ -128,6 +141,7 @@ struct Fields<'a> {
     rec: &'a MergedRecord,
     all: &'a [([u8; 4], &'a [u8])],
     visit: &'a dyn Fn(Link) -> R<()>,
+    audit_types: bool,
     issues: RefCell<Vec<String>>,
 }
 
@@ -135,14 +149,37 @@ impl Fields<'_> {
     fn get(&self, tag: &[u8; 4]) -> Option<&[u8]> {
         sub(self.all, tag)
     }
-    fn link(&self, raw: u32) -> R<Link> {
-        let form = self.ix.resolve(self.rec, raw)?.map(|f| f.global);
+    // An empty type list is an unrestricted FormID in xEdit.
+    fn visit_link(&self, tag: &[u8; 4], form: Link, types: TargetTypes) -> R<()> {
         (self.visit)(form)?;
+        let Some(id) = form.filter(|_| self.audit_types && !types.is_empty()) else {
+            return Ok(());
+        };
+        let Some(target) = self.ix.get(id) else {
+            return Ok(());
+        };
+        if target.header.flags & REC_DELETED == 0 && !types.contains(&&target.header.tag) {
+            self.issues.borrow_mut().push(format!(
+                "{} target {id:08X} has type {}, expected {}",
+                latin1(tag),
+                latin1(&target.header.tag),
+                types
+                    .iter()
+                    .map(|t| latin1(*t))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ));
+        }
+        Ok(())
+    }
+    fn link(&self, tag: &[u8; 4], raw: u32, types: TargetTypes) -> R<Link> {
+        let form = self.ix.resolve(self.rec, raw)?.map(|f| f.global);
+        self.visit_link(tag, form, types)?;
         Ok(form)
     }
-    fn form(&self, tag: &[u8; 4]) -> R<Link> {
+    fn form(&self, tag: &[u8; 4], types: TargetTypes) -> R<Link> {
         match self.get(tag) {
-            Some(b) => self.link(u32::from_le_bytes(exact(tag, b)?)),
+            Some(b) => self.link(tag, u32::from_le_bytes(exact(tag, b)?), types),
             None => Ok(None),
         }
     }
@@ -231,6 +268,8 @@ pub fn read_with_links(ix: &MergedIndex, id: u32, visit: impl Fn(Link) -> R<()>)
 
 /// Visit unknown and unexpected repeated tags before decoding the payload, so a
 /// malformed field cannot hide a schema finding elsewhere in the same record.
+/// Live targets of the wrong type are recorded in the returned issues. The link
+/// visitor counts missing targets, including unresolved owners of COED unions.
 pub fn read_audited(
     ix: &MergedIndex,
     id: u32,
@@ -238,6 +277,7 @@ pub fn read_audited(
     mut report: impl FnMut(TagIssue),
 ) -> R<LootRecord> {
     with_fields(ix, id, &visit, |f| {
+        f.audit_types = true;
         audit::inspect(&f.rec.header.tag, f.all, &mut report);
         f.decode()
     })
@@ -247,7 +287,7 @@ fn with_fields<T>(
     ix: &MergedIndex,
     id: u32,
     visit: &dyn Fn(Link) -> R<()>,
-    decode: impl FnOnce(&Fields<'_>) -> R<T>,
+    decode: impl FnOnce(&mut Fields<'_>) -> R<T>,
 ) -> R<T> {
     let rec = ix
         .get(id)
@@ -255,12 +295,13 @@ fn with_fields<T>(
         .ok_or_else(|| EsmError(format!("no live record {id:08X}")))?;
     let data = ix.data(rec)?;
     let all = checked_subrecords(&data)?;
-    decode(&Fields {
+    decode(&mut Fields {
         ix,
         rec,
         all: &all,
         issues: RefCell::default(),
         visit,
+        audit_types: false,
     })
 }
 
@@ -271,17 +312,23 @@ impl Fields<'_> {
             b"CONT" => LootKind::Container(self.container()?),
             b"NPC_" => LootKind::Actor {
                 template_flags: self.template_flags()?,
-                template: self.form(b"TPLT")?,
+                template: self.form(b"TPLT", &[b"LVLN", b"NPC_"])?,
+                death_item: self.form(b"INAM", &[b"LVLI"])?,
+                default_outfit: self.form(b"DOFT", &[b"OTFT"])?,
+                sleep_outfit: self.form(b"SOFT", &[b"OTFT"])?,
                 inventory: self.inventory()?,
                 factions: self.memberships()?,
             },
-            b"FLST" => LootKind::FormList(self.forms(b"LNAM")?),
+            b"FLST" => LootKind::FormList(self.forms(b"LNAM", &[])?),
             b"KYWD" => LootKind::Keyword {
                 color: self.get(b"CNAM").map(|b| exact(b"CNAM", b)).transpose()?,
             },
             b"FACT" => LootKind::Faction(self.faction()?),
             b"GLOB" => LootKind::Global(self.global()?),
-            b"CELL" => LootKind::Cell(self.ownership()?),
+            b"CELL" => LootKind::Cell {
+                ownership: self.ownership()?,
+                encounter_zone: self.form(b"XEZN", &[b"ECZN"])?,
+            },
             b"REFR" | b"ACHR" => LootKind::Placed(self.placed()?),
             b"KEYM" | b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"INGR" | b"BOOK"
             | b"SCRL" | b"SLGM" => LootKind::Item(self.item()?),

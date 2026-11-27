@@ -1,60 +1,4 @@
 use super::*;
-use std::collections::HashSet;
-
-/// Each distinct concrete form reachable from an LVLI/LVLN, in first-entry DFS
-/// order. NPC_ TPLT continues the walk to an actor or leveled actor list. A null entry
-/// yields nothing. Levels, counts and chance remain available on the source list.
-pub fn outcomes(ix: &MergedIndex, root: u32) -> R<LootValues<u32>> {
-    if !ix.get(root).is_some_and(|r| {
-        r.header.flags & REC_DELETED == 0 && matches!(&r.header.tag, b"LVLI" | b"LVLN")
-    }) {
-        return Err(EsmError(format!("{root:08X} is not a live leveled list")));
-    }
-    let mut stack = vec![(root, root)];
-    let mut visited = HashSet::new();
-    let mut result = LootValues::default();
-    while let Some((parent, id)) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        let Some(rec) = ix.get(id).filter(|r| r.header.flags & REC_DELETED == 0) else {
-            result.issues.push(format!(
-                "{parent:08X} reaches missing or deleted form {id:08X}"
-            ));
-            continue;
-        };
-        match &rec.header.tag {
-            b"LVLI" | b"LVLN" => match read(ix, id) {
-                Ok(record) => {
-                    result.issues.extend(
-                        record
-                            .issues
-                            .into_iter()
-                            .map(|issue| format!("{id:08X}: {issue}")),
-                    );
-                    let LootKind::Leveled(list) = record.kind else {
-                        unreachable!()
-                    };
-                    stack.extend(
-                        list.entries
-                            .into_iter()
-                            .rev()
-                            .filter_map(|entry| entry.form.map(|child| (id, child))),
-                    );
-                }
-                Err(e) if id == root => return Err(e),
-                Err(e) => result.issues.push(format!("list {id:08X}: {e}")),
-            },
-            b"NPC_" => match with_fields(ix, id, &|_| Ok(()), |f| f.form(b"TPLT")) {
-                Ok(Some(template)) => stack.push((id, template)),
-                Ok(None) => result.values.push(id),
-                Err(e) => result.issues.push(format!("actor {id:08X} template: {e}")),
-            },
-            _ => result.values.push(id),
-        }
-    }
-    Ok(result)
-}
 
 /// Inheritance categories in the NPC_ ACBS template word. Preserve unknown bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +44,8 @@ pub struct EntryExtra {
 
 #[derive(Debug, PartialEq)]
 pub struct LeveledEntry {
+    /// Zero-based LVLO position in the file, including skipped entries.
+    pub ordinal: usize,
     pub level: u16,
     /// LVLN entries reference NPC_ or LVLN. LVLI entries reference items or another LVLI.
     pub form: Link,
@@ -167,9 +113,19 @@ impl Fields<'_> {
         tag: &[u8; 4],
         widths: &[usize],
         form_at: usize,
-        make: impl Fn(&[u8], Link, Option<EntryExtra>) -> T,
+        make: impl Fn(usize, &[u8], Link, Option<EntryExtra>) -> T,
     ) -> R<Vec<T>> {
         let mut entries = Vec::new();
+        let mut next_ordinal = 0;
+        let types: TargetTypes = if &self.rec.header.tag == b"LVLN" {
+            &[b"LVLN", b"NPC_"]
+        } else {
+            // LVLI/LVLO and CNTO both use inventory objects.
+            &[
+                b"ALCH", b"AMMO", b"APPA", b"ARMO", b"BOOK", b"INGR", b"KEYM", b"LIGH", b"LVLI",
+                b"MISC", b"SCRL", b"SLGM", b"WEAP",
+            ]
+        };
         let mut fields = self.all.iter().enumerate().peekable();
         while let Some((i, (t, b))) = fields.next() {
             if t == b"COED" {
@@ -181,30 +137,38 @@ impl Fields<'_> {
             if t != tag {
                 continue;
             }
+            let ordinal = next_ordinal;
+            next_ordinal += 1;
             let extra = fields.next_if(|(_, (t, _))| t == b"COED");
             if let Err(e) = size(tag, b, widths) {
                 self.issues.borrow_mut().push(format!("subrecord {i}: {e}"));
                 continue;
             }
-            let Some(form) = self.entry_link(tag, i, num(b, form_at))? else {
+            let Some(form) = self.entry_link(tag, i, num(b, form_at), types)? else {
                 continue;
             };
             let extra = match extra {
                 Some((j, (_, b))) => self.extra(j, b)?,
                 None => None,
             };
-            entries.push(make(b, form, extra));
+            entries.push(make(ordinal, b, form, extra));
         }
         Ok(entries)
     }
 
     // Outer None means untranslatable; Some(None) is an explicit null on disk.
     // Visitor errors still propagate to an auditing caller.
-    fn entry_link(&self, tag: &[u8; 4], index: usize, raw: u32) -> R<Option<Link>> {
+    fn entry_link(
+        &self,
+        tag: &[u8; 4],
+        index: usize,
+        raw: u32,
+        types: TargetTypes,
+    ) -> R<Option<Link>> {
         match self.ix.resolve(self.rec, raw) {
             Ok(form) => {
                 let link = form.map(|f| f.global);
-                (self.visit)(link)?;
+                self.visit_link(tag, link, types)?;
                 Ok(Some(link))
             }
             Err(e) => {
@@ -224,7 +188,7 @@ impl Fields<'_> {
             self.integer(b"COCT")?.map(|n| n as usize),
             self.all.iter().filter(|(t, _)| t == b"CNTO").count(),
         );
-        self.entries(b"CNTO", &[8], 0, |b, item, extra| InventoryEntry {
+        self.entries(b"CNTO", &[8], 0, |_, b, item, extra| InventoryEntry {
             item,
             count: num(b, 4) as i32,
             extra,
@@ -236,8 +200,8 @@ impl Fields<'_> {
         Ok(Container {
             flags: data[0],
             weight: float(data, 1),
-            open_sound: self.form(b"SNAM")?,
-            close_sound: self.form(b"QNAM")?,
+            open_sound: self.form(b"SNAM", &[b"SNDR"])?,
+            close_sound: self.form(b"QNAM", &[b"SNDR"])?,
             inventory: self.inventory()?,
         })
     }
@@ -249,7 +213,7 @@ impl Fields<'_> {
                 .push(format!("subrecord {index}: {e}"));
             return Ok(None);
         }
-        let Some(owner) = self.entry_link(b"COED", index, num(b, 0))? else {
+        let Some(owner) = self.entry_link(b"COED", index, num(b, 0), &[b"NPC_", b"FACT"])? else {
             return Ok(None);
         };
         let value = num(b, 4);
@@ -262,14 +226,17 @@ impl Fields<'_> {
                 .map(|r| &r.header.tag)
             {
                 Some(b"FACT") => OwnerRequirement::Rank(value as i32),
-                Some(b"NPC_") => match self.entry_link(b"COED", index, value)? {
+                Some(b"NPC_") => match self.entry_link(b"COED", index, value, &[b"GLOB"])? {
                     Some(link) => OwnerRequirement::Global(link),
                     None => OwnerRequirement::Unknown(value),
                 },
                 _ => {
-                    self.issues.borrow_mut().push(format!(
-                        "COED subrecord {index}: owner {id:08X} is not a live NPC or faction"
-                    ));
+                    // An audit already classified this owner as missing or the wrong type.
+                    if !self.audit_types {
+                        self.issues.borrow_mut().push(format!(
+                            "COED subrecord {index}: owner {id:08X} is not a live NPC or faction"
+                        ));
+                    }
                     OwnerRequirement::Unknown(value)
                 }
             },
@@ -291,16 +258,19 @@ impl Fields<'_> {
             self.byte(b"LLCT")?.map(usize::from),
             self.all.iter().filter(|(t, _)| t == b"LVLO").count(),
         );
-        let entries = self.entries(b"LVLO", &[8, 10, 12], 4, |b, form, extra| LeveledEntry {
-            level: word(b, 0),
-            form,
-            count: if b.len() >= 10 { word(b, 8) } else { 1 },
-            extra,
+        let entries = self.entries(b"LVLO", &[8, 10, 12], 4, |ordinal, b, form, extra| {
+            LeveledEntry {
+                ordinal,
+                level: word(b, 0),
+                form,
+                count: if b.len() >= 10 { word(b, 8) } else { 1 },
+                extra,
+            }
         })?;
         Ok(LeveledList {
             chance_none: self.byte(b"LVLD")?.unwrap_or(0),
             flags: LeveledFlags(self.byte(b"LVLF")?.unwrap_or(0)),
-            global: self.form(b"LVLG")?,
+            global: self.form(b"LVLG", &[b"GLOB"])?,
             entries,
         })
     }

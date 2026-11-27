@@ -56,7 +56,7 @@ fn consumed(k: &Tag, t: &Tag) -> Option<Cardinality> {
         (b"CONT" | b"NPC_", b"CNTO") => Many,
         (b"CONT" | b"NPC_", b"COED") => Per(*b"CNTO"),
         (b"CONT" | b"NPC_", b"COCT") | (b"CONT", b"DATA" | b"SNAM" | b"QNAM") => One,
-        (b"NPC_", b"ACBS" | b"TPLT") => One,
+        (b"NPC_", b"ACBS" | b"TPLT" | b"INAM" | b"DOFT" | b"SOFT") => One,
         (b"NPC_", b"SNAM") | (b"FLST", b"LNAM") | (b"FACT", b"XNAM" | b"RNAM") => Many,
         (b"FACT", b"MNAM" | b"FNAM" | b"INAM") => Per(*b"RNAM"),
         (
@@ -66,15 +66,18 @@ fn consumed(k: &Tag, t: &Tag) -> Option<Cardinality> {
         )
         | (b"FACT", b"CRVA")
         | (b"ARMO", b"BODT" | b"BOD2" | b"EAMT")
-        | (b"CELL", b"XOWN" | b"XRNK")
+        | (b"CELL", b"XOWN" | b"XRNK" | b"XEZN")
         | (b"GLOB", b"FNAM" | b"FLTV")
         | (b"KYWD", b"CNAM")
-        | (b"REFR" | b"ACHR", b"XLOC" | b"XOWN" | b"XRNK") => One,
+        | (
+            b"REFR" | b"ACHR",
+            b"XLOC" | b"XOWN" | b"XRNK" | b"NAME" | b"XCNT" | b"XLCM" | b"XEZN",
+        ) => One,
         (_, b"DATA" | b"YNAM" | b"ZNAM" | b"ETYP" | b"EITM") if item(k) => One,
         (
             b"WEAP",
             b"DNAM" | b"EAMT" | b"CRDT" | b"CNAM" | b"EFSD" | b"INAM" | b"WNAM" | b"SNAM" | b"XNAM"
-            | b"NAM7" | b"TNAM" | b"UNAM" | b"NAM9" | b"NAM8" | b"MO3S",
+            | b"NAM7" | b"TNAM" | b"UNAM" | b"NAM9" | b"NAM8" | b"MO3S" | b"VNAM",
         )
         | (b"WEAP" | b"ARMO", b"BAMT" | b"BIDS")
         | (b"ARMO", b"DNAM" | b"RNAM" | b"TNAM" | b"MO2S" | b"MO4S")
@@ -102,25 +105,23 @@ fn ignored(k: &Tag, t: &Tag) -> Option<Cardinality> {
             Per(*b"DSTD")
         }
         (b"ARMO", b"MOD2" | b"MOD4" | b"MO2T" | b"MO4T" | b"ICO2" | b"MIC2" | b"BMCT")
-        | (b"WEAP", b"MOD3" | b"MO3T" | b"NNAM" | b"VNAM") => One,
+        | (b"WEAP", b"MOD3" | b"MO3T" | b"NNAM") => One,
         // Display descriptions and short names; the book reader consumes its text.
         (b"ARMO" | b"WEAP" | b"AMMO" | b"SCRL" | b"ALCH", b"DESC") | (b"AMMO", b"ONAM") => One,
-        // The cell reader only needs ownership. Grid, lighting, regions, water,
-        // visibility, lock list, image space, encounters and acoustics belong to world readers.
+        // Grid, lighting, regions, water, visibility, lock list, image space and acoustics.
         (
             b"CELL",
             b"DATA" | b"LNAM" | b"LTMP" | b"MHDT" | b"TVDT" | b"XCAS" | b"XCCM" | b"XCIM" | b"XCLC"
-            | b"XCLL" | b"XCLR" | b"XCLW" | b"XCMO" | b"XCWT" | b"XEZN" | b"XILL" | b"XLCN"
-            | b"XNAM" | b"XWCN" | b"XWCS" | b"XWCU" | b"XWEM",
+            | b"XCLL" | b"XCLR" | b"XCLW" | b"XCMO" | b"XCWT" | b"XILL" | b"XLCN" | b"XNAM"
+            | b"XWCN" | b"XWCS" | b"XWCU" | b"XWEM",
         ) => One,
-        // Actor appearance, packages, combat, spells, sounds, death items and outfits.
+        // Actor appearance, packages, combat, spells and sounds.
         (
             b"NPC_",
             b"AIDT" | b"ANAM" | b"ATKR" | b"CNAM" | b"CRIF" | b"CSCR" | b"DATA" | b"DEST" | b"DNAM"
-            | b"DOFT" | b"DPLT" | b"ECOR" | b"FTST" | b"GNAM" | b"GWOR" | b"HCLF" | b"INAM"
-            | b"NAM5" | b"NAM6" | b"NAM7" | b"NAM8" | b"NAM9" | b"NAMA" | b"OCOR" | b"PRKZ"
-            | b"QNAM" | b"RNAM" | b"SHRT" | b"SOFT" | b"SPCT" | b"SPOR" | b"VTCK" | b"WNAM"
-            | b"ZNAM",
+            | b"DPLT" | b"ECOR" | b"FTST" | b"GNAM" | b"GWOR" | b"HCLF" | b"NAM5" | b"NAM6"
+            | b"NAM7" | b"NAM8" | b"NAM9" | b"NAMA" | b"OCOR" | b"PRKZ" | b"QNAM" | b"RNAM"
+            | b"SHRT" | b"SPCT" | b"SPOR" | b"VTCK" | b"WNAM" | b"ZNAM",
         ) => One,
         (
             b"NPC_",
@@ -133,17 +134,17 @@ fn ignored(k: &Tag, t: &Tag) -> Option<Cardinality> {
         (b"REFR" | b"ACHR", b"XAPR" | b"XLKR" | b"XLRM" | b"XPWR" | b"PDTO") => Many,
         (
             b"REFR" | b"ACHR",
-            b"DATA" | b"INAM" | b"NAME" | b"XAPD" | b"XESP" | b"XEZN" | b"XIS2" | b"XLCM" | b"XLCN"
-            | b"XLRL" | b"XLRT" | b"XPPA" | b"XPRD" | b"XRGB" | b"XRGD" | b"XSCL",
+            b"DATA" | b"INAM" | b"XAPD" | b"XESP" | b"XIS2" | b"XLCN" | b"XLRL" | b"XLRT" | b"XPPA"
+            | b"XPRD" | b"XRGB" | b"XRGD" | b"XSCL",
         ) => One,
         (b"ACHR", b"XHOR") => One,
         (
             b"REFR",
             b"FNAM" | b"LNAM" | b"ONAM" | b"SCHR" | b"SCTX" | b"TNAM" | b"XACT" | b"XALP" | b"XATR"
-            | b"XCNT" | b"XCVL" | b"XCZA" | b"XCZC" | b"XEMI" | b"XFVC" | b"XHTW" | b"XLIB"
-            | b"XLIG" | b"XLTW" | b"XMBO" | b"XMBP" | b"XMBR" | b"XMRK" | b"XNDP" | b"XOCP"
-            | b"XPOD" | b"XPRM" | b"XRDS" | b"XRMR" | b"XSPC" | b"XTEL" | b"XTNM" | b"XTRI"
-            | b"XWCN" | b"XWCU",
+            | b"XCVL" | b"XCZA" | b"XCZC" | b"XEMI" | b"XFVC" | b"XHTW" | b"XLIB" | b"XLIG"
+            | b"XLTW" | b"XMBO" | b"XMBP" | b"XMBR" | b"XMRK" | b"XNDP" | b"XOCP" | b"XPOD"
+            | b"XPRM" | b"XRDS" | b"XRMR" | b"XSPC" | b"XTEL" | b"XTNM" | b"XTRI" | b"XWCN"
+            | b"XWCU",
         ) => One,
         _ => return None,
     })

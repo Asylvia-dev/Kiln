@@ -208,6 +208,67 @@ fn groupings_keep_forms_separate_from_numbers_and_text_ids() {
     );
 }
 #[test]
+fn actor_placement_and_cell_loot_fields_use_the_winning_contributor() {
+    let link = |tag, raw: u32| field(tag, &raw.to_le_bytes());
+    let actor = [
+        link(b"INAM", RAW),
+        link(b"DOFT", RAW + 1),
+        link(b"SOFT", RAW + 2),
+    ]
+    .concat();
+    let ix = index(b"NPC_", &actor, &[]);
+    assert!(matches!(read(&ix, 0x900).unwrap().kind,
+        LootKind::Actor { death_item, default_outfit, sleep_outfit, .. }
+        if [death_item, default_outfit, sleep_outfit] == [GLOBAL, GLOBAL+1, GLOBAL+2].map(Some)));
+
+    let zone = link(b"XEZN", RAW + 1);
+    for (placed, base) in [(b"ACHR", b"NPC_"), (b"REFR", b"WEAP")] {
+        let fields = [
+            link(b"NAME", RAW),
+            zone.clone(),
+            field(b"XCNT", &(-3i32).to_le_bytes()),
+            field(b"XLCM", &2i32.to_le_bytes()),
+        ]
+        .concat();
+        let ix = index(placed, &fields, &record(base, 0, RAW, &[]));
+        let LootKind::Placed(p) = read(&ix, 0x900).unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(
+            p.base,
+            Some(PlacedBase {
+                id: GLOBAL,
+                tag: Some(*base)
+            })
+        );
+        assert_eq!(
+            (p.encounter_zone, p.stack_count, p.level_modifier),
+            (Some(GLOBAL + 1), Some(-3), Some(2))
+        );
+    }
+    let ix = index(b"REFR", &link(b"NAME", RAW), &[]);
+    assert!(matches!(read(&ix, 0x900).unwrap().kind, LootKind::Placed(p)
+        if p.base == Some(PlacedBase { id: GLOBAL, tag: None }) && p.stack_count.is_none()));
+    let ix = index(b"CELL", &zone, &[]);
+    assert!(
+        matches!(read(&ix, 0x900).unwrap().kind, LootKind::Cell { encounter_zone, .. } if encounter_zone == Some(GLOBAL+1))
+    );
+
+    let fields = [field(b"DATA", &[0; 10]), link(b"VNAM", 2)].concat();
+    let ix = index(b"WEAP", &fields, &[]);
+    assert!(matches!(
+        read(&ix, 0x900).unwrap().kind,
+        LootKind::Item(Item {
+            details: ItemDetails::Weapon {
+                detection_sound_level: Some(2),
+                ..
+            },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn locks_keep_absence_distinct_from_a_keyless_lock() {
     for width in [9, 12, 20] {
         let mut b = vec![0; width];
@@ -515,34 +576,96 @@ fn audit_sees_the_suppliers_links_including_explicit_nulls_and_embedded_textures
     }
 }
 #[test]
-fn weapon_dnam_keeps_both_flag_words_and_the_signed_skill() {
+fn weapon_dnam_reads_complete_fields_and_preserves_unknown_bytes_at_any_size() {
     let mut b = [0xCC; 100];
     b[0] = 9;
     b[4..8].copy_from_slice(&1.25f32.to_le_bytes());
     b[8..12].copy_from_slice(&2.5f32.to_le_bytes());
     b[12..14].copy_from_slice(&0x8088u16.to_le_bytes());
+    b[16..20].copy_from_slice(&37.5f32.to_le_bytes());
+    b[24..28].copy_from_slice(&[82, 19, 2, 6]);
+    b[28..32].copy_from_slice(&6.0f32.to_le_bytes());
+    b[32..36].copy_from_slice(&12.0f32.to_le_bytes());
+    b[36..40].copy_from_slice(&3u32.to_le_bytes());
     b[40..44].copy_from_slice(&0x80002002u32.to_le_bytes());
+    for (i, v) in [1.5f32, 3.0, 0.4, 0.6, 2.0, 1.75, 6.5].iter().enumerate() {
+        b[44 + i * 4..48 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
     b[76..80].copy_from_slice(&(-1i32).to_le_bytes());
+    b[88..92].copy_from_slice(&(-2i32).to_le_bytes());
     b[96..].copy_from_slice(&0.75f32.to_le_bytes());
-    let fields = [field(b"DATA", &[0; 10]), field(b"DNAM", &b)].concat();
-    let LootKind::Item(item) = read(&index(b"WEAP", &fields, &[]), 0x900).unwrap().kind else {
-        panic!()
-    };
-    assert!(matches!(
-        item.details,
-        ItemDetails::Weapon {
-            handling: Some(WeaponHandling {
-                animation_type: 9,
-                speed: 1.25,
-                reach: 2.5,
-                flags: 0x8088,
-                flags2: 0x80002002,
-                skill: -1,
-                stagger: 0.75,
-            }),
+    let decode = |bytes: &[u8]| {
+        let fields = [field(b"DATA", &[0; 10]), field(b"DNAM", bytes)].concat();
+        let LootKind::Item(Item {
+            details: ItemDetails::Weapon {
+                handling: Some(h), ..
+            },
             ..
-        }
-    ));
+        }) = read(&index(b"WEAP", &fields, &[]), 0x900).unwrap().kind
+        else {
+            panic!()
+        };
+        assert_eq!(&*h.raw, bytes);
+        h
+    };
+    let h = decode(&b);
+    assert_eq!(
+        (h.animation_type(), h.speed(), h.reach()),
+        (Some(9), Some(1.25), Some(2.5))
+    );
+    assert_eq!(
+        h.flags(),
+        Some(0x8000 | weapon_flags::CANNOT_DROP | weapon_flags::NON_PLAYABLE)
+    );
+    assert_eq!(
+        h.flags2(),
+        Some(0x80000000 | weapon_flags2::NPCS_USE_AMMO | weapon_flags2::BOUND_WEAPON)
+    );
+    assert_eq!(
+        [
+            h.base_vats_to_hit_chance(),
+            h.attack_animation(),
+            h.projectile_count(),
+            h.embedded_weapon_actor_value()
+        ],
+        [82, 19, 2, 6].map(Some)
+    );
+    assert_eq!(
+        [h.sight_fov(), h.min_range(), h.max_range()],
+        [37.5, 6.0, 12.0].map(Some)
+    );
+    assert_eq!(h.on_hit(), Some(3));
+    assert_eq!(
+        [
+            h.animation_attack_multiplier(),
+            h.fire_rate(),
+            h.rumble_left_motor_strength(),
+            h.rumble_right_motor_strength(),
+            h.rumble_duration(),
+            h.damage_to_weapon_multiplier(),
+            h.attack_shots_per_second()
+        ],
+        [1.5, 3.0, 0.4, 0.6, 2.0, 1.75, 6.5].map(Some)
+    );
+    assert_eq!(
+        (h.skill(), h.resist(), h.stagger()),
+        (Some(-1), Some(-2), Some(0.75))
+    );
+    for range in [
+        WeaponHandling::UNKNOWN_20,
+        WeaponHandling::UNKNOWN_72,
+        WeaponHandling::UNKNOWN_80,
+        WeaponHandling::UNKNOWN_92,
+    ] {
+        assert!(h.raw[range].iter().all(|byte| *byte == 0xCC));
+    }
+    assert_eq!(decode(&[]).animation_type(), None);
+    let short = decode(&b[..90]);
+    assert_eq!(
+        (short.skill(), short.resist(), short.stagger()),
+        (Some(-1), None, None)
+    );
+    assert_eq!(decode(&[&b[..], &[1, 2]].concat()).stagger(), h.stagger());
 }
 
 #[test]
@@ -582,7 +705,73 @@ fn actor_template_categories_and_links_survive_a_cyclic_nested_list() {
     assert!(template_flags.uses(TemplateFlags::FACTIONS | TemplateFlags::INVENTORY));
     assert!(!template_flags.uses(TemplateFlags::TRAITS));
     assert_eq!(template, Some(GLOBAL + 1));
-    assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL + 2]);
+    assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL]);
+}
+
+#[test]
+fn category_sources_follow_the_selected_bit_and_keep_the_nearest_readable_actor() {
+    fn actor(id: u32, flags: u16, target: u32) -> Vec<u8> {
+        let mut acbs = [0; 24];
+        acbs[18..20].copy_from_slice(&flags.to_le_bytes());
+        record(
+            b"NPC_",
+            0,
+            id,
+            &[field(b"ACBS", &acbs), field(b"TPLT", &target.to_le_bytes())].concat(),
+        )
+    }
+    let inventory = TemplateFlags::INVENTORY;
+    let traits = TemplateFlags::TRAITS;
+    let a = RAW;
+    let b = RAW + 1;
+    let c = RAW + 2;
+    let list = RAW + 3;
+    let ix = index(
+        b"LVLN",
+        &lvlo(a, 1, 1),
+        &[
+            actor(a, traits, list),
+            record(b"LVLN", 0, list, &lvlo(b, 1, 1)),
+            actor(b, inventory, c),
+            record(b"NPC_", 0, c, &[]),
+        ]
+        .concat(),
+    );
+    assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL, GLOBAL + 1]);
+    for (id, category, expected) in [
+        (GLOBAL, inventory, GLOBAL),
+        (GLOBAL, traits, GLOBAL + 1),
+        (GLOBAL + 1, inventory, GLOBAL + 2),
+        (GLOBAL + 1, traits, GLOBAL + 1),
+    ] {
+        let sources = actor_sources(&ix, id, category).unwrap();
+        assert_eq!(sources.values, [expected]);
+        assert!(sources.issues.is_empty(), "{:?}", sources.issues);
+    }
+    for (target, tail, expected, issue) in [
+        (c, record(b"NPC_", 0, c, &[]), GLOBAL + 2, None),
+        (a, vec![], GLOBAL + 1, Some("cycle")),
+        (c, vec![], GLOBAL + 1, Some("FE000903")),
+        (
+            c,
+            record(b"NPC_", 0, c, &field(b"ACBS", &[0])),
+            GLOBAL + 1,
+            Some("ACBS"),
+        ),
+    ] {
+        let ix = index(
+            b"LVLN",
+            &lvlo(a, 1, 1),
+            &[actor(a, traits, b), actor(b, traits, target), tail].concat(),
+        );
+        let sources = actor_sources(&ix, GLOBAL, traits).unwrap();
+        assert_eq!(sources.values, [expected]);
+        assert_eq!(sources.issues.len(), usize::from(issue.is_some()));
+        if let Some(issue) = issue {
+            assert!(sources.issues[0].contains(issue));
+        }
+        assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL]);
+    }
 }
 
 #[test]
@@ -845,6 +1034,35 @@ fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
             TagIssue::Repeated(*b"DATA")
         ]
     );
+}
+
+#[test]
+fn leveled_ordinals_include_unreadable_entries_but_exclude_their_extra_fields() {
+    for tag in [b"LVLI", b"LVLN"] {
+        let fields = [
+            field(b"LLCT", &[5]),
+            lvlo(RAW, 1, 1),
+            field(b"LVLO", &[0; 3]),
+            field(b"COED", &[0; 12]),
+            lvlo(0, 2, 1),
+            lvlo(0x0100_1901, 3, 1), // object exceeds the light plugin's 12-bit range
+            field(b"COED", &[0; 12]),
+            lvlo(RAW, 4, 1),
+        ]
+        .concat();
+        let r = read(&index(tag, &fields, &[]), 0x900).unwrap();
+        let LootKind::Leveled(l) = r.kind else {
+            panic!()
+        };
+        assert_eq!(r.issues.len(), 2);
+        assert_eq!(
+            l.entries
+                .iter()
+                .map(|e| (e.ordinal, e.form))
+                .collect::<Vec<_>>(),
+            [(0, Some(GLOBAL)), (2, None), (4, Some(GLOBAL))]
+        );
+    }
 }
 
 #[test]
