@@ -8,7 +8,7 @@ The save’s tick drives both the time of day and Embry’s position. Cold load 
 
 ## 2026-11-27 — Resolve files and records from the same profile
 
-Open one asset view for the record snapshot and share it across worldspaces and checks. Loose names are fixed at launch so a streaming archive hit needs no filesystem lookup. The installed comparison changes one overlapping mesh, the Rare Curios flame stalk supplied by Saints & Seducers in the active order.
+Open one asset view for the record snapshot and share it across worldspaces and checks. Loose names are fixed at launch so a streaming archive hit needs no filesystem lookup. The installed comparison changes one overlapping mesh, the Rare Curios flame stalk supplied by Saints & Seducers in the active order. Kiln skips `MarketplaceTextures.bsa` and its 136 store menu images because the archive belongs to no active plugin and is absent from the default archive list in Skyrim_Default.ini.
 
 ## 2026-11-27 — Loot preserves actor identities and checks the type of live targets
 
