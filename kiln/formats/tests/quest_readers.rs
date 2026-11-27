@@ -44,3 +44,31 @@ fn winning_plugin_localizes_each_field_with_per_key_english_fallback() {
         assert_eq!(strings.lookup(rec,kind,&10u32.to_le_bytes()).unwrap(),None);
     }
 }
+
+fn override_index(tag: &[u8;4]) -> (Profile, MergedIndex) {
+    let p = Profile::new();
+    let record = fixture::record(tag, 0, 0x800, &[]);
+    p.plugin("Skyrim.esm", 1, &[], &record);
+    p.plugin("Other.esp", 0, &["Skyrim.esm"], &[]);
+    p.plugin("Story.esp", 0, &["Skyrim.esm"], &record);
+    let ix = MergedIndex::build(&p.order("*Other.esp\n*Story.esp\n")).unwrap();
+    (p, ix)
+}
+
+#[test]
+fn vmad_resolves_object_arrays_in_supplier_and_checks_fragment_boundary() {
+    use kiln_formats::esm::script::{Trigger,Value,Object};
+    let (_p, ix) = override_index(b"INFO");
+    let rec = ix.get(0x800).unwrap();
+    let mut vm = vec![5,0, 2,0, 1,0, 1,0,b'S', 0, 1,0, 1,0,b'P', 11,1, 2,0,0,0];
+    vm.extend([0,0, 4,0, 1,8,0,1, 0,0,255,255, 0,0,0,0]);
+    vm.extend([2,2, 0,0, 0, 1,0,b'S', 1,0,b'F']);
+    let result = ix.vmad(rec, &vm).unwrap();
+    assert_eq!(result.scripts[0].properties[0].values, [
+        Value::Object(Object{form: Some(0x02000801),alias:4}), Value::Object(Object{form:None,alias:-1})
+    ]);
+    assert_eq!(result.fragments.unwrap().entries[0].trigger, Trigger::End);
+    assert!(ix.vmad(rec,&vm[..vm.len()-1]).is_err());
+    vm.push(0);
+    assert!(ix.vmad(rec,&vm).is_err());
+}
