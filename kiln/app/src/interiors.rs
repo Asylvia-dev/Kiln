@@ -37,7 +37,7 @@ pub(super) struct Visits {
 }
 
 impl Visits {
-    pub fn open(files: &Arc<WorldFiles>, save: Save) -> Result<Self> {
+    pub fn open(files: &Arc<WorldFiles>, mut save: Save) -> Result<Self> {
         let ix = files.index();
         let names = files.item_names()?;
         let exterior = Place::world(files.world_id());
@@ -76,8 +76,8 @@ impl Visits {
         }
         if gates.is_empty() { return Err("WhiterunWorld has no reciprocal Tamriel gate".into()); }
         objects.insert(city_place, gates);
+        Self::reconcile(&objects, &mut save)?;
         let mut visits = Self { tamriel: files.clone(), city, objects, names, save, meshes: Default::default(), inventory_cursor: 0 };
-        visits.validate(&visits.save)?;
         visits.meshes = visits.targets(visits.files_for(visits.save.place), &visits.save)?;
         Ok(visits)
     }
@@ -119,14 +119,15 @@ impl Visits {
         format!("Inventory {}/{}   {name} ×{quantity}", index + 1, count)
     }
 
-    pub fn validate(&self, save: &Save) -> Result<()> {
-        if !self.objects.contains_key(&save.place) { return Err("unknown saved place".into()); }
-        for (id, item) in &save.inventory {
-            let valid = self.objects.get(&id.place).is_some_and(|targets| targets.iter().any(|t|
+    fn reconcile(objects: &BTreeMap<Place, Vec<Target>>, save: &mut Save) -> Result<()> {
+        if !objects.contains_key(&save.place) { return Err("unknown saved place".into()); }
+        save.inventory.retain(|id, item| {
+            let valid = objects.get(&id.place).is_some_and(|targets| targets.iter().any(|t|
                 t.destination.is_none() && t.reference.form == id.global &&
                 t.reference.base == item.base && t.reference.count == item.count));
-            if !valid { return Err(format!("saved placement {:06X} no longer matches the install", id.global).into()); }
-        }
+            if !valid { eprintln!("kiln: skipped saved item {:08X}: placement, base or count no longer matches the install", id.global); }
+            valid
+        });
         Ok(())
     }
 
@@ -156,6 +157,38 @@ impl Visits {
             let line = if r.count == 1 { format!("Taken: {name}") } else { format!("Taken: {name} ({})", r.count) };
             Ok((next, Some(line)))
         }
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use crate::test_install::{field, group, record, Profile};
+
+    #[test]
+    fn changed_placement_is_skipped_and_the_other_saved_stack_survives() {
+        let p = Profile::new();
+        let place = Place::interior(0x800);
+        let placed = |id, base: u32| record(b"REFR", 0, id, &field(b"NAME", &base.to_le_bytes()));
+        let children = |records: &[u8]| group(place.global, esm::G_CELL_CHILDREN, records);
+        let original = [placed(0x801, 0x901), placed(0x802, 0x902)].concat();
+        p.plugin("Skyrim.esm", 1, &[], &children(&original));
+        let mut save = Save::new(place, [1., 2., 3.], 0.5);
+        let order = p.order("");
+        let ix = esm::MergedIndex::build(&order).unwrap();
+        for r in ix.placements(place.global).unwrap() { save.take(place.reference(r.form), r.base, r.count); }
+        assert_eq!(save.inventory.len(), 2);
+        let path = save.write_trip(&order).unwrap();
+        p.plugin("Replacement.esp", 0, &["Skyrim.esm"], &children(&placed(0x801, 0x903)));
+        let active = p.order("*Replacement.esp");
+        let mut restored = Save::read(&path, &active).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let ix = esm::MergedIndex::build(&active).unwrap();
+        let targets = ix.placements(place.global).unwrap().into_iter()
+            .map(|reference| Target { reference, destination: None }).collect();
+        Visits::reconcile(&BTreeMap::from([(place, targets)]), &mut restored).unwrap();
+        save.inventory.remove(&place.reference(0x801));
+        assert_eq!(restored, save);
     }
 }
 

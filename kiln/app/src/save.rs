@@ -1,4 +1,4 @@
-//! Kiln's v1 save. Each inventory stack keeps the placed REFR it came from, so
+//! Kiln's save. Each inventory stack keeps the placed REFR it came from, so
 //! that exact instance stays absent when its cell is loaded again.
 use kiln_formats::loadorder::{FormId, LoadOrder};
 use std::collections::BTreeMap;
@@ -8,7 +8,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const HEADER: &str = "KILN-SAVE\t1\n";
+const V1: &str = "KILN-SAVE\t1\n";
+const V2: &str = "KILN-SAVE\t2\n";
 const SOURCE: &str = "SkyrimSE";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -18,12 +19,15 @@ fn invalid(message: &str) -> io::Error {
 
 // Simulation and merged record lookups use session IDs. Only the owning filename
 // and local number cross the disk boundary, even for references injected by an override.
-fn identity(order: &LoadOrder, global: u32) -> io::Result<FormId> {
-    order.identity(global).ok_or_else(|| invalid(&format!("no plugin owns form {global:08x}")))
+fn identity(order: &LoadOrder, global: u32) -> io::Result<(&str, u32)> {
+    let id = order.identity(global).ok_or_else(|| invalid(&format!("no plugin owns form {global:08x}")))?;
+    let owner = order.plugins().iter().find(|p| p.header.name.to_lowercase() == id.plugin())
+        .expect("identity comes from an active owner");
+    Ok((&owner.header.name, id.local))
 }
 
-fn saved_form(id: &FormId) -> String {
-    format!("{}\t{:06x}", id.plugin(), id.local)
+fn saved_form((name, local): (&str, u32)) -> String {
+    format!("{name}\t{local:06x}")
 }
 
 fn read_form(order: &LoadOrder, plugin: &str, local: &str) -> io::Result<u32> {
@@ -64,7 +68,7 @@ impl Place {
 
     fn fields(self, order: &LoadOrder) -> io::Result<String> {
         let kind = if self.is_interior() { "cell" } else { "world" };
-        Ok(format!("{SOURCE}\t{kind}\t{}", saved_form(&identity(order, self.global)?)))
+        Ok(format!("{SOURCE}\t{kind}\t{}", saved_form(identity(order, self.global)?)))
     }
 
     fn parse(order: &LoadOrder, source: &str, kind: &str, plugin: &str, id: &str) -> io::Result<Self> {
@@ -130,28 +134,35 @@ impl Save {
         }
     }
 
+    // Skyrim.esm owns full slot zero in every supported profile. V1 allowed only its forms.
+    fn needs_v2(&self) -> bool {
+        let later = |id| id > 0x00ff_ffff;
+        later(self.place.global) || self.resident.is_some_and(|r| later(r.actor) || later(r.package))
+            || self.inventory.iter().any(|(id, item)| later(id.place.global) || later(id.global) || later(item.base))
+    }
+
     fn encode(&self, order: &LoadOrder) -> io::Result<String> {
         if !self.position.iter().chain([&self.yaw]).all(|v| v.is_finite()) {
             return Err(invalid("player pose is not finite"));
         }
-        let mut text = String::from(HEADER);
+        let mut text = String::from(if self.needs_v2() { V2 } else { V1 });
         let [x, y, z] = self.position;
         writeln!(text, "player\t{}\t{x}\t{y}\t{z}\t{}", self.place.fields(order)?, self.yaw).unwrap();
         if let Some(r) = self.resident {
             let actor = identity(order, r.actor)?;
             let package = identity(order, r.package)?;
-            write!(text, "resident\t{}\t", saved_form(&actor)).unwrap();
-            if actor.plugin() != package.plugin() {
-                write!(text, "{}\t", package.plugin()).unwrap();
+            write!(text, "resident\t{}\t", saved_form(actor)).unwrap();
+            if actor.0 != package.0 {
+                write!(text, "{}\t", package.0).unwrap();
             }
-            writeln!(text, "{:06x}\t{}", package.local, r.tick).unwrap();
+            writeln!(text, "{:06x}\t{}", package.1, r.tick).unwrap();
         }
         for (id, item) in &self.inventory {
             if item.count == 0 {
                 return Err(invalid("invalid item count"));
             }
             writeln!(text, "taken\t{}\t{}\t{}\t{}", id.place.fields(order)?,
-                saved_form(&identity(order, id.global)?), saved_form(&identity(order, item.base)?), item.count).unwrap();
+                saved_form(identity(order, id.global)?), saved_form(identity(order, item.base)?), item.count).unwrap();
         }
         let sum = checksum(&text);
         writeln!(text, "end\t{sum:08x}").unwrap();
@@ -162,7 +173,8 @@ impl Save {
     }
 
     fn decode(text: &str, order: &LoadOrder) -> io::Result<Self> {
-        if !text.starts_with(HEADER) {
+        let v2 = text.starts_with(V2);
+        if !v2 && !text.starts_with(V1) {
             return Err(invalid("unrecognized Kiln save or unsupported version"));
         }
         let (body, sum) = text.rsplit_once("\nend\t").ok_or_else(|| invalid("missing save footer"))?;
@@ -183,7 +195,7 @@ impl Save {
             if fields.first() == Some(&"resident") {
                 let (actor_plugin, actor, package_plugin, package, tick) = match fields.as_slice() {
                     ["resident", owner, actor, package, tick] => (owner, actor, owner, package, tick),
-                    ["resident", owner, actor, other, package, tick] => (owner, actor, other, package, tick),
+                    ["resident", owner, actor, other, package, tick] if v2 => (owner, actor, other, package, tick),
                     _ => return Err(invalid("malformed resident record")),
                 };
                 let state = ResidentState {
@@ -205,6 +217,7 @@ impl Save {
                 return Err(invalid("duplicate taken reference"));
             }
         }
+        if !v2 && save.needs_v2() { return Err(invalid("v1 save uses an unsupported plugin")); }
         Ok(save)
     }
 
@@ -304,6 +317,7 @@ mod tests {
         assert!(!save.take(item, 0xff, 3));
         assert!(!save.is_taken(&world.reference(item.global)));
         let encoded = save.encode(&order).unwrap();
+        assert!(encoded.starts_with(V1) && encoded.contains("Skyrim.esm"));
         assert_eq!(Save::decode(&encoded, &order).unwrap(), save);
         assert!(Save::decode(&encoded.replace("-1.332", "-1.333"), &order).is_err());
         assert!(Save::decode(&format!("{encoded}junk"), &order).is_err());
@@ -324,7 +338,7 @@ mod tests {
             format!("{player}\n{taken}\n{taken}"),
             format!("{player}\n{}", taken.replace("000044\t2", "000044\t0")),
         ] {
-            let body = format!("{HEADER}{records}\n");
+            let body = format!("{V1}{records}\n");
             assert!(Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body)), &order).is_err());
         }
     }
@@ -352,14 +366,38 @@ mod tests {
         assert_ne!(first.place, later.place);
         assert_ne!(first.inventory.keys().next().unwrap().global, later.inventory.keys().next().unwrap().global);
         let text = first.encode(&before).unwrap();
+        assert!(text.starts_with(V2) && text.contains("Room.esp") && text.contains("Item.esl"));
         assert_eq!(Save::decode(&text, &after).unwrap(), later);
+        let (body, _) = text.rsplit_once("end\t").unwrap();
+        for (body, valid) in [(body.replace("Room.esp", "rOoM.eSp"), true), (body.replacen(V2, V1, 1), false)] {
+            assert_eq!(Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body)), &after).is_ok(), valid);
+        }
         assert!(Save::decode(&text, &p.order("*Room.esp")).is_err());
+    }
+
+    #[test]
+    fn each_non_skyrim_owner_requires_v2_even_without_a_split_resident_row() {
+        let p = profile();
+        p.plugin("Room.esp", 0, &["Skyrim.esm"], &[]);
+        let order = p.order("*Room.esp");
+        let later = FormId::new("Room.esp", 0x801).global(&order).unwrap();
+        for (player, place, object, base, actor, package) in [
+            (later, 1, 2, 3, 4, 5), (1, later, 2, 3, 4, 5), (1, 1, later, 3, 4, 5),
+            (1, 1, 2, later, 4, 5), (1, 1, 2, 3, later, 5), (1, 1, 2, 3, 4, later),
+        ] {
+            let mut save = Save::new(Place::world(player), [0.; 3], 0.);
+            save.take(Place::interior(place).reference(object), base, 1);
+            save.resident = Some(ResidentState { actor, package, tick: 9 });
+            let text = save.encode(&order).unwrap();
+            assert!(text.starts_with(V2));
+            assert_eq!(Save::decode(&text, &order).unwrap(), save);
+        }
     }
 
     #[test]
     fn v1_resident_with_a_shared_owner_still_loads() {
         let order = profile().order("");
-        let body = format!("{HEADER}player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0\nresident\tSkyrim.esm\t03550c\t08b827\t23\n");
+        let body = format!("{V1}player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0\nresident\tSkyrim.esm\t03550c\t08b827\t23\n");
         let save = Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body)), &order).unwrap();
         assert_eq!(save.resident, Some(ResidentState { actor: 0x3550c, package: 0x8b827, tick: 23 }));
     }

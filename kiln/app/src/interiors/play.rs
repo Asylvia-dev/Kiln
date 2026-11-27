@@ -102,9 +102,9 @@ impl App {
 
     /// Stage and validate the destination before retiring the currently playable place.
     /// Dropping the worker joins it, so a queued exterior result cannot reach an interior.
-    pub(crate) fn restore(&mut self, next: Save) -> Result<()> {
+    pub(crate) fn restore(&mut self, mut next: Save) -> Result<()> {
         let visits = self.game.visits.as_ref().ok_or("no active place")?;
-        visits.validate(&next)?;
+        super::Visits::reconcile(&visits.objects, &mut next)?;
         let tick = self.game.resident.as_ref().map(|r| r.restore_tick(next.resident)).transpose()?;
         let files = visits.files_for(next.place).clone();
         let unopposed = visits.unopposed(next.place);

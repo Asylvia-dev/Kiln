@@ -231,15 +231,17 @@ fn main() {
         let f = files.as_ref().expect("Skyrim save needs its load order");
         save::Save::read(path, f.index().order())
     }).transpose().unwrap_or_else(|e| interiors::start_error("read Kiln save", e));
-    let visits = if a.world.is_none() && ((live && !a.road_bench) || loaded.is_some()) {
+    let restoring = loaded.is_some();
+    let visits = if a.world.is_none() && ((live && !a.road_bench) || restoring) {
         let f = files.as_ref().unwrap();
-        let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
+        let save = loaded.unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
         match interiors::Visits::open(f, save) {
             Ok(v) => Some(v),
-            Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required place", e),
+            Err(e) if restoring || a.trip.is_some() => interiors::start_error("open saved or required place", e),
             Err(e) => { eprintln!("kiln: Skyrim interactions unavailable: {e}"); None }
         }
     } else { None };
+    let loaded = visits.as_ref().filter(|_| restoring).map(|v| &v.save);
     let files = visits.as_ref().map(|v| v.files_for(v.save.place).clone()).or(files);
     let unopposed = visits.as_ref().is_some_and(|v| v.unopposed(v.save.place));
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
@@ -277,7 +279,7 @@ fn main() {
         });
         province_start = Some(start);
         w
-    } else if let Some(saved) = &loaded {
+    } else if let Some(saved) = loaded {
         let w = interiors::scene(files.as_ref().unwrap(), saved, a.radius, live).unwrap_or_else(|e| interiors::start_error("load saved place", e));
         a.cell = w.centre;
         w
@@ -296,7 +298,7 @@ fn main() {
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
     } else if a.trip == Some(interior_trip::Phase::CityEnter) { Some(whiterun_trip::player_start(&ground)) }
     else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
-    let mut body = if let Some(saved) = &loaded {
+    let mut body = if let Some(saved) = loaded {
         interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
         let at = replay.as_ref().map(|r| r.spawn()).unwrap_or_else(road_crossing::road_spawn);
@@ -340,7 +342,7 @@ fn main() {
     }
 
     let start_yaw = if let Some(start) = &province_start { start.yaw }
-        else if let Some(saved) = &loaded { saved.yaw }
+        else if let Some(saved) = loaded { saved.yaw }
         else if let Some(r) = &replay { r.heading() }
         else if let Some((_, yaw)) = route_start { yaw }
         else if a.road_play { road_crossing::road_yaw() }
