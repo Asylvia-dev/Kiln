@@ -161,7 +161,11 @@ fn vmad_resolves_object_arrays_in_supplier_and_checks_fragment_boundary() {
     assert_eq!(result.fragments.unwrap().entries[0].trigger, Trigger::End);
     assert!(ix.vmad(rec, &vm[..vm.len() - 1]).is_err());
     vm.push(0);
-    assert!(ix.vmad(rec, &vm).is_err());
+    let with_tail = ix.vmad(rec, &vm).unwrap();
+    assert_eq!(with_tail.fragments.unwrap().entries[0].trigger, Trigger::End);
+    let (issue, bytes) = with_tail.opaque_tail.unwrap();
+    assert!(issue.contains("trailing VMAD"));
+    assert_eq!(bytes, [0]);
 }
 
 #[test]
