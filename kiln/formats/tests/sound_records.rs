@@ -108,3 +108,31 @@ fn music_keeps_palette_repetitions_cues_loop_and_condition_bytes() {
     assert_eq!((t.conditions[1].tag, t.conditions[1].bytes.as_slice()), (*b"CIS1", &b"value\0"[..]));
     assert!(SoundRecord::read(&ix,0x851).is_err());
 }
+
+#[test]
+fn acoustic_space_links_reverb_and_ordered_region_sound_groups() {
+    let sound_entry = [0x820u32.to_le_bytes(), 10u32.to_le_bytes(), 35.25f32.to_le_bytes()].concat();
+    let header = field(b"RDAT", &[7,0,0,0,1,12,0,0]);
+    let region = [header.clone(), field(b"RDSA", &sound_entry), field(b"RDAT",&[3,0,0,0,0,0,0,0]),
+        header, field(b"RDMO",&0u32.to_le_bytes())].concat();
+    let ix = index(&[
+        record(b"ASPC", 0, 0x819, &[field(b"RDAT",&0x822u32.to_le_bytes()), field(b"SNAM",&0x820u32.to_le_bytes()),
+            field(b"BNAM",&0x821u32.to_le_bytes())].concat()),
+        record(b"SNDR", 0, 0x820,&[]),
+        record(b"REVB", 0, 0x821, &field(b"DATA", &[1,2,3,4,255,254,253,252,5,6,7,8,9,10])),
+        record(b"REGN", 0, 0x822, &region),
+        record(b"REGN", 0, 0x823, &field(b"RDSA",&sound_entry)),
+    ].concat());
+    let SoundData::Space(s) = sound(&ix,0x819) else { panic!() };
+    let SoundData::Region(r) = sound(&ix,s.region.unwrap()) else { panic!() };
+    assert_eq!(r.entries.len(),2);
+    let e = &r.entries[0];
+    assert_eq!((e.flags,e.priority,e.music), (1,12,None));
+    let a = &e.sounds[0];
+    assert_eq!((Some(a.sound),a.flags,a.chance), (s.ambient,10,35.25));
+    assert_eq!(r.entries[1].music,Some(0));
+    let SoundData::Reverb(r) = sound(&ix,s.reverb.unwrap()) else { panic!() };
+    let p = r.parameters.unwrap();
+    assert_eq!((p.decay_ms,p.hf_reference_hz,p.room_filter,p.reverb_amplitude,p.density_percent), (513,1027,-1,-4,9));
+    assert!(SoundRecord::read(&ix,0x823).is_err());
+}

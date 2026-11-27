@@ -8,6 +8,8 @@ mod descriptor;
 pub use descriptor::*;
 mod music;
 pub use music::*;
+mod space;
+pub use space::*;
 
 type Result<T> = std::result::Result<T, EsmError>;
 
@@ -26,6 +28,9 @@ pub enum SoundData {
     Category(Category),
     Music(MusicType),
     Track(MusicTrack),
+    Space(AcousticSpace),
+    Reverb(Reverb),
+    Region(RegionAudio),
 }
 
 #[derive(Debug)]
@@ -40,6 +45,9 @@ impl SoundRecord {
         let record = index.get(id).filter(|r| r.header.flags & REC_DELETED == 0)
             .ok_or_else(|| EsmError(format!("missing live sound record {id:08X}")))?;
         let mut data = match &record.header.tag {
+            b"ASPC" => SoundData::Space(AcousticSpace::default()),
+            b"REVB" => SoundData::Reverb(Reverb::default()),
+            b"REGN" => SoundData::Region(RegionAudio::default()),
             b"MUSC" => SoundData::Music(MusicType::default()),
             b"MUST" => SoundData::Track(MusicTrack::default()),
             b"SNDR" => SoundData::Descriptor(Descriptor::default()),
@@ -48,6 +56,7 @@ impl SoundRecord {
             b"SNCT" => SoundData::Category(Category::default()),
             tag => return Err(EsmError(format!("unsupported sound record {}", latin1(tag)))),
         };
+        let mut in_sound_entry = false;
         let mut editor_id = None;
         let payload = index.data(record)?;
         for (tag, bytes) in checked_subrecords(&payload)? {
@@ -57,6 +66,9 @@ impl SoundRecord {
                 continue;
             }
             let result = match &mut data {
+                SoundData::Space(v) => v.field(&f),
+                SoundData::Reverb(v) => v.field(&f),
+                SoundData::Region(v) => v.field(&f, &mut in_sound_entry),
                 SoundData::Music(v) => v.field(&f),
                 SoundData::Track(v) => v.field(&f),
                 SoundData::Descriptor(v) => v.field(&f),
