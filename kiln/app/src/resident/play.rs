@@ -17,7 +17,7 @@ impl ResidentPlay {
     pub fn open(files: &WorldFiles, visits: &Visits, hour: u8, show_clock: bool, tune: &Tuning) -> Result<Self> {
         let life = Life::read(files, visits)?;
         let start = schedule::tick_at(hour, 0).ok_or("invalid start hour")?;
-        let tick = life.read_tick(visits.save.resident, start)?;
+        let tick = life.read_tick(visits.save.resident, start);
         let (feet, yaw, activity) = life.pose(life.schedule.sample(tick));
         let actor = ResidentActor::load(files.assets(), &life.person, feet, yaw, activity, tune)?;
         Ok(Self { life, actor, tick, start, active: false, show_clock })
@@ -41,7 +41,7 @@ impl ResidentPlay {
         ResidentState { actor: self.life.person.home.form, package: self.life.schedule.sample(self.tick).package, tick: self.tick }
     }
 
-    pub fn restore_tick(&self, state: Option<ResidentState>) -> Result<u64> {
+    pub fn restore_tick(&self, state: Option<ResidentState>) -> u64 {
         self.life.read_tick(state, self.start)
     }
 

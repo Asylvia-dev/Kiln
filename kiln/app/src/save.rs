@@ -31,7 +31,14 @@ fn saved_form((name, local): (&str, u32)) -> String {
 }
 
 fn read_form(order: &LoadOrder, plugin: &str, local: &str) -> io::Result<u32> {
-    let local = u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))?;
+    resolve_form(order, plugin, parse_local(local)?)
+}
+
+fn parse_local(local: &str) -> io::Result<u32> {
+    u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))
+}
+
+fn resolve_form(order: &LoadOrder, plugin: &str, local: u32) -> io::Result<u32> {
     let global = FormId::new(plugin, local).global(order).map_err(|e| invalid(&e.to_string()))?;
     if global == 0 { return Err(invalid("null saved form ID")); }
     Ok(global)
@@ -198,9 +205,23 @@ impl Save {
                     ["resident", owner, actor, other, package, tick] if v2 => (owner, actor, other, package, tick),
                     _ => return Err(invalid("malformed resident record")),
                 };
+                // An inactive optional owner has no session ID. The null fingerprint
+                // forces rescheduling at this tick. Player and pickup identities stay strict.
+                let resident_form = |plugin: &str, local: &str| {
+                    let local = parse_local(local)?;
+                    if !v2 && !plugin.eq_ignore_ascii_case("Skyrim.esm") {
+                        return Err(invalid("v1 save uses an unsupported plugin"));
+                    }
+                    let owner = plugin.to_lowercase();
+                    if order.plugins().iter().any(|p| p.header.name.to_lowercase() == owner) {
+                        resolve_form(order, plugin, local)
+                    } else {
+                        Ok(0)
+                    }
+                };
                 let state = ResidentState {
-                    actor: read_form(order, actor_plugin, actor)?,
-                    package: read_form(order, package_plugin, package)?,
+                    actor: resident_form(actor_plugin, actor)?,
+                    package: resident_form(package_plugin, package)?,
                     tick: tick.parse().map_err(|_| invalid("invalid resident tick"))?,
                 };
                 if save.resident.replace(state).is_some() { return Err(invalid("duplicate resident")); }
@@ -392,6 +413,20 @@ mod tests {
             assert!(text.starts_with(V2));
             assert_eq!(Save::decode(&text, &order).unwrap(), save);
         }
+    }
+
+    #[test]
+    fn an_inactive_resident_package_keeps_the_clock_pose_and_inventory() {
+        let p = profile();
+        p.plugin("Routine.esp", 0, &["Skyrim.esm"], &[]);
+        let active = p.order("*Routine.esp");
+        let mut original = Save::new(Place::interior(42), [1., 2., 3.], 0.5);
+        original.take(original.place.reference(11), 12, 3);
+        original.resident = Some(ResidentState { actor: 10, package: 0x01000800, tick: 12345 });
+        let text = original.encode(&active).unwrap();
+        let restored = Save::decode(&text, &p.order("")).unwrap();
+        original.resident.as_mut().unwrap().package = 0;
+        assert_eq!(restored, original);
     }
 
     #[test]

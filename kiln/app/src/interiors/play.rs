@@ -105,7 +105,7 @@ impl App {
     pub(crate) fn restore(&mut self, mut next: Save) -> Result<()> {
         let visits = self.game.visits.as_ref().ok_or("no active place")?;
         super::Visits::reconcile(&visits.objects, &mut next)?;
-        let tick = self.game.resident.as_ref().map(|r| r.restore_tick(next.resident)).transpose()?;
+        let tick = self.game.resident.as_ref().map(|r| r.restore_tick(next.resident));
         let files = visits.files_for(next.place).clone();
         let unopposed = visits.unopposed(next.place);
         let w = scene(&files, &next, self.game.initial.radius, true)?;

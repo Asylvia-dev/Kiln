@@ -160,6 +160,13 @@ impl App {
             self.visit_slot(crate::KeyCode::F9, &slot)?;
             let r = self.game.resident.as_ref().unwrap();
             check(r.snapshot() == saved.resident.unwrap() && r.life.schedule.sample(r.tick) == expected && !r.active, "F9 lost mid-walk state")?;
+            let mut changed = saved.clone();
+            let another = rebuilt.person.packages.iter().find(|p| p.form != expected.package)
+                .ok_or("need another installed package for the stale save check")?;
+            changed.resident.as_mut().ok_or("missing saved Riverwood resident")?.package = another.form;
+            changed.write(&slot, self.game.save_order())?;
+            self.visit_slot(crate::KeyCode::F9, &slot)?;
+            check(self.game.snapshot() == saved, "F9 failed to reschedule a changed resident and restore the rest of the save")?;
             self.game.npc_wait(12, 0);
             check(!self.game.resident.as_ref().unwrap().active, "physical actor active in Trader")?;
             self.leave_trader_charged()?;

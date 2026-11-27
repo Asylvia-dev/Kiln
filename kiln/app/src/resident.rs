@@ -25,6 +25,34 @@ fn native(p: [f32; 3]) -> V3 {
 }
 
 
+fn schedule_tick(saved: Option<ResidentState>, start: u64, actor: u32, schedule: &Schedule) -> u64 {
+    let Some(row) = saved else { return start };
+    if row.actor != actor || row.package != schedule.sample(row.tick).package {
+        eprintln!("kiln: saved Riverwood resident changed; using the installed schedule at saved tick {}", row.tick);
+    }
+    row.tick
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn changed_resident_rows_resume_the_current_schedule_at_the_saved_clock() {
+        let stop = Stop { minute: 0, package: 5, route: vec![Waypoint { place: 1, pos: V3::ZERO }] };
+        let schedule = Schedule::new(vec![stop], 1.).unwrap();
+        let start = schedule::tick_at(12, 0).unwrap();
+        let tick = schedule::tick_at(20, 30).unwrap();
+        assert_eq!(schedule_tick(None, start, 4, &schedule), start);
+        for (actor, package) in [(4, 5), (7, 5), (4, 8), (0, 0)] {
+            let row = ResidentState { actor, package, tick };
+            let resumed = schedule_tick(Some(row), start, 4, &schedule);
+            assert_eq!(resumed, tick);
+            assert_eq!(schedule.sample(resumed).package, 5);
+        }
+    }
+}
+
 struct Life {
     person: Resident,
     schedule: Schedule,
@@ -139,11 +167,7 @@ impl Life {
         (feet, yaw, activity)
     }
 
-    fn read_tick(&self, saved: Option<ResidentState>, start: u64) -> Result<u64> {
-        let Some(s) = saved else { return Ok(start) };
-        if s.actor != self.person.home.form || self.schedule.sample(s.tick).package != s.package {
-            return Err("saved resident no longer matches the installed schedule".into());
-        }
-        Ok(s.tick)
+    fn read_tick(&self, saved: Option<ResidentState>, start: u64) -> u64 {
+        schedule_tick(saved, start, self.person.home.form, &self.schedule)
     }
 }

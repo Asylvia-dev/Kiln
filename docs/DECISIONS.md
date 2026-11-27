@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Keep the clock when the resident’s schedule changes
+
+The save’s tick drives both the time of day and Embry’s position. Cold load and F9 retain it and sample the current schedule if the actor or package changed. A missing resident row starts at the configured hour.
+
 ## 2026-11-27 — Resolve files and records from the same profile
 
 Open one asset view for the record snapshot and share it across worldspaces and checks. Loose names are fixed at launch so a streaming archive hit needs no filesystem lookup. The installed comparison changes one overlapping mesh, the Rare Curios flame stalk supplied by Saints & Seducers in the active order.
