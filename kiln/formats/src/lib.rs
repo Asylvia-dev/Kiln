@@ -13,6 +13,7 @@ pub mod lod;
 pub mod magic;
 pub mod navmesh;
 pub mod nif;
+pub mod pex;
 pub mod tes3;
 pub mod tes4;
 

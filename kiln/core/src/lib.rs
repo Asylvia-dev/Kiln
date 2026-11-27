@@ -4,6 +4,7 @@
 pub const TICK_HZ: u32 = 60;
 pub const DT: f32 = 1.0 / TICK_HZ as f32;
 
+pub mod actor;
 pub mod ai;
 pub mod health;
 pub mod m;

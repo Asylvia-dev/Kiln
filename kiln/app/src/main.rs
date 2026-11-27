@@ -30,6 +30,7 @@
 //!   kiln-app --frames N                                             open the window, quit after N frames
 //!   kiln-app --whiterun-play --frames N --shot out.png               capture the playable first-person view on exit
 
+mod actors;
 mod args;
 mod game;
 mod modes;
