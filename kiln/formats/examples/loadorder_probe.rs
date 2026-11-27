@@ -1,6 +1,6 @@
 //! Read the active Skyrim SE profile and reproduce the installed official-record survey.
 use kiln_formats::bin::latin1;
-use kiln_formats::esm::{subrecords, MergedIndex, REC_DELETED};
+use kiln_formats::esm::{subrecords, REC_DELETED};
 use kiln_formats::loadorder::{FormId, History, LoadOrder, Version};
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -19,6 +19,8 @@ const TAMRIEL: u32 = 0x0000_003c;
 const DIMHOLLOW: u32 = 0x0000_8ff1;
 const LAMP_BASE: u32 = 0x0003_e62f;
 
+// The parity module also uses this spelling for its borrowed query arguments.
+type MergedIndex<'a> = kiln_formats::esm::MergedIndex;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn field<'a>(v: &'a Version<'_>, tag: &[u8; 4]) -> Result<&'a [u8]> {
@@ -226,7 +228,7 @@ fn survey(order: &LoadOrder, merged: &MergedIndex) -> Result<()> {
     Ok(())
 }
 
-fn build(order: &LoadOrder) -> Result<MergedIndex<'_>> {
+fn build(order: &LoadOrder) -> Result<kiln_formats::esm::MergedIndex> {
     let start = Instant::now();
     let merged = MergedIndex::build(order)?;
     println!("Merged build {:.3} s", start.elapsed().as_secs_f64());

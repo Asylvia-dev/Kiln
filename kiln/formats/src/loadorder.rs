@@ -82,7 +82,7 @@ impl Form<'_> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Header {
     pub name: String,
     pub flags: u32,
@@ -162,7 +162,7 @@ impl Header {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub header: Header,
     pub prefix: Prefix,
@@ -170,7 +170,7 @@ pub struct Entry {
     origins: Vec<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LoadOrder {
     data: PathBuf,
     plugins: Vec<Entry>,

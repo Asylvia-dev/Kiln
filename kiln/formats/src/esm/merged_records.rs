@@ -96,12 +96,12 @@ pub(super) fn checked_subrecords(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, E
 ///
 /// ```compile_fail,E0616
 /// use kiln_formats::esm::{Index, MergedIndex};
-/// fn single_file_index<'a>(merged: &'a MergedIndex<'_>) -> &'a Index {
+/// fn single_file_index<'a>(merged: &'a MergedIndex) -> &'a Index {
 ///     &merged.index
 /// }
 /// ```
-pub struct MergedIndex<'a> {
-    order: &'a LoadOrder,
+pub struct MergedIndex {
+    pub(super) order: LoadOrder,
     files: Vec<Mutex<Source>>,
     winners: HashMap<u32, MergedRecord>,
     children: HashMap<u32, Vec<u32>>,
@@ -112,10 +112,10 @@ pub struct MergedIndex<'a> {
     pub issues: Vec<String>,
 }
 
-impl<'a> MergedIndex<'a> {
-    pub fn build(order: &'a LoadOrder) -> Result<Self, EsmError> {
+impl MergedIndex {
+    pub fn build(order: &LoadOrder) -> Result<Self, EsmError> {
         let mut merged = Self {
-            order,
+            order: order.clone(),
             files: Vec::new(),
             winners: HashMap::new(),
             children: HashMap::new(),
@@ -284,8 +284,8 @@ impl<'a> MergedIndex<'a> {
         }
     }
 
-    pub fn order(&self) -> &'a LoadOrder {
-        self.order
+    pub fn order(&self) -> &LoadOrder {
+        &self.order
     }
 
     /// Includes deletion tombstones and the provenance of winners whose payload failed to decode.
@@ -298,7 +298,7 @@ impl<'a> MergedIndex<'a> {
     }
 
     /// Resolve a payload link using the record's contributing plugin. Zero is a null link.
-    pub fn resolve(&self, rec: &MergedRecord, raw: u32) -> Result<Option<Form<'a>>, EsmError> {
+    pub fn resolve(&self, rec: &MergedRecord, raw: u32) -> Result<Option<Form<'_>>, EsmError> {
         self.order.resolve(rec.contributor, raw)
     }
 

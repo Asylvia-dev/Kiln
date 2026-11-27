@@ -34,7 +34,7 @@ macro_rules! metadata_maps {
     };
 }
 
-impl MergedIndex<'_> {
+impl MergedIndex {
     metadata_maps! {
         models: u32 => String,
         base_tag: u32 => [u8; 4],
@@ -77,7 +77,7 @@ impl MergedIndex<'_> {
         record: MergedRecord,
         fields: &[([u8; 4], &[u8])],
     ) -> Result<(), EsmError> {
-        let order = self.order();
+        let order = &self.order;
         let resolve = |raw| global(order, record.contributor, raw);
         let h = record.header;
         match &h.tag {
