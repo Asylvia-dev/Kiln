@@ -285,9 +285,7 @@ fn write_file(mut file: File, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    // Use the same synthetic plugin headers as the merged-reader tests.
-    mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../formats/tests/support/order_records.rs")); }
-    mod profile { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../formats/tests/support/order_profile.rs")); }
+    use crate::test_install::profile;
 
     fn profile() -> profile::Profile {
         let p = profile::Profile::new();

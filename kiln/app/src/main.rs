@@ -77,6 +77,12 @@ mod pursuit;
 mod gpu;
 mod hud;
 mod save;
+
+#[cfg(test)]
+mod test_install {
+    pub mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../formats/tests/support/order_records.rs")); }
+    pub mod profile { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../formats/tests/support/order_profile.rs")); }
+}
 mod interiors;
 mod interior_trip;
 mod interior_lights;
@@ -210,6 +216,8 @@ fn main() {
         }
     }
     let data = modes::data_dir(&a);
+    // Static scenes can drop WorldFiles before a spell or fight check opens its records.
+    let _session_records = a.world.is_none().then(|| world::WorldFiles::records(&data).expect("index Skyrim"));
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
     let play_shot = a.trip.is_some() || a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.magic || a.cast || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));

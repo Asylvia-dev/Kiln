@@ -14,7 +14,7 @@ use crate::collision::Collision;
 use glam::{Mat3, Mat4, Vec3};
 use kiln_formats::{bsa::Archives, dds, esm, lod, nif, texture_path, UNIT_M};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::path::Path;
 
 #[repr(C)]
@@ -1184,19 +1184,19 @@ impl WorldFiles {
         (cache.entries.len(), cache.bytes)
     }
 
-    /// A process keeps one immutable record snapshot per Skyrim install, including
-    /// across teardown and simultaneous opens by installed-data tests.
+    /// Concurrent readers share the session snapshot. The last owner releases the plugin bytes.
     pub(crate) fn records(data: &Path) -> Result<Arc<esm::MergedIndex>, Box<dyn std::error::Error>> {
-        static INSTALLS: Mutex<Vec<Arc<esm::MergedIndex>>> = Mutex::new(Vec::new());
+        static INSTALLS: Mutex<Vec<Weak<esm::MergedIndex>>> = Mutex::new(Vec::new());
         let data = data.canonicalize()?;
         let mut installs = INSTALLS.lock().map_err(|_| "record snapshot lock poisoned")?;
-        if let Some(index) = installs.iter().find(|index| index.order().data_dir() == data) {
-            return Ok(Arc::clone(index));
+        installs.retain(|index| index.strong_count() > 0);
+        if let Some(index) = installs.iter().filter_map(Weak::upgrade).find(|index| index.order().data_dir() == data) {
+            return Ok(index);
         }
         let order = kiln_formats::loadorder::LoadOrder::open(&data)?;
         let index = Arc::new(esm::MergedIndex::build(&order)?);
         eprintln!("kiln: indexed {} active plugins", order.plugins().len());
-        installs.push(Arc::clone(&index));
+        installs.push(Arc::downgrade(&index));
         Ok(index)
     }
 
@@ -2151,6 +2151,24 @@ fn cell_height(h: &[f32], x: f32, y: f32) -> f32 {
 
 #[cfg(test)]
 mod streaming_tests {
+    #[test]
+    fn readers_share_one_snapshot_until_the_session_exits() {
+        use crate::test_install::{fixture, profile::Profile};
+        let install = Profile::new();
+        let data = install.0.join("Data");
+        install.plugin("Skyrim.esm", 1, &[], &[]);
+        let first = WorldFiles::records(&data).unwrap();
+        let old = Arc::downgrade(&first);
+        let edited = fixture::group(u32::from_le_bytes(*b"KYWD"), 0, &fixture::record(b"KYWD", 0, 0x800, &[]));
+        install.plugin("Skyrim.esm", 1, &[], &edited);
+        let second = WorldFiles::records(&data.join(".")).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(second.get(0x800).is_none());
+        drop((first, second));
+        assert!(old.upgrade().is_none());
+        assert!(WorldFiles::records(&data).unwrap().get(0x800).is_some());
+    }
+
     use super::*;
 
     #[test]
