@@ -44,6 +44,8 @@ pub struct EntryExtra {
 
 #[derive(Debug, PartialEq)]
 pub struct LeveledEntry {
+    /// Zero-based LVLO position in the file, including skipped entries.
+    pub ordinal: usize,
     pub level: u16,
     /// LVLN entries reference NPC_ or LVLN. LVLI entries reference items or another LVLI.
     pub form: Link,
@@ -111,9 +113,10 @@ impl Fields<'_> {
         tag: &[u8; 4],
         widths: &[usize],
         form_at: usize,
-        make: impl Fn(&[u8], Link, Option<EntryExtra>) -> T,
+        make: impl Fn(usize, &[u8], Link, Option<EntryExtra>) -> T,
     ) -> R<Vec<T>> {
         let mut entries = Vec::new();
+        let mut next_ordinal = 0;
         let mut fields = self.all.iter().enumerate().peekable();
         while let Some((i, (t, b))) = fields.next() {
             if t == b"COED" {
@@ -125,6 +128,8 @@ impl Fields<'_> {
             if t != tag {
                 continue;
             }
+            let ordinal = next_ordinal;
+            next_ordinal += 1;
             let extra = fields.next_if(|(_, (t, _))| t == b"COED");
             if let Err(e) = size(tag, b, widths) {
                 self.issues.borrow_mut().push(format!("subrecord {i}: {e}"));
@@ -137,7 +142,7 @@ impl Fields<'_> {
                 Some((j, (_, b))) => self.extra(j, b)?,
                 None => None,
             };
-            entries.push(make(b, form, extra));
+            entries.push(make(ordinal, b, form, extra));
         }
         Ok(entries)
     }
@@ -168,7 +173,7 @@ impl Fields<'_> {
             self.integer(b"COCT")?.map(|n| n as usize),
             self.all.iter().filter(|(t, _)| t == b"CNTO").count(),
         );
-        self.entries(b"CNTO", &[8], 0, |b, item, extra| InventoryEntry {
+        self.entries(b"CNTO", &[8], 0, |_, b, item, extra| InventoryEntry {
             item,
             count: num(b, 4) as i32,
             extra,
@@ -235,11 +240,14 @@ impl Fields<'_> {
             self.byte(b"LLCT")?.map(usize::from),
             self.all.iter().filter(|(t, _)| t == b"LVLO").count(),
         );
-        let entries = self.entries(b"LVLO", &[8, 10, 12], 4, |b, form, extra| LeveledEntry {
-            level: word(b, 0),
-            form,
-            count: if b.len() >= 10 { word(b, 8) } else { 1 },
-            extra,
+        let entries = self.entries(b"LVLO", &[8, 10, 12], 4, |ordinal, b, form, extra| {
+            LeveledEntry {
+                ordinal,
+                level: word(b, 0),
+                form,
+                count: if b.len() >= 10 { word(b, 8) } else { 1 },
+                extra,
+            }
         })?;
         Ok(LeveledList {
             chance_none: self.byte(b"LVLD")?.unwrap_or(0),

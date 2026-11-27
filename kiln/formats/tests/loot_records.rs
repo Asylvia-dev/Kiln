@@ -1037,6 +1037,35 @@ fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
 }
 
 #[test]
+fn leveled_ordinals_include_unreadable_entries_but_exclude_their_extra_fields() {
+    for tag in [b"LVLI", b"LVLN"] {
+        let fields = [
+            field(b"LLCT", &[5]),
+            lvlo(RAW, 1, 1),
+            field(b"LVLO", &[0; 3]),
+            field(b"COED", &[0; 12]),
+            lvlo(0, 2, 1),
+            lvlo(0x0100_1901, 3, 1), // object exceeds the light plugin's 12-bit range
+            field(b"COED", &[0; 12]),
+            lvlo(RAW, 4, 1),
+        ]
+        .concat();
+        let r = read(&index(tag, &fields, &[]), 0x900).unwrap();
+        let LootKind::Leveled(l) = r.kind else {
+            panic!()
+        };
+        assert_eq!(r.issues.len(), 2);
+        assert_eq!(
+            l.entries
+                .iter()
+                .map(|e| (e.ordinal, e.form))
+                .collect::<Vec<_>>(),
+            [(0, Some(GLOBAL)), (2, None), (4, Some(GLOBAL))]
+        );
+    }
+}
+
+#[test]
 fn malformed_entries_and_counts_report_issues_but_truncated_framing_fails() {
     for (bad, message) in [
         (field(b"LVLO", &[0; 11]), "LVLO has 11 bytes"),
