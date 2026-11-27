@@ -139,6 +139,27 @@ fn active_plugin_order_overrides_named_defaults_then_loose_data_wins() {
 }
 
 #[test]
+fn unreadable_active_archives_report_issues_without_hiding_valid_archives() {
+    let f = Fixture::new();
+    for name in ["Skyrim.esm", "Later.esp"] {
+        f.plugin(name);
+    }
+    fs::write(f.data().join("Skyrim - Misc.bsa"), archive(105, 3, b"default")).unwrap();
+    fs::write(f.data().join("Skyrim - Patch.bsa"), b"bad").unwrap();
+    fs::write(f.data().join("Later.bsa"), archive(105, 3, b"later")).unwrap();
+    fs::write(f.data().join("Later - Textures.bsa"), b"bad").unwrap();
+
+    let assets = f.assets("*Later.esp");
+    assert_eq!(assets.issues.len(), 2);
+    for (issue, name) in assets.issues.iter().zip(["Skyrim - Patch.bsa", "Later - Textures.bsa"]) {
+        let reason = issue.strip_prefix(name).unwrap().strip_prefix(": ").unwrap();
+        assert!(!reason.is_empty());
+    }
+    assert_eq!(assets.archives.list.len(), 2);
+    assert_eq!(assets.read(KEY).unwrap().unwrap(), b"later");
+}
+
+#[test]
 fn invalid_index_counts_offsets_and_sizes_are_rejected_before_payload_reads() {
     let f = Fixture::new();
     let path = f.data().join("bad.bsa");

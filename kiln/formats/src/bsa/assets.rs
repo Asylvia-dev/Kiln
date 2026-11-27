@@ -36,25 +36,28 @@ const DEFAULT_ARCHIVES: &[&str] = &[
 pub struct Assets {
     data: PathBuf,
     pub archives: Archives,
+    /// Archive candidates that could not be read, with the name and underlying error.
+    pub issues: Vec<String>,
 }
 
 impl Archives {
     pub fn from_load_order(order: &LoadOrder) -> io::Result<Assets> {
         let data = fs::canonicalize(order.data_dir())?;
         let mut list = Vec::new();
+        let mut issues = Vec::new();
         let mut seen = HashSet::new();
-        let mut add = |name: &str| -> io::Result<()> {
-            if seen.insert(name.to_lowercase()) {
-                if let Some(path) = data_file(&data, name)? {
-                    let archive =
-                        Bsa::open(&path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-                    list.push(archive);
-                }
+        let mut add = |name: &str| {
+            if !seen.insert(name.to_lowercase()) {
+                return;
             }
-            Ok(())
+            match data_file(&data, name).and_then(|path| path.map(|p| Bsa::open(&p)).transpose()) {
+                Ok(Some(archive)) => list.push(archive),
+                Ok(None) => {}
+                Err(e) => issues.push(format!("{name}: {e}")),
+            }
         };
         for &name in DEFAULT_ARCHIVES {
-            add(name)?;
+            add(name);
         }
         for plugin in order.plugins() {
             let (stem, _) = plugin
@@ -62,12 +65,13 @@ impl Archives {
                 .name
                 .rsplit_once('.')
                 .ok_or_else(|| bad("plugin has no extension"))?;
-            add(&format!("{stem}.bsa"))?;
-            add(&format!("{stem} - Textures.bsa"))?;
+            add(&format!("{stem}.bsa"));
+            add(&format!("{stem} - Textures.bsa"));
         }
         Ok(Assets {
             data,
             archives: Archives { list },
+            issues,
         })
     }
 }

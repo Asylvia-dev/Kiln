@@ -408,7 +408,11 @@ pub(super) fn compare(order: &LoadOrder, merged: &MergedIndex<'_>) -> Result<()>
     groups(&base, &file, &old, merged, &ranges)?;
     interiors(&base, &file, &old, merged)?;
     let old_names = old.item_names(&Archives::open_data_dir(order.data_dir())?, order.data_dir(), &file)?;
-    let new_names = merged.item_names(&Archives::from_load_order(order)?)?;
+    let assets = Archives::from_load_order(order)?;
+    for issue in &assets.issues {
+        eprintln!("Skipping archive: {issue}");
+    }
+    let new_names = merged.item_names(&assets)?;
     base.map("item name", &old_names, &new_names, Clone::clone);
     println!("Unchanged Skyrim typed metadata and English item names match the single-master index");
     Ok(())
