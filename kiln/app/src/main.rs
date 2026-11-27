@@ -376,7 +376,7 @@ fn main() {
     if let Some(f) = bandit.as_mut().and_then(|b| b.fight.as_mut()) {
         match nav::Nav::load(&data, a.cell, a.radius.max(3)) {
             Ok(n) => {
-                println!("kiln: navigation: {} meshes, {} triangles around the start in {:.1} s", n.kept, n.mesh.tris.len(), n.seconds);
+                println!("kiln: navigation: {} meshes, {} triangles around the start in {:.3} s", n.kept, n.mesh.tris.len(), n.seconds);
                 f.pursuit.nav = Some(Arc::new(n));
             }
             Err(e) => eprintln!("kiln: no navigation meshes, he walks straight at you: {e}"),

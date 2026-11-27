@@ -1194,8 +1194,10 @@ impl WorldFiles {
             return Ok(index);
         }
         let order = kiln_formats::loadorder::LoadOrder::open(&data)?;
+        let start = std::time::Instant::now();
         let index = Arc::new(esm::MergedIndex::build(&order)?);
-        eprintln!("kiln: indexed {} active plugins, {} record issues", order.plugins().len(), index.issues.len());
+        eprintln!("kiln: indexed {} active plugins in {:.3} s, {} record issues",
+            order.plugins().len(), start.elapsed().as_secs_f64(), index.issues.len());
         for issue in index.issues.iter().take(3) {
             eprintln!("kiln: {issue}");
         }
