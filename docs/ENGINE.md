@@ -24,6 +24,7 @@ tools/tripwires.sh
 
 ## Skyrim SE plugin resolution
 
+`quest_survey <Data> <quest EDID>` inventories installed quest stages, dialogue, scripts and native calls, placed content and audio. MS13 also traces exterior navmesh routes between the Trader and Bleak Falls Barrow.
 The read-only `loadorder` module discovers the installed implicit masters, then game-root `Skyrim.ccc` entries, then active entries in the player's `plugins.txt`. Master flags and file extensions determine the master tier. A master can pull a later dependency forward. Full plugins receive slots 00–FD and light plugins FE:000–FFF in independent sequences. Conflict precedence follows the resulting list. [libloadorder ordering](https://github.com/Ortham/libloadorder/blob/master/doc/src/load_order_mechanisms.md), [plugin types](https://github.com/Ortham/libloadorder/blob/master/doc/src/plugin_types.md), [Skyrim.ccc discovery](https://github.com/Ortham/libloadorder/blob/master/src/game_settings.rs).
 
 `loadorder_probe <Data>` prints headers and both file-local and resolved IDs. It walks one plugin at a time and retains only requested histories, including each version's supplying file and enclosing WRLD and CELL. On disk, the high byte selects a MAST entry or self. Light owners use a 12-bit object number. HEDR 1.71 supports the extended low range. The ordinary app still opens its single Skyrim master. [xEdit FormID examples](https://tes5edit.github.io/docs/8-managing-mod-files.html), [xEdit on low object IDs](https://github.com/TES5Edit/TES5Edit/issues/1427).
