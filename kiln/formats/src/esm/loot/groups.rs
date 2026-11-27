@@ -64,7 +64,15 @@ pub struct Global {
     pub constant: bool,
 }
 #[derive(Debug, PartialEq)]
+pub struct Lock {
+    pub level: u8,
+    pub key: Link,
+    pub flags: u8,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Placed {
+    pub lock: Option<Lock>,
     pub owner: Link,
     pub faction_rank: Option<i32>,
 }
@@ -127,7 +135,20 @@ impl Fields<'_> {
         })
     }
     pub(super) fn placed(&self) -> R<Placed> {
+        // wbDefinitionsTES5.pas: REFR/XLOC. The last two padding fields are optional.
+        let lock = self
+            .get(b"XLOC")
+            .map(|b| -> R<Lock> {
+                size(b"XLOC", b, &[9, 12, 20])?;
+                Ok(Lock {
+                    level: b[0],
+                    key: self.link(num(b, 4))?,
+                    flags: b[8],
+                })
+            })
+            .transpose()?;
         Ok(Placed {
+            lock,
             owner: self.form(b"XOWN")?,
             faction_rank: self.integer(b"XRNK")?.map(|x| x as i32),
         })

@@ -3,6 +3,8 @@
 //! Layouts: [xEdit Skyrim definitions](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas).
 mod groups;
 pub use groups::*;
+mod items;
+pub use items::*;
 mod lists;
 pub use lists::*;
 
@@ -53,6 +55,7 @@ pub enum LootKind {
     Faction(Faction),
     Global(Global),
     Placed(Placed),
+    Item(Item),
 }
 
 pub fn supports(tag: &[u8; 4]) -> bool {
@@ -68,6 +71,7 @@ pub fn supports(tag: &[u8; 4]) -> bool {
             | b"GLOB"
             | b"REFR"
             | b"ACHR"
+            | b"KEYM"
     )
 }
 
@@ -177,6 +181,7 @@ pub fn read(ix: &MergedIndex, id: u32) -> R<LootRecord> {
         b"FACT" => LootKind::Faction(f.faction()?),
         b"GLOB" => LootKind::Global(f.global()?),
         b"REFR" | b"ACHR" => LootKind::Placed(f.placed()?),
+        b"KEYM" => LootKind::Item(f.item()?),
         tag => return Err(EsmError(format!("unsupported loot record {}", latin1(tag)))),
     };
     let raw = all

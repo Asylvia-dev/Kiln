@@ -207,6 +207,42 @@ fn groupings_keep_forms_separate_from_numbers_and_text_ids() {
     );
 }
 #[test]
+fn locks_keep_absence_distinct_from_a_keyless_lock() {
+    for width in [9, 12, 20] {
+        let mut b = vec![0; width];
+        b[0] = 255;
+        b[4..8].copy_from_slice(&RAW.to_le_bytes());
+        b[8] = 4;
+        let ix = index(b"REFR", &field(b"XLOC", &b), &[]);
+        let LootKind::Placed(p) = read(&ix, 0x900).unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(
+            p.lock,
+            Some(Lock {
+                level: 255,
+                key: Some(GLOBAL),
+                flags: 4
+            })
+        );
+    }
+    for (fields, present) in [(vec![], false), (field(b"XLOC", &[0; 20]), true)] {
+        let LootKind::Placed(p) = read(&index(b"REFR", &fields, &[]), 0x900).unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(p.lock.is_some(), present);
+        assert_eq!(p.lock.and_then(|l| l.key), None);
+    }
+    let data = [(-5i32).to_le_bytes(), 0.25f32.to_le_bytes()].concat();
+    let LootKind::Item(k) = read(&index(b"KEYM", &field(b"DATA", &data), &[]), 0x900)
+        .unwrap()
+        .kind
+    else {
+        panic!()
+    };
+    assert_eq!((k.value, k.weight), (-5, Some(0.25)));
+}
+#[test]
 fn short_fields_inconsistent_counts_and_partial_tails_fail() {
     for b in [
         field(b"LVLO", &[0; 11]),
