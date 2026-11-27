@@ -3,7 +3,8 @@ mod fixture;
 
 use fixture::{group, record};
 use kiln_formats::esm::{
-    MergedIndex, G_CELL_CHILDREN, G_EXT_BLOCK, G_EXT_SUBBLOCK, G_TOP, G_WORLD_CHILDREN, REC_COMPRESSED, REC_DELETED, REC_IGNORED,
+    MergedIndex, G_CELL_CHILDREN, G_EXT_BLOCK, G_EXT_SUBBLOCK, G_TOP, G_WORLD_CHILDREN, REC_COMPRESSED, REC_DELETED,
+    REC_IGNORED, REC_PERSISTENT,
 };
 #[path = "support/order_profile.rs"]
 mod profile;
@@ -51,6 +52,36 @@ fn overriding_cell_water_preserves_every_master_placement() {
     for id in merged.children(CELL) {
         assert_eq!(merged.get(*id).unwrap().contributor, 0);
     }
+}
+
+#[test]
+fn later_plugin_adds_a_reference_to_the_worlds_persistent_cell() {
+    const WORLD: u32 = 0x3c;
+    const CELL: u32 = 0x900;
+    const ORIGINAL: u32 = 0xaaa;
+    const ADDED: u32 = 0x0100_0bbb;
+    let persistent = |id| {
+        let placed = record(b"REFR", REC_PERSISTENT, id, &field(b"NAME", &0x910u32.to_le_bytes()));
+        let children = group(CELL, G_CELL_CHILDREN, &group(CELL, 8, &placed)); // persistent children
+        world_with_children(WORLD, &[record(b"CELL", REC_PERSISTENT, CELL, &[]), children].concat())
+    };
+    let profile = Profile::new();
+    profile.plugin("Skyrim.esm", 1, &[], &persistent(ORIGINAL));
+    profile.plugin("Lamp.esl", 0x201, &["Skyrim.esm"], &persistent(ADDED));
+    let order = profile.order("*Lamp.esl");
+    let added = order.resolve(1, ADDED).unwrap().unwrap().global;
+    let merged = MergedIndex::build(&order).unwrap();
+
+    assert!(merged.issues.is_empty(), "{:?}", merged.issues);
+    let cell = merged.persistent_cells[&WORLD];
+    assert_eq!(cell, CELL);
+    assert_eq!(merged.world_cells(WORLD), &[cell]);
+    assert_eq!(merged.children(cell), &[ORIGINAL, added]);
+    let refs = merged.placements(cell).unwrap();
+    assert_eq!(refs.iter().map(|r| r.form).collect::<Vec<_>>(), [ORIGINAL, added]);
+    assert!(refs.iter().all(|r| r.flags & REC_PERSISTENT != 0));
+    assert_eq!(merged.get(ORIGINAL).unwrap().contributor, 0);
+    assert_eq!(merged.get(added).unwrap().contributor, 1);
 }
 
 #[test]
