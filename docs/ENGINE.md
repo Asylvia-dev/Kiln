@@ -7,13 +7,15 @@ A native Rust engine that runs the player's own Skyrim Special Edition install w
 ```
 kiln/
   formats/   readers for the install's files (read-only, no game data in the repo)
-    bsa.rs     archives v104/v105: index by path, LZ4-frame / zlib decompression, seek-read
-    esm.rs     plugins: records, groups, subrecords; index of models, worldspaces, cells, water
-    nif.rs     meshes (20.2.0.7 / BS 100): node tree, BSTriShape, skinned SSE geometry, NiTriShape
+    bsa.rs     archives v104/v105: index by path, LZ4-frame / zlib decompression, seek-read; bsa/assets.rs orders them by load order under loose files
+    esm.rs     plugins: records, groups, subrecords; index of models, worldspaces, cells, water; esm/merged.rs is the same index across the load order
+    nif.rs     meshes (20.2.0.7 / BS 83 and 100): node tree, BSTriShape, skinned SSE geometry, NiTriShape; nif::explain names an unsupported file
     dds.rs     texture headers; BC1-7 data goes to the GPU untouched
     examples/  probe (format checks vs the install), nifinfo, water
-  core/      shared simulation: movement (generic over any Ground), creatures, combat, tunables
+  core/      shared simulation at one TICK_HZ (60): movement (generic over any Ground), physics, combat, AI, magic, schedules
   app/       the game: world loading, collision, renderer (wgpu), window (winit), controller
+             main.rs holds startup and the App; args.rs the flags, modes.rs the modes that finish before the world loads,
+             movement.rs the fixed-step player body, capture.rs shots and film strips, walk_check.rs and body_check.rs those suites
   build.sh   short build dir, GNU tools on PATH, locked dependencies
 play.ps1     checks the incremental release build, then runs it from the project root
 tools/tripwires.sh
@@ -24,6 +26,8 @@ tools/tripwires.sh
 The read-only `loadorder` module discovers the installed implicit masters, then game-root `Skyrim.ccc` entries, then active entries in the player's `plugins.txt`. Master flags and file extensions determine the master tier. A master can pull a later dependency forward. Full plugins receive slots 00–FD and light plugins FE:000–FFF in independent sequences. Conflict precedence follows the resulting list. [libloadorder ordering](https://github.com/Ortham/libloadorder/blob/master/doc/src/load_order_mechanisms.md), [plugin types](https://github.com/Ortham/libloadorder/blob/master/doc/src/plugin_types.md), [Skyrim.ccc discovery](https://github.com/Ortham/libloadorder/blob/master/src/game_settings.rs).
 
 `loadorder_probe <Data>` prints headers and both file-local and resolved IDs. It walks one plugin at a time and retains only requested histories, including each version's supplying file and enclosing WRLD and CELL. On disk, the high byte selects a MAST entry or self. Light owners use a 12-bit object number. HEDR 1.71 supports the extended low range. The ordinary app still opens its single Skyrim master. [xEdit FormID examples](https://tes5edit.github.io/docs/8-managing-mod-files.html), [xEdit on low object IDs](https://github.com/TES5Edit/TES5Edit/issues/1427).
+
+Two readers sit beside the single-plugin ones, ready for the game to switch to. `esm::merged::MergedIndex` answers the single-plugin `Index`'s questions across every active plugin: the last loaded override wins, each record remembers the plugin that supplied it and resolves its links in that file, and a cell's children merge across plugins, placed NPCs (`ACHR`) included. A bad record becomes a reported issue. `loadorder::FormId` keeps the owning plugin and local object number as the durable identity. `bsa::assets::Assets::from_load_order` reads Skyrim's default archive lists, then each active plugin's own archives in load order, with loose files under Data on top; an archive it cannot open is skipped and listed by `Assets::issues`. On the installed order the merged index holds 1,178,002 winning records from 10 plugins, 9,871 of them overridden, and builds in about 2 s at about 400 MiB. All 860,016 untouched Skyrim.esm records match the single-plugin reader byte for byte. Not handled yet: loose files reached through a symlink or junction, archive lists overridden in a player's INI, and the cost of resolving each loose path on every lookup.
 
 The installed probe pins the ten-plugin Steam profile. Its three light slots are Survival Mode (FE:000), Rare Curios (FE:001) and the Resource Pack (FE:002). This agrees with the order of the installed entries in both `Skyrim.ccc` and Wrye Bash's independent SE list. A different official content selection can give an ingredient a different global number. [Wrye Bash Skyrim SE order](https://github.com/wrye-bash/wrye-bash/blob/dev/Mopy/bash/game/skyrimse/__init__.py#L321-L400).
 
@@ -97,7 +101,7 @@ The middle distance keeps the two strongest painted LAND materials at each sampl
 
 Whiterun's detailed architecture lives in a child worldspace. The loader pairs an exterior stand-in with an enabled child placement by model and transform, then verifies the faces it will replace in the finest distant object block. Dragonsreach also requires three separately placed roof and entrance pieces. A complete match switches between the detailed assembly and the original distant faces over 550–700 m. An incomplete match keeps the installed stand-in. The exterior stand-in continues to supply near collision.
 
-1. Open every BSA in load order and index `Skyrim.esm`. Both take about 0.2 s.
+1. Open every BSA in Data and index `Skyrim.esm`. Both take about 0.2 s. The archives are ordered by filename (`Skyrim - *` first, the resource pack last), not by load order, and loose files are not read. The load-order readers above replace this when the game switches to them.
 2. Gather references from the cells in range, plus the worldspace's persistent references that stand inside the area.
 3. Hide references that are initially disabled, or whose enable parent says so.
 4. Load each mesh once and instance it, one GPU draw per mesh part. Texture paths are normalised: some carry a build-machine prefix.
@@ -195,7 +199,8 @@ The window latches equipment, presses, releases and sword gestures until the nex
 | Command | What it proves |
 |---|---|
 | `tools/check.sh` | The per-merge gate: tripwires, Rust tests, the Skyrim SE install probe, `--walk`, the interior, resident and Whiterun trips, `--road-crossing`, the whole road, the regional audits, magic, `--body` and `--gait`. Pass `--quick` for tripwires and Rust tests only, or `--provinces` for the paused Morrowind and Oblivion checks alone. |
-| `kiln/build.sh test` | core: determinism, movement, combat |
+| `kiln/build.sh test` | core: determinism, movement, combat. `replay.rs` runs fixed inputs through movement on the test map, a body in contact, a swing and the brain, compares two runs, and checks a recorded hash that changes only when the sim's maths change. Formats: hand-built files for the NIF, DDS, HKX, navmesh, archive and merged-index rules, with no install needed. |
+| `kiln/build.sh test --release -p kiln-formats --test installed_mutations -- --ignored` | Takes a fixed, seeded sample of installed meshes, textures, animations and navmeshes, truncates them and flips bytes, and requires every reader to return without a panic or an outsized allocation. Runs in the gate. |
 | `kiln/build.sh run --release -p kiln-formats --example probe -- "<Data>"` | every archive indexes fully; `Skyrim.esm` walks to EOF; terrain seams match; meshes parse with no layout mismatch; every texture is found |
 | `kiln-app --walk` | on Riverwood's geometry: standing is stable, walking stays grounded, you can leave spawn, a wall stops you, the bridge deck holds you, walking under it keeps you under, jumps land, a mountainside sprint never sinks you into the terrain |
 | `kiln-app --road-crossing` | Walks six cobbles north of Riverwood and back. Replays the same inputs on an overlapping static block, checks terrain, supporting triangles, water and foot position within 2 cm, and detects a withheld cell at the entry tick. |
@@ -217,7 +222,7 @@ The window latches equipment, presses, releases and sword gestures until the nex
 
 - **Terrain:** normals come from the 33×33 height grid only. Grass has no per-tuft colour variation (GRAS colour range) yet.
 - **Distant land.** The province backdrop is built at launch. Height sampling keeps at least one vertex every 14.6 m on authored LAND. Whiterun's verified buildings retain fine object blocks. Matched trees use their original placed trunk and branch meshes through the middle distance, blending to a camera-facing tree card over 330–460 m.
-- **Lighting.** Fixed daylight uses four installed SkyrimClear_A textures for high cloud and horizon banks. Sky pixels and water reflections sample the same directions. Skylight and aerial perspective come from the atmospheric model. Weather transitions, cloud shadows and local light records remain future work. Player and bandit armour use skinned tangent-space normal maps (the fighting bandit is drawn through the same `PlayerBody`). The swords still use the generic diffuse-only dynamic material.
+- **Lighting.** Fixed daylight uses four installed SkyrimClear_A textures for high cloud and horizon banks. Sky pixels and water reflections sample the same directions. Skylight and aerial perspective come from the atmospheric model. Interiors use their placed light records (see Riverwood interiors and saves). Weather transitions, cloud shadows and placed lights outdoors remain future work. Player and bandit armour use skinned tangent-space normal maps (the fighting bandit is drawn through the same `PlayerBody`). The swords still use the generic diffuse-only dynamic material.
 - **Water:** WATR records (per-water colours, fog) aren't read, so every water uses one tint. There are no waterfalls or foam (effect shaders).
 - **Records:** only `Skyrim.esm`; Update.esm and the DLC are not read yet. NiTriStrips and effect shaders are not drawn.
 - **Characters and creatures:** skeletons and animation. Milestone 2 starts with our own physics-driven motion rather than Skyrim's animation files.

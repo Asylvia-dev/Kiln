@@ -13,7 +13,7 @@ You are the **{LANE}** lane of the Kiln swarm: a headless agent in your own git 
 - **New checks assert what must hold,** such as an invariant, a bound with a stated reason or agreement between two code paths. Don't pin exact tick counts or measured numbers that any retune would move.
 - **Timing needs a quiet machine.** Take a benchmark only when no other `kiln-app` is running (`tasklist`), and say that it was taken alone.
 - **Commit at each working step** on `{BRANCH}`, with a message that says what changed and why. Don't push.
-- **Records.** A real choice gets one short entry in `docs/DECISIONS.md`. Keep `docs/ENGINE.md` true for what you changed. A change a player would notice gets one `CHANGELOG.md` line. Edit those files in small pieces.
+- **Records are part of every lane's files,** whatever your brief's list says: a real choice gets one short entry in `docs/DECISIONS.md`, `docs/ENGINE.md` stays true for what you changed, and a change a player would notice gets one `CHANGELOG.md` line. Edit those files in small pieces. A lane that changes code and writes no record isn't done.
 - **Notes.** Keep `{NOTES}` current: your goal, the last passing command, the first failing observation. A resumed session starts from that file.
 - **Out of scope for every lane:** new dependencies or installs, `docs/DESIGN.md`'s open questions, Morrowind and Oblivion work, and anything your brief doesn't ask for. Note a good idea in your report instead of building it.
 

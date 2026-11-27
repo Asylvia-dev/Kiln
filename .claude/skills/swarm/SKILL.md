@@ -26,7 +26,7 @@ One file per lane, under 60 lines. `lane-rules.md` already covers how to work, s
 3. **What's there now:** file and line pointers to the code that matters. Point, don't paste.
 4. **The approach:** the shape you want and the choices already made. This is the lane's Fable consult, so make it specific enough to act on.
 5. **Focused checks:** the one or two fast commands to use while working.
-6. **Done means:** observable results and the commands that show them.
+6. **Done means:** observable results and the commands that show them. When you write "touches only your files", say "and the project records", or the lane will skip `DECISIONS.md` and `ENGINE.md`.
 
 ## 3. Start, and stay cheap while lanes run
 
@@ -51,9 +51,12 @@ Merging into `master` needs the owner's OK: either for that merge, or a standing
 - **Don't trust a report you haven't checked.** Verify the claim that matters in the diff or by running the command.
 - **Feel is the owner's to judge.** Scripted checks show that something works, not that it feels right. Never let unplayed work pile up: close every wave with a play list (below) and wait for notes before stacking more feel work on top.
 - **Keep the owner's question list short.** Take the documented default, list it, and ask only what blocks.
+- **"Nothing changed" needs the play path too.** A baseline of the gate's result lines covers the checked modes only. For a wave meant to be invisible, also take the same `--shot` from a build before and after and compare the files, launch plain play with `--frames`, and run `tools/check.sh --provinces`.
+- **Every lane gets a second reader.** A lane that ends without a report, or changes a large reader or system, gets an Opus review of its diff before it lands, not after.
+- **Plain words for test-data work.** A Codex session was ended by its provider's content filter while feeding damaged copies of our own files to our own readers. Describe such work as what it is (checking that readers reject bad files safely), commit often, and finish the lane's gate yourself if its session ends.
 
 ## 6. Close the wave
 
 - **Play list:** write up to five things for the owner to try, each with the command, what to look for and which lane it came from. Their notes are the top of the next wave's queue.
 - **Ledger:** add one line per lane to `notes/swarm/ledger.md`: lane, runner, minutes, merged or not, times sent back, gate failures, and what the owner said after playing. Read the last wave's lines before planning the next one. This is how the swarm gets cheaper.
-- **Clean up:** remove merged worktrees (`git worktree remove`), keep the branches, and delete build output for lanes that are done.
+- **Clean up:** remove merged worktrees (`git worktree remove`) and keep the branches. List the finished lanes' build folders under `E:/kiln-lanes/targets` for the owner to delete; don't delete folders outside the repo yourself.

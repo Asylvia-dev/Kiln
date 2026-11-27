@@ -2,6 +2,18 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — First spine wave: four changes a player can't see
+
+Each lane had to leave every result line of the gate unchanged, so the wave could land before anyone played the work under it.
+
+- **`main.rs` loses its moves, not its `App`.** Flags, capture helpers, the walk and body suites and the modes that finish before the world loads moved to their own files, verbatim. The `--body` suite keeps its own hand-rolled tick for now: re-seating it on the game's tick would change what it measures. Startup and the `App` stay together until game state is split from the window.
+- **The browser prototype is gone from `kiln-core`:** the 30 Hz `Sim`, the C ABI, the `cdylib` and twenty tune slots nothing read. The procedural test map stays. Multiplayer on the shared sim remains possible; a WebAssembly build is no longer kept warm.
+- **One recorded hash guards the sim across machines.** Run-against-run tests can't see a difference between two compilers. The replay's inputs are constants in the test, so the hash moves only when the sim's maths do, and it is then updated in its own commit.
+- **Sword moves have names.** The swing machine matched moves by float value (`-0.80`). Named moves and one combo sub-state replace that with no change in any pose or timing: the seed-77 fight keeps its hash. This is the step before a weapon can bring its own moveset.
+- **Load order is built in the readers first.** The merged index and the load-order asset view sit beside the single-plugin readers, proven equal on every untouched Skyrim.esm record. Switching the game is its own change, because it is the first one a player will see.
+- **Archives open if they can be read safely.** A first version rejected any archive whose layout hints disagreed with its contents, which could drop a mod's archive the old reader opened. Reads and allocations stay bounded; advisory fields are no longer trusted or required.
+- **Readers report unsupported files as unsupported.** The public error type stayed, so `nif::explain` names the reason. The installed game carries BS versions 83 (one mesh) and 100, and both are accepted. All 33,468 installed meshes decode as before.
+
 ## 2026-11-26 — Build the spine before more breadth, and pause the other provinces
 
 A whole-project review found the world layer general (any exterior cell, any interior, every walled city) and everything about actors, combat and game state built for one case: one bandit, one resident, the player's sword inside the bandit's physics world, only `Skyrim.esm` loaded, and a 2,450-line `main.rs` that every lane edits. The owner chose to fix that first: load order wired into the game, an actor runtime, one physics world per area, and `main.rs` split into game state and a mode registry.
