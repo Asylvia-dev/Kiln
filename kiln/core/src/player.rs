@@ -6,8 +6,6 @@ use crate::world::{World, HALF, WATER};
 
 pub const FLAG_JUMP: u32 = 1;
 pub const FLAG_SPRINT: u32 = 2;
-pub const FLAG_ATTACK: u32 = 4;
-pub const FLAG_CAST: u32 = 8;
 
 pub const RADIUS: f32 = 0.4;
 pub const SWIM_DEPTH: f32 = 1.4;

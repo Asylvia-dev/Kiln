@@ -28,6 +28,21 @@ impl<'a> Cur<'a> {
     pub fn left(&self) -> usize {
         self.b.len().saturating_sub(self.p)
     }
+    /// Each entry needs at least `width` on-disk bytes before its count can size a buffer.
+    pub(crate) fn check_count(&self, count: usize, width: usize) -> R<usize> {
+        if count.checked_mul(width).is_none_or(|bytes| bytes > self.left()) {
+            return Err(Eof(self.p));
+        }
+        Ok(count)
+    }
+    pub(crate) fn u32_count(&mut self, width: usize) -> R<usize> {
+        let count = self.u32()? as usize;
+        self.check_count(count, width)
+    }
+    pub(crate) fn entries(&mut self, count: usize, width: usize) -> R<&'a [u8]> {
+        self.check_count(count, width)?;
+        self.bytes(count * width)
+    }
     pub fn bytes(&mut self, n: usize) -> R<&'a [u8]> {
         if self.p + n > self.b.len() {
             return Err(Eof(self.p));

@@ -1,0 +1,106 @@
+use kiln_formats::nif;
+
+const LINE: &[u8] = b"Gamebryo File Format, Version 20.2.0.7\n";
+
+fn header(bs: u32, count: u32) -> Vec<u8> {
+    let mut b = LINE.to_vec();
+    b.extend(0x1402_0007u32.to_le_bytes());
+    b.push(1);
+    b.extend(12u32.to_le_bytes());
+    b.extend(count.to_le_bytes());
+    b.extend(bs.to_le_bytes());
+    b.extend([0; 3]); // empty export strings
+    b
+}
+
+fn single(kind: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut b = header(100, 1);
+    b.extend(1u16.to_le_bytes());
+    b.extend((kind.len() as u32).to_le_bytes());
+    b.extend(kind);
+    b.extend(0u16.to_le_bytes());
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend([0; 12]); // no strings, max length or groups
+    b.extend(data);
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u32.to_le_bytes()); // root
+    b
+}
+
+#[test]
+fn header_diagnostics_distinguish_unsupported_and_truncated() {
+    let base = single(b"UnknownBlock", &[]);
+    for bs in [83u32, 100] {
+        let mut b = base.clone();
+        b[LINE.len()+13..LINE.len()+17].copy_from_slice(&bs.to_le_bytes());
+        assert_eq!(nif::parse(&b).unwrap().block_types["UnknownBlock"], 1);
+    }
+    for (offset, reason) in [(0,"version"), (4,"endianness"), (5,"user version"), (13,"BS version")] {
+        let mut b = base.clone();
+        b[LINE.len() + offset] ^= 0x40;
+        let err = nif::parse(&b).unwrap_err();
+        let message = nif::explain(&b, &err);
+        assert_eq!(err.0, LINE.len() + offset);
+        assert!(message.contains("unsupported") && message.contains(reason), "{message}");
+    }
+    let short = &base[..LINE.len() + 8];
+    assert!(nif::explain(short, &nif::parse(short).unwrap_err()).contains("end of data"));
+}
+
+#[test]
+fn each_header_table_must_fit_before_reserving_entries() {
+    let mut b = header(100, u32::MAX);
+    b.extend(0u16.to_le_bytes());
+    assert!(nif::parse(&b).is_err());
+    let mut b = header(100, 0);
+    b.extend(u16::MAX.to_le_bytes());
+    assert!(nif::parse(&b).is_err());
+    let mut b = header(100, 0);
+    b.extend(0u16.to_le_bytes());
+    b.extend(u32::MAX.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    assert!(nif::parse(&b).is_err());
+}
+
+fn tri_shape(desc: u64, extra: &[u8]) -> Vec<u8> {
+    let mut data = vec![0; 100]; // AV object, bounds, skin/shader/alpha refs
+    data.extend(desc.to_le_bytes());
+    data.extend(0u16.to_le_bytes()); // no triangles
+    data.extend(1u16.to_le_bytes()); // one vertex
+    let stride = (desc as u32 & 15) * 4;
+    data.extend(stride.to_le_bytes());
+    data.resize(data.len() + stride as usize, 0);
+    data.extend(0u32.to_le_bytes()); // particle words
+    data.extend(extra);
+    single(b"BSTriShape", &data)
+}
+
+#[test]
+fn vertex_offsets_fit_their_own_stride_and_complete_blocks_end_at_the_header_size() {
+    // Position, UV, normal, tangent, colour, and four skin weights/indices in 44 bytes.
+    let desc = (0x7bu64 << 44) | (8 << 28) | (7 << 24) | (6 << 20) | (5 << 16) | (4 << 8) | 11;
+    let mesh = nif::parse(&tri_shape(desc, &[])).unwrap();
+    assert!(mesh.size_mismatches.is_empty());
+    assert_eq!(mesh.skipped["no lighting shader"], 1);
+    for field in [8, 16, 20, 24, 28] {
+        let invalid = desc | (15 << field);
+        assert!(!nif::parse(&tri_shape(invalid, &[])).unwrap().size_mismatches.is_empty());
+    }
+    let mesh = nif::parse(&tri_shape(desc, &[1])).unwrap();
+    assert!(mesh.size_mismatches[0].contains("consumed"));
+}
+
+#[test]
+fn node_children_and_dynamic_arrays_need_physical_storage() {
+    let mut node = vec![0; 72];
+    node.extend(u32::MAX.to_le_bytes());
+    assert!(nif::parse(&single(b"NiNode", &node)).is_err());
+
+    let mut dynamic = vec![0; 100];
+    dynamic.extend(((1u64 << 44) | 4).to_le_bytes());
+    dynamic.extend([0, 0, 1, 0]);
+    dynamic.extend(16u32.to_le_bytes());
+    dynamic.extend([0; 20]); // one vertex and zero particle words
+    dynamic.extend((u32::MAX - 15).to_le_bytes());
+    assert!(nif::parse(&single(b"BSDynamicTriShape", &dynamic)).is_err());
+}

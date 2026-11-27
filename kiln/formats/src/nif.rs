@@ -1,8 +1,8 @@
-//! NIF meshes, Skyrim SE flavour (20.2.0.7, BS version 100). Reads the node tree and BSTriShape
+//! NIF meshes, Skyrim SE flavour (20.2.0.7, BS versions 83 and 100). Reads the node tree and BSTriShape
 //! geometry with its diffuse texture and alpha settings. Unknown blocks are skipped by size.
 
-use crate::bin::{half, Cur, Eof, R};
-use std::collections::HashMap;
+use crate::bin::{half, latin1, Cur, Eof, R};
+use std::{collections::HashMap, rc::Rc};
 
 #[derive(Debug, Default, Clone)]
 pub struct Shape {
@@ -55,7 +55,7 @@ pub struct Material {
     pub glossiness: f32,
     pub specular: [f32; 3],
     pub specular_strength: f32,
-    /// Shader type (0 default, 1 env map, 2 glow, 5 hair, 6 parallax, 11 multilayer, 16 eye...).
+    /// Shader type (0 default, 1 env map, 2 glow, 3 parallax, 4 face tint, 6 hair, 11 multilayer, 16 eye...).
     pub shader_type: u32,
 }
 impl Default for Material {
@@ -148,7 +148,7 @@ impl Xf {
 }
 
 struct Block<'a> {
-    kind: String,
+    kind: Rc<str>,
     data: &'a [u8],
 }
 
@@ -160,13 +160,10 @@ struct Av {
 }
 
 
-fn read_av(c: &mut Cur, lighting_prefix: bool) -> R<Av> {
-    if lighting_prefix {
-        c.u32()?;
-    }
+fn read_av(c: &mut Cur) -> R<Av> {
     let name = c.i32()?;
     let n = c.u32()? as usize;
-    c.skip(n * 4)?;
+    c.entries(n, 4)?;
     c.i32()?; // controller
     let flags = c.u32()?;
     let t = c.vec3()?;
@@ -186,58 +183,96 @@ fn is_node(kind: &str) -> bool {
     matches!(kind, "NiNode" | "BSFadeNode" | "BSLeafAnimNode" | "BSMultiBoundNode" | "BSOrderedNode" | "BSTreeNode" | "BSValueNode" | "NiBillboardNode" | "NiSwitchNode" | "NiLODNode" | "BSBlastNode" | "BSDamageStage" | "BSMasterParticleSystem" | "NiSortAdjustNode")
 }
 
-fn read_header(bytes: &[u8]) -> Result<(Vec<Block<'_>>, Vec<String>), Eof> {
-    let mut c = Cur::new(bytes);
-    // Header line, up to '\n'.
-    let nl = bytes.iter().position(|&b| b == b'\n').ok_or(Eof(0))?;
+fn sized_string(c: &mut Cur) -> R<String> {
+    let len = c.u32_count(1)?;
+    Ok(latin1(c.bytes(len)?))
+}
+
+enum HeaderError {
+    Short(Eof),
+    Unsupported(usize, String),
+}
+
+impl From<Eof> for HeaderError {
+    fn from(e: Eof) -> Self { Self::Short(e) }
+}
+
+fn version(c: &mut Cur) -> Result<(usize, u32), HeaderError> {
+    const PREFIX: &[u8] = b"Gamebryo File Format";
+    if c.bytes(PREFIX.len())? != PREFIX {
+        return Err(HeaderError::Unsupported(0, "unsupported NIF file signature".into()));
+    }
+    let nl = c.b[c.p..].iter().position(|&b| b == b'\n').ok_or(Eof(c.p))?;
     c.skip(nl + 1)?;
     let version = c.u32()?;
     if version != 0x1402_0007 {
-        return Err(Eof(c.p));
+        return Err(HeaderError::Unsupported(c.p - 4, format!("unsupported NIF version {version:#010x}")));
     }
-    c.u8()?; // endian
-    c.u32()?; // user version
-    let num_blocks = c.u32()? as usize;
-    let bs_version = c.u32()?;
+    let endian = c.u8()?;
+    if endian != 1 {
+        return Err(HeaderError::Unsupported(c.p - 1, format!("unsupported NIF endianness {endian}")));
+    }
+    let user = c.u32()?;
+    if user != 12 {
+        return Err(HeaderError::Unsupported(c.p - 4, format!("unsupported NIF user version {user}")));
+    }
+    let blocks = c.u32()? as usize;
+    let bs = c.u32()?;
+    if !matches!(bs, 83 | 100) {
+        return Err(HeaderError::Unsupported(c.p - 4, format!("unsupported NIF BS version {bs}")));
+    }
+    Ok((blocks, bs))
+}
+
+/// Describe a failure from a NIF reader, including unsupported header layouts.
+/// The public readers retain their original byte-offset error type.
+pub fn explain(bytes: &[u8], error: &Eof) -> String {
+    match version(&mut Cur::new(bytes)) {
+        Err(HeaderError::Unsupported(_, reason)) => reason,
+        _ => error.to_string(),
+    }
+}
+
+struct Header<'a> {
+    blocks: Vec<Block<'a>>,
+    strings: Vec<String>,
+    bs: u32,
+}
+
+fn read_header(bytes: &[u8]) -> R<Header<'_>> {
+    let mut c = Cur::new(bytes);
+    let (num_blocks, bs) = version(&mut c).map_err(|e| match e {
+        HeaderError::Short(e) => e,
+        HeaderError::Unsupported(at, _) => Eof(at),
+    })?;
     c.export_string()?; // author
-    if bs_version > 130 {
-        c.u32()?;
-    }
-    if bs_version < 131 {
-        c.export_string()?; // process script
-    }
+    c.export_string()?; // process script
     c.export_string()?; // export script
-    if bs_version >= 103 {
-        c.export_string()?;
-    }
     let ntypes = c.u16()? as usize;
+    c.check_count(ntypes, 4)?;
     let mut types = Vec::with_capacity(ntypes);
     for _ in 0..ntypes {
-        types.push(c.sized_string()?);
+        types.push(Rc::<str>::from(sized_string(&mut c)?));
     }
-    let mut type_idx = Vec::with_capacity(num_blocks);
-    for _ in 0..num_blocks {
-        type_idx.push((c.u16()? & 0x7fff) as usize);
-    }
-    let mut sizes = Vec::with_capacity(num_blocks);
-    for _ in 0..num_blocks {
-        sizes.push(c.u32()? as usize);
-    }
+    let index_start = c.p;
+    let mut indices = Cur::new(c.entries(num_blocks, 2)?);
+    let mut sizes = Cur::new(c.entries(num_blocks, 4)?);
     let nstrings = c.u32()? as usize;
     c.u32()?; // max length
+    c.check_count(nstrings, 4)?;
     let mut strings = Vec::with_capacity(nstrings);
     for _ in 0..nstrings {
-        strings.push(c.sized_string()?);
+        strings.push(sized_string(&mut c)?);
     }
     let ngroups = c.u32()? as usize;
-    c.skip(ngroups * 4)?;
-    // Block kinds are kept as owned names so blocks can outlive the type table.
+    c.entries(ngroups, 4)?;
     let mut blocks = Vec::with_capacity(num_blocks);
-    for i in 0..num_blocks {
-        let kind = types.get(type_idx[i]).cloned().unwrap_or_else(|| "?".into());
-        blocks.push(Block { kind, data: c.bytes(sizes[i])? });
+    for _ in 0..num_blocks {
+        let index = (indices.u16()? & 0x7fff) as usize;
+        let kind = types.get(index).ok_or(Eof(index_start + indices.p - 2))?.clone();
+        blocks.push(Block { kind, data: c.entries(sizes.u32()? as usize, 1)? });
     }
-    Ok((blocks, strings))
+    Ok(Header { blocks, strings, bs })
 }
 
 /// An SSE BSFurnitureMarkerNode slot, in model coordinates (niftools/nifxml FurniturePosition).
@@ -249,9 +284,9 @@ pub struct FurnitureSlot {
 }
 
 pub fn furniture_slots(bytes: &[u8]) -> Result<Vec<FurnitureSlot>, Eof> {
-    let (blocks, _) = read_header(bytes)?;
+    let Header { blocks, .. } = read_header(bytes)?;
     let mut slots = Vec::new();
-    for block in blocks.iter().filter(|b| b.kind == "BSFurnitureMarkerNode") {
+    for block in blocks.iter().filter(|b| b.kind.as_ref() == "BSFurnitureMarkerNode") {
         let mut c = Cur::new(block.data);
         c.i32()?; // extra data name
         let count = c.u32()? as usize;
@@ -266,16 +301,16 @@ pub fn furniture_slots(bytes: &[u8]) -> Result<Vec<FurnitureSlot>, Eof> {
 /// A rigid animation object replaces its exported root placement with this parent
 /// bone on the actor. Child shapes retain their transforms relative to the root.
 pub fn attachment(bytes: &[u8]) -> Result<Option<(String, Xf)>, Eof> {
-    let (blocks, strings) = read_header(bytes)?;
+    let Header { blocks, strings, .. } = read_header(bytes)?;
     let root = blocks.first().ok_or(Eof(0))?;
     let mut c = Cur::new(root.data);
-    let xf = read_av(&mut c, false)?.xf;
+    let xf = read_av(&mut c)?.xf;
     let mut extra = Cur::new(root.data);
     extra.i32()?; // root name
     let count = extra.u32()?;
     for _ in 0..count {
         let index = extra.i32()?;
-        let Some(block) = blocks.get(index as usize).filter(|b| b.kind == "NiStringExtraData") else { continue };
+        let Some(block) = blocks.get(index as usize).filter(|b| b.kind.as_ref() == "NiStringExtraData") else { continue };
         let mut data = Cur::new(block.data);
         let name = data.i32()? as usize;
         if strings.get(name).is_some_and(|s| s == "Prn") {
@@ -288,7 +323,7 @@ pub fn attachment(bytes: &[u8]) -> Result<Option<(String, Xf)>, Eof> {
 
 /// The node tree of a skeleton file: every node with its parent and bind transform.
 pub fn skeleton(bytes: &[u8]) -> Result<Vec<Bone>, Eof> {
-    let (blocks, strings) = read_header(bytes)?;
+    let Header { blocks, strings, .. } = read_header(bytes)?;
     let mut bones: Vec<Bone> = Vec::new();
     let mut stack: Vec<(usize, Option<usize>)> = vec![(0, None)];
     let mut seen = vec![false; blocks.len()];
@@ -298,7 +333,7 @@ pub fn skeleton(bytes: &[u8]) -> Result<Vec<Bone>, Eof> {
         }
         seen[bi] = true;
         let mut c = Cur::new(blocks[bi].data);
-        let av = read_av(&mut c, false)?;
+        let av = read_av(&mut c)?;
         let name = if av.name >= 0 { strings.get(av.name as usize).cloned().unwrap_or_default() } else { String::new() };
         bones.push(Bone { name, parent, local: av.xf });
         let me = bones.len() - 1;
@@ -324,19 +359,24 @@ pub fn parse_effect(bytes: &[u8]) -> Result<Mesh, Eof> {
 }
 
 fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
-    let (blocks, strings) = read_header(bytes)?;
+    let Header { blocks, strings, bs } = read_header(bytes)?;
     let mut mesh = Mesh::default();
     for b in &blocks {
-        *mesh.block_types.entry(b.kind.clone()).or_default() += 1;
+        if let Some(count) = mesh.block_types.get_mut(b.kind.as_ref()) {
+            *count += 1;
+        } else {
+            mesh.block_types.insert(b.kind.to_string(), 1);
+        }
     }
     let name_of = |i: i32| if i >= 0 { strings.get(i as usize).cloned().unwrap_or_default() } else { String::new() };
 
     // Shader and alpha info, looked up by block index.
     let texture_set = |i: i32| -> Vec<String> {
-        let Some(b) = usize::try_from(i).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind == "BSShaderTextureSet") else { return Vec::new() };
+        let Some(b) = usize::try_from(i).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "BSShaderTextureSet") else { return Vec::new() };
         let mut c = Cur::new(b.data);
-        let n = c.u32().unwrap_or(0);
-        (0..n).map_while(|_| c.sized_string().ok()).collect()
+        // Only slots 0 through 6 are consumed by material().
+        let n = c.u32_count(4).unwrap_or(0).min(7);
+        (0..n).map_while(|_| sized_string(&mut c).ok()).collect()
     };
 
     // Walk from block 0 (the root node).
@@ -350,38 +390,47 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
         let b = &blocks[bi];
         let mut c = Cur::new(b.data);
         if is_node(&b.kind) {
-            let av = read_av(&mut c, false)?;
+            let av = read_av(&mut c)?;
             let m = av.xf.m;
             mesh.max_node_rotation = mesh.max_node_rotation.max(m[0][1].abs().max(m[0][2].abs()).max(m[1][2].abs()));
             if av.flags & 1 != 0 {
                 continue; // hidden
             }
             let xf = parent.then(&av.xf);
-            let n = c.u32()? as usize;
+            let n = c.u32_count(4)?;
             let mut children = Vec::with_capacity(n);
             for _ in 0..n {
                 children.push(c.i32()?);
             }
             // Switch nodes hold alternatives (states, LODs): draw only the active one.
-            if b.kind == "NiSwitchNode" || b.kind == "NiLODNode" {
+            if b.kind.as_ref() == "NiSwitchNode" || b.kind.as_ref() == "NiLODNode" {
                 let ne = c.u32()? as usize;
-                c.skip(ne * 4)?;
+                c.entries(ne, 4)?;
                 c.u16()?; // switch flags
-                let active = if b.kind == "NiLODNode" { 0 } else { c.u32()? as usize };
+                let active = if b.kind.as_ref() == "NiLODNode" { 0 } else { c.u32()? as usize };
                 children = children.get(active).copied().into_iter().collect();
             }
-            let facing = if effect_art && b.kind == "NiBillboardNode" {
+            let facing = if effect_art && b.kind.as_ref() == "NiBillboardNode" {
                 let effects = c.u32()? as usize;
-                c.skip(effects * 4)?;
+                c.entries(effects, 4)?;
                 Some((xf, c.u16()?)) // BillboardMode follows NiNode children and effects.
             } else { billboard };
+            if matches!(b.kind.as_ref(), "NiNode" | "BSFadeNode") {
+                let effects = c.u32_count(4)?;
+                c.entries(effects, 4)?;
+            }
+            // Derived nodes can have additional fields after the NiNode prefix.
+            if matches!(b.kind.as_ref(), "NiNode" | "BSFadeNode" | "NiSwitchNode") ||
+                (effect_art && b.kind.as_ref() == "NiBillboardNode") {
+                check_block_end(&mut mesh, b, &c);
+            }
             for ch in children {
                 if ch >= 0 {
                     stack.push((ch as usize, xf, facing));
                 }
             }
-        } else if b.kind == "BSTriShape" || b.kind == "BSSubIndexTriShape" || b.kind == "BSMeshLODTriShape" || b.kind == "BSDynamicTriShape" {
-            let av = read_av(&mut c, false)?;
+        } else if matches!(b.kind.as_ref(), "BSTriShape" | "BSSubIndexTriShape" | "BSMeshLODTriShape" | "BSDynamicTriShape") {
+            let av = read_av(&mut c)?;
             if av.flags & 1 != 0 {
                 bump(&mut mesh.skipped, "hidden");
                 continue;
@@ -398,15 +447,19 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             let mut shape = Shape { name: name_of(av.name), billboard, ..Default::default() };
             if data_size > 0 {
                 let stride = ((desc & 0xf) * 4) as usize;
-                let vdata = c.bytes(nvert * stride)?;
+                if data_size != nvert * stride + ntri * 6 {
+                    mesh.size_mismatches.push(format!("{} geometry size {data_size} differs from vertex and triangle sizes", b.kind));
+                    continue;
+                }
+                let vdata = c.entries(nvert, stride)?;
                 if !decode_vertices(vdata, nvert, desc, &xf, &mut shape)? {
-                    mesh.size_mismatches.push(format!("vertex stride {stride} != attributes {} (attrs {:#x})", expected_stride((desc >> 44) as u32), desc >> 44));
+                    mesh.size_mismatches.push(format!("invalid vertex layout: stride {stride}, descriptor {desc:#x}"));
                     continue;
                 }
                 for _ in 0..ntri {
                     shape.indices.extend_from_slice(&[c.u16()? as u32, c.u16()? as u32, c.u16()? as u32]);
                 }
-            } else if skin >= 0 {
+            } else if skin >= 0 && bs == 100 {
                 // Skyrim SE keeps a skinned shape's geometry in its NiSkinPartition. Drawn in its
                 // bind pose for now: fine for trees swaying on wind bones, not for characters.
                 if !skinned_geometry(&blocks, &strings, skin as usize, &xf, &mut shape)? {
@@ -417,28 +470,27 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 bump(&mut mesh.skipped, "no geometry");
                 continue;
             }
-            if b.kind == "BSSubIndexTriShape" && data_size > 0 {
-                // SSE's particle-data length, then segment records (flags, first index, triangle count).
-                // Level-4 object LOD uses one slot per source cell, omitting trailing empty slots.
-                let mut tail = Cur::new(&b.data[c.p..]);
-                if let Ok(segments) = subindex_segments(&mut tail, shape.indices.len()) {
-                    shape.segments = segments;
-                }
+            // SSE particle vertices and triangle indices are counted in 16-bit words.
+            let particle_words = c.u32()? as usize;
+            if particle_words != 0 && particle_words != nvert * 6 + ntri * 3 {
+                mesh.size_mismatches.push(format!("particle word count {particle_words} differs from vertex and triangle sizes"));
+                continue;
             }
-            if b.kind == "BSDynamicTriShape" {
+            c.entries(particle_words, 2)?;
+            if b.kind.as_ref() == "BSSubIndexTriShape" {
+                // Object LOD keeps a segment slot per source cell, omitting trailing empty slots.
+                shape.segments = subindex_segments(&mut c, shape.indices.len())?;
+            } else if b.kind.as_ref() == "BSMeshLODTriShape" {
+                c.skip(3 * 4)?; // triangle counts for the three levels
+            } else if b.kind.as_ref() == "BSDynamicTriShape" {
                 // Positions live in a trailing array of Vector4s (heads, so faces can morph).
-                let psize = c.u32()? as usize; // particle data size (SSE)
-                if psize > 0 {
-                    c.skip(psize)?;
-                }
                 let dsize = c.u32()? as usize;
-                let n = dsize / 16;
-                let mut dynamic = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let v = [c.f32()?, c.f32()?, c.f32()?];
-                    c.f32()?;
-                    dynamic.push(v);
+                if dsize % 16 != 0 {
+                    mesh.size_mismatches.push(format!("dynamic position size {dsize} is not a multiple of 16"));
+                    continue;
                 }
+                let dynamic: Vec<_> = c.entries(dsize, 1)?.chunks_exact(16)
+                    .map(|v| Cur::new(v).vec3()).collect::<R<_>>()?;
                 if dynamic.len() == shape.positions.len() {
                     shape.positions = dynamic.iter().map(|&p| xf.apply(p)).collect();
                     if let Some(sk) = shape.skin.as_mut() {
@@ -449,13 +501,14 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                     continue;
                 }
             }
+            check_block_end(&mut mesh, b, &c);
             if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
                 continue;
             }
             finish(&mut shape);
             mesh.shapes.push(shape);
-        } else if b.kind == "NiTriShape" {
-            let av = read_av(&mut c, false)?;
+        } else if b.kind.as_ref() == "NiTriShape" {
+            let av = read_av(&mut c)?;
             if av.flags & 1 != 0 {
                 bump(&mut mesh.skipped, "hidden");
                 continue;
@@ -464,7 +517,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             let data = c.i32()?;
             let _skin = c.i32()?;
             let nmat = c.u32()? as usize;
-            c.skip(nmat * 8)?;
+            c.entries(nmat, 8)?;
             c.i32()?; // active material
             c.u8()?; // material needs update
             let shader = c.i32()?;
@@ -474,16 +527,23 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 bump(&mut mesh.skipped, "NiTriShape without data");
                 continue;
             }
+            check_block_end(&mut mesh, b, &c);
             if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
                 continue;
             }
             finish(&mut shape);
             mesh.shapes.push(shape);
-        } else if b.kind == "NiTriStrips" {
+        } else if b.kind.as_ref() == "NiTriStrips" {
             bump(&mut mesh.skipped, "NiTriStrips (not read yet)");
         }
     }
     Ok(mesh)
+}
+
+fn check_block_end(mesh: &mut Mesh, block: &Block, c: &Cur) {
+    if c.left() != 0 {
+        mesh.size_mismatches.push(format!("{} consumed {} of {} bytes", block.kind, c.p, block.data.len()));
+    }
 }
 
 fn expected_stride(a: u32) -> usize {
@@ -517,21 +577,23 @@ fn bump(m: &mut HashMap<&'static str, usize>, k: &'static str) {
 }
 
 fn subindex_segments(c: &mut Cur<'_>, indices: usize) -> R<Vec<std::ops::Range<usize>>> {
-    let particles = c.u32()? as usize;
-    c.skip(particles)?;
     let n = c.u32()? as usize;
-    if n > c.left() / 9 { return Err(Eof(c.p)); }
+    let mut records = Cur::new(c.entries(n, 9)?);
     let mut segments = Vec::with_capacity(n);
     let mut next = 0;
     for _ in 0..n {
-        c.u8()?;
-        let first = c.u32()? as usize;
-        let count = c.u32()? as usize * 3;
-        if count != 0 && (first != next || count > indices - next) { return Err(Eof(c.p)); }
+        records.u8()?;
+        let first = records.u32()? as usize;
+        let triangles = records.u32()? as usize;
+        // An unusable segment map still leaves the underlying shape drawable.
+        if triangles != 0 && (first != next || triangles > (indices - next) / 3) {
+            return Ok(Vec::new());
+        }
+        let count = triangles * 3;
         segments.push(next..next + count);
         next += count;
     }
-    if next != indices { return Err(Eof(c.p)); }
+    if next != indices { segments.clear(); }
     Ok(segments)
 }
 
@@ -560,7 +622,8 @@ fn finish(shape: &mut Shape) {
 fn decode_vertices(vdata: &[u8], nvert: usize, desc: u64, xf: &Xf, shape: &mut Shape) -> R<bool> {
     let stride = ((desc & 0xf) * 4) as usize;
     let attrs = (desc >> 44) as u32;
-    if (expected_stride(attrs) != stride && expected_stride(attrs | 1) - 16 != stride) || vdata.len() < nvert * stride {
+    if (stride == 0 && nvert != 0) || (expected_stride(attrs) != stride && expected_stride(attrs | 1) - 16 != stride)
+        || nvert.checked_mul(stride).is_none_or(|n| n > vdata.len()) {
         return Ok(false);
     }
     let uv_off = (((desc >> 8) & 0xf) * 4) as usize;
@@ -568,6 +631,12 @@ fn decode_vertices(vdata: &[u8], nvert: usize, desc: u64, xf: &Xf, shape: &mut S
     let t_off = (((desc >> 20) & 0xf) * 4) as usize;
     let col_off = (((desc >> 24) & 0xf) * 4) as usize;
     let skin_off = (((desc >> 28) & 0xf) * 4) as usize;
+    for (flag, offset, width) in [
+        (1, 0, 16), (2, uv_off, 4), (8, n_off, 4), (16, t_off, 4),
+        (32, col_off, 4), (64, skin_off, 12),
+    ] {
+        if attrs & flag != 0 && offset + width > stride { return Ok(false); }
+    }
     if attrs & 0x40 != 0 {
         shape.skin.get_or_insert_with(Skin::default);
     }
@@ -624,12 +693,12 @@ fn read_transform(c: &mut Cur) -> R<Xf> {
 
 fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, shape: &mut Shape) -> R<bool> {
     // BSDismemberSkinInstance is NiSkinInstance plus body-part data at the end.
-    let Some(si) = blocks.get(skin).filter(|b| b.kind == "NiSkinInstance" || b.kind == "BSDismemberSkinInstance") else { return Ok(false) };
+    let Some(si) = blocks.get(skin).filter(|b| b.kind.as_ref() == "NiSkinInstance" || b.kind.as_ref() == "BSDismemberSkinInstance") else { return Ok(false) };
     let mut c = Cur::new(si.data);
     let data = c.i32()?;
     let part = c.i32()?;
     c.i32()?; // skeleton root
-    let nb = c.u32()? as usize;
+    let nb = c.u32_count(4)?;
     let mut bones = Vec::with_capacity(nb);
     for _ in 0..nb {
         let r = c.i32()?;
@@ -637,7 +706,7 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
         bones.push(name);
     }
     let mut skin_data = Skin { bones, skin_xf: Xf::ID, ..Default::default() };
-    if let Some(db) = usize::try_from(data).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind == "NiSkinData") {
+    if let Some(db) = usize::try_from(data).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "NiSkinData") {
         let mut d = Cur::new(db.data);
         skin_data.skin_xf = read_transform(&mut d)?;
         let n = d.u32()? as usize;
@@ -651,17 +720,17 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
             }
         }
     }
-    let Some(pb) = usize::try_from(part).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind == "NiSkinPartition") else { return Ok(false) };
+    let Some(pb) = usize::try_from(part).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "NiSkinPartition") else { return Ok(false) };
     let mut c = Cur::new(pb.data);
     let np = c.u32()? as usize;
     let dsize = c.u32()? as usize;
     let vsize = c.u32()? as usize;
     let desc = c.u64()?;
-    if dsize == 0 || vsize == 0 {
+    if dsize == 0 || vsize == 0 || dsize % vsize != 0 || vsize != (desc as usize & 15) * 4 {
         return Ok(false);
     }
     let nglob = dsize / vsize;
-    let vdata = c.bytes(dsize)?;
+    let vdata = c.entries(dsize, 1)?;
     if !decode_vertices(vdata, nglob, desc, xf, shape)? {
         return Ok(false);
     }
@@ -682,10 +751,7 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
         let nb = c.u16()? as usize;
         let ns = c.u16()? as usize;
         let wpv = c.u16()? as usize;
-        let mut part_bones = Vec::with_capacity(nb);
-        for _ in 0..nb {
-            part_bones.push(c.u16()?);
-        }
+        c.entries(nb, 2)?; // shared SSE vertex-buffer bone indices are already global
         let mut vmap = Vec::new();
         if c.u8()? != 0 {
             for _ in 0..nv {
@@ -693,7 +759,7 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
             }
         }
         if c.u8()? != 0 {
-            c.skip(nv * wpv * 4)?;
+            c.entries(nv, wpv * 4)?;
         }
         let mut strip_total = 0usize;
         for _ in 0..ns {
@@ -702,7 +768,7 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
         let mut local = Vec::new();
         if c.u8()? != 0 {
             if ns != 0 {
-                c.skip(strip_total * 2)?;
+                c.entries(strip_total, 2)?;
             } else {
                 for _ in 0..ntri * 3 {
                     local.push(c.u16()? as u32);
@@ -710,19 +776,16 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
             }
         }
         if c.u8()? != 0 {
-            c.skip(nv * wpv)?;
+            c.entries(nv, wpv)?;
         }
         c.u8()?; // LOD level
         c.u8()?; // global VB
         c.u64()?; // vertex desc
+        c.check_count(ntri, 6)?;
         let mut copy = Vec::with_capacity(ntri * 3);
         for _ in 0..ntri * 3 {
             copy.push(c.u16()? as u32);
         }
-        // Per-vertex bone indices in SSE's shared vertex buffer are already global (skin-instance
-        // order): tested on the bandit and the hide cuirass, remapping through partition bone lists
-        // changed nothing, and the global reading puts every vertex by its bone.
-        let _ = &part_bones;
         let mapped: Option<Vec<u32>> = if !local.is_empty() && !vmap.is_empty() { local.iter().map(|&i| vmap.get(i as usize).copied()).collect() } else { None };
         let ok = |v: &[u32]| !v.is_empty() && v.iter().all(|&i| (i as usize) < nglob);
         // SSE's "triangles copy" indexes the shared vertex buffer directly and is the one to trust:
@@ -744,7 +807,7 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
 }
 
 fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape) -> R<bool> {
-    let Some(db) = usize::try_from(data).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind == "NiTriShapeData") else { return Ok(false) };
+    let Some(db) = usize::try_from(data).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "NiTriShapeData") else { return Ok(false) };
     let mut c = Cur::new(db.data);
     c.i32()?; // group id
     let nv = c.u16()? as usize;
@@ -765,6 +828,7 @@ fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape) -> R<
         }
         if bs_flags & 0x1000 != 0 {
             // NiTriShapeData's arrays are named the other way round too: "bitangents" follow +U.
+            c.check_count(nv, 24)?;
             let mut a = Vec::with_capacity(nv);
             for _ in 0..nv {
                 a.push(xf.rotate(c.vec3()?));
@@ -802,12 +866,12 @@ fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape) -> R<
 /// Reads the shader (diffuse texture, two-sidedness) and alpha settings. False = don't draw this shape.
 fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skipped: &mut HashMap<&'static str, usize>, texture_set: &dyn Fn(i32) -> Vec<String>, effect_art: bool) -> R<bool> {
     match usize::try_from(shader).ok().and_then(|i| blocks.get(i)) {
-        Some(sb) if sb.kind == "BSLightingShaderProperty" => {
+        Some(sb) if sb.kind.as_ref() == "BSLightingShaderProperty" => {
             let mut sc = Cur::new(sb.data);
             let shader_type = sc.u32()?;
             sc.i32()?; // name
             let n = sc.u32()? as usize;
-            sc.skip(n * 4)?;
+            sc.entries(n, 4)?;
             sc.i32()?; // controller
             let f1 = sc.u32()?;
             let f2 = sc.u32()?;
@@ -839,7 +903,7 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             }
             shape.mat = Material { flags1: f1, flags2: f2, uv_offset, uv_scale, emissive, emissive_mult, alpha, glossiness, specular, specular_strength, shader_type };
         }
-        Some(sb) if sb.kind == "BSEffectShaderProperty" => {
+        Some(sb) if sb.kind.as_ref() == "BSEffectShaderProperty" => {
             if !effect_art {
                 bump(skipped, "effect shader");
                 return Ok(false);
@@ -848,13 +912,13 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             let mut sc = Cur::new(sb.data);
             sc.i32()?; // name
             let extra = sc.u32()? as usize;
-            sc.skip(extra * 4)?;
+            sc.entries(extra, 4)?;
             shape.effect_controller = sc.i32()? >= 0;
             shape.mat.flags1 = sc.u32()?;
             shape.mat.flags2 = sc.u32()?;
             shape.mat.uv_offset = [sc.f32()?, sc.f32()?];
             shape.mat.uv_scale = [sc.f32()?, sc.f32()?];
-            let source = sc.sized_string()?;
+            let source = sized_string(&mut sc)?;
             shape.diffuse = (!source.is_empty()).then_some(source);
             sc.skip(4 + 16)?; // clamp, lighting influence, angle and opacity falloff
             shape.mat.emissive = sc.vec3()?;
@@ -867,11 +931,11 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             return Ok(false);
         }
     }
-    if let Some(ab) = usize::try_from(alpha).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind == "NiAlphaProperty") {
+    if let Some(ab) = usize::try_from(alpha).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "NiAlphaProperty") {
         let mut ac = Cur::new(ab.data);
         ac.i32()?;
         let n = ac.u32()? as usize;
-        ac.skip(n * 4)?;
+        ac.entries(n, 4)?;
         ac.i32()?;
         let flags = ac.u16()?;
         let thr = ac.u8()?;
@@ -939,7 +1003,7 @@ fn v4(c: &mut Cur) -> R<[f32; 3]> {
 
 /// The ragdoll of a skeleton file: rigid bodies (capsules) on bones, and the joints between them.
 pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
-    let (blocks, _strings) = read_header(bytes)?;
+    let Header { blocks, .. } = read_header(bytes)?;
     // Bones in the same order as `skeleton()`, remembering each node's collision ref.
     let mut order: Vec<i32> = Vec::new();
     let mut stack: Vec<usize> = vec![0];
@@ -950,7 +1014,7 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
         }
         seen[bi] = true;
         let mut c = Cur::new(blocks[bi].data);
-        let av = read_av(&mut c, false)?;
+        let av = read_av(&mut c)?;
         order.push(av.collision);
         let n = c.u32()? as usize;
         for _ in 0..n {
@@ -973,7 +1037,7 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
         c.u16()?; // flags
         let body_ref = c.i32()?;
         let Some(bb_idx) = usize::try_from(body_ref).ok() else { continue };
-        let Some(bb) = blocks.get(bb_idx).filter(|b| b.kind == "bhkRigidBody" || b.kind == "bhkRigidBodyT") else { continue };
+        let Some(bb) = blocks.get(bb_idx).filter(|b| b.kind.as_ref() == "bhkRigidBody" || b.kind.as_ref() == "bhkRigidBodyT") else { continue };
         let mut c = Cur::new(bb.data);
         let shape = c.i32()?;
         c.skip(4 + 20 + 4)?; // havok filter, world object info, entity info
@@ -1000,7 +1064,7 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
             }
         }
         let (mut a, mut b, mut radius) = ([0.0; 3], [0.0; 3], 0.0);
-        if let Some(sb) = usize::try_from(shape).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind == "bhkCapsuleShape") {
+        if let Some(sb) = usize::try_from(shape).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "bhkCapsuleShape") {
             let mut s = Cur::new(sb.data);
             s.u32()?; // material
             radius = s.f32()?;
@@ -1009,7 +1073,7 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
             s.f32()?;
             b = s.vec3()?;
         }
-        let is_t = bb.kind == "bhkRigidBodyT";
+        let is_t = bb.kind.as_ref() == "bhkRigidBodyT";
         body_of_block.insert(bb_idx, rag.bodies.len());
         rag.bodies.push(RagBody {
             bone,
@@ -1038,7 +1102,7 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
         let eb = c.i32()?;
         c.u32()?; // priority
         let (Some(&a), Some(&b)) = (usize::try_from(ea).ok().and_then(|i| body_of_block.get(&i)), usize::try_from(eb).ok().and_then(|i| body_of_block.get(&i))) else { continue };
-        let joint = match cb.kind.as_str() {
+        let joint = match cb.kind.as_ref() {
             "bhkRagdollConstraint" => {
                 let twist_a = v4(&mut c)?;
                 let plane_a = v4(&mut c)?;

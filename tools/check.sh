@@ -33,6 +33,7 @@ echo "== tripwires"; bash tools/tripwires.sh
 echo "== core tests"; bash kiln/build.sh test
 [ "${1:-}" = "--quick" ] && { echo "check: quick pass (install checks skipped)"; exit 0; }
 echo "== format probe"; bash kiln/build.sh run --release -p kiln-formats --example probe -- "$DATA" 5 -11
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats --test installed_mutations -- --ignored --nocapture
 echo "== Skyrim SE plugin precedence, expansion placement and light FormIDs"
 bash kiln/build.sh run --release -p kiln-formats --example loadorder_probe -- "$DATA"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-formats --example loadorder_probe -- --ignored --test-threads=1

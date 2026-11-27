@@ -27,11 +27,13 @@ impl Format {
         !matches!(self, Format::Rgba8 | Format::Bgra8)
     }
     pub fn level_size(self, w: u32, h: u32) -> usize {
-        if self.compressed() {
-            (w.div_ceil(4).max(1) * h.div_ceil(4).max(1)) as usize * self.block_bytes()
+        let (cols, rows) = if self.compressed() {
+            (w.div_ceil(4).max(1), h.div_ceil(4).max(1))
         } else {
-            (w * h) as usize * 4
-        }
+            (w, h)
+        };
+        // No byte slice can contain a level larger than usize::MAX.
+        (cols as usize).saturating_mul(rows as usize).saturating_mul(self.block_bytes())
     }
 }
 
@@ -54,6 +56,7 @@ pub fn parse(b: &[u8]) -> Option<Dds<'_>> {
     let _flags = h.u32().ok()?;
     let height = h.u32().ok()?;
     let width = h.u32().ok()?;
+    if width == 0 || height == 0 { return None; }
     let _pitch = h.u32().ok()?;
     let _depth = h.u32().ok()?;
     let mips = h.u32().ok()?.max(1);
@@ -96,14 +99,12 @@ pub fn parse(b: &[u8]) -> Option<Dds<'_>> {
     };
     let mut levels = Vec::new();
     let (mut w, mut hh) = (width, height);
-    let mut off = data_off;
+    let mut payload = b.get(data_off..)?;
     for _ in 0..mips {
         let n = format.level_size(w, hh);
-        if off + n > b.len() {
-            break;
-        }
-        levels.push(&b[off..off + n]);
-        off += n;
+        let Some((level, rest)) = payload.split_at_checked(n) else { break };
+        levels.push(level);
+        payload = rest;
         if w == 1 && hh == 1 {
             break;
         }
