@@ -232,3 +232,68 @@ fn nonempty_particle_arrays_end_at_the_segment_table() {
         assert_eq!(mesh.size_mismatches.is_empty(), stored == 21);
     }
 }
+
+// A small instanced mesh with one independent triangle visited after the instances.
+fn instanced_mesh(skinned: bool, instances: u32) -> Vec<u8> {
+    let shader = instances + 2;
+    let data = shader + 1;
+    let mut parts = vec![("NiNode", node(&(1..=instances + 1).collect::<Vec<_>>())),
+        ("BSTriShape", triangle(shader))];
+    let vertices = 512u16;
+    if skinned {
+        let mut tri = triangle(shader);
+        tri.truncate(116);
+        put(&mut tri, 88, data); // skin instance carries the geometry
+        put(&mut tri, 112, 0);
+        tri.extend(0u32.to_le_bytes());
+        parts.extend((0..instances).map(|_| ("BSTriShape", tri.clone())));
+        parts.push(("BSLightingShaderProperty", lighting(u32::MAX)));
+        let mut skin = vec![0; 16];
+        put(&mut skin, 0, u32::MAX);
+        put(&mut skin, 4, data + 1);
+        parts.push(("NiSkinInstance", skin));
+        let mut part = 1u32.to_le_bytes().to_vec();
+        let stride = 16u32;
+        part.extend((u32::from(vertices) * stride).to_le_bytes());
+        part.extend(stride.to_le_bytes());
+        part.extend(((1u64 << 44) | 4).to_le_bytes());
+        part.resize(part.len() + vertices as usize * stride as usize, 0);
+        for n in [vertices, 1, 0, 0, 0] { part.extend(n.to_le_bytes()); }
+        part.extend([0; 14]); // no local arrays; LOD, global VB and descriptor
+        part.extend([0, 0, 1, 0, 2, 0]); // indices in the shared VB
+        parts.push(("NiSkinPartition", part));
+    } else {
+        let mut tri = av();
+        tri.extend(data.to_le_bytes());
+        tri.resize(89, 0); // skin, materials, active, needs update
+        tri.extend(shader.to_le_bytes());
+        tri.extend(u32::MAX.to_le_bytes());
+        parts.extend((0..instances).map(|_| ("NiTriShape", tri.clone())));
+        parts.push(("BSLightingShaderProperty", lighting(u32::MAX)));
+        let mut geo = vec![0; 4];
+        geo.extend(vertices.to_le_bytes());
+        geo.extend([0, 0, 1]); // uncompressed positions present
+        geo.resize(geo.len() + vertices as usize * 12, 0);
+        geo.extend([0; 30]); // flags, CRC, normals, bounds, colors, consistency, extra
+        geo.extend(1u16.to_le_bytes());
+        geo.extend(3u32.to_le_bytes());
+        geo.extend([1, 0, 0, 1, 0, 2, 0]);
+        parts.push(("NiTriShapeData", geo));
+    }
+    blocks(&parts)
+}
+
+#[test]
+fn shared_geometry_has_a_file_relative_budget_and_independent_shapes_survive() {
+    for skinned in [false, true] {
+        let ordinary = nif::parse(&instanced_mesh(skinned, 2)).unwrap();
+        assert_eq!(ordinary.shapes.len(), 3);
+        assert!(ordinary.size_mismatches.is_empty());
+        let bytes = instanced_mesh(skinned, 24);
+        let mesh = nif::parse(&bytes).unwrap();
+        assert!(mesh.size_mismatches.iter().any(|s| s.contains("copy budget")));
+        assert!((2..25).contains(&mesh.shapes.len()));
+        assert_eq!(mesh.shapes.last().unwrap().positions.len(), 3);
+        assert!(mesh.shapes.iter().all(|s| s.indices == [0, 1, 2]));
+    }
+}

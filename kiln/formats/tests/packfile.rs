@@ -76,3 +76,79 @@ fn fourth_vector_lane_keeps_the_constant_pose_and_next_channel_aligned() {
         assert_eq!(pose[0].scale, [2., 1., 1.]);
     }
 }
+
+fn named_skeleton(bones: usize, name: &str) -> Vec<u8> {
+    let class = b"hkaSkeleton\0";
+    let start = 160 + class.len();
+    let parents = 80;
+    let names = parents + bones * 2;
+    let poses = names + bones * 16;
+    let text = poses + bones * 48;
+    let mut data = vec![0; text];
+    data.extend(name.as_bytes());
+    data.push(0);
+    for field in [24, 40, 56] { put(&mut data, field + 8, bones as u32); }
+    for i in 0..bones { data[parents + 2*i..parents + 2*i+2].copy_from_slice(&(-1i16).to_le_bytes()); }
+    let fixups = data.len();
+    for (field, dest) in [(24, parents), (40, names), (56, poses)].into_iter()
+        .chain((0..bones).map(|i| (names + 16*i, text))) {
+        data.extend((field as u32).to_le_bytes());
+        data.extend((dest as u32).to_le_bytes());
+    }
+    let objects = data.len();
+    data.extend([0; 12]); // skeleton at data offset zero, class in section zero
+    let end = data.len();
+    let mut bytes = pack()[..160].to_vec();
+    section(&mut bytes[64..112], b"__classnames__", 160, [class.len(); 6]);
+    section(&mut bytes[112..160], b"__data__", start, [fixups, objects, objects, end, end, end]);
+    bytes.extend(class);
+    bytes.extend(data);
+    bytes
+}
+
+#[test]
+fn shared_bone_names_are_preserved_within_the_section_copy_budget() {
+    let name = "joint".repeat(256);
+    let small = hkx::skeleton(&named_skeleton(2, &name)).unwrap();
+    assert_eq!(small.names, [name.as_str(), name.as_str()]);
+    let error = hkx::skeleton(&named_skeleton(24, &name)).err().unwrap();
+    assert!(error.contains("copied strings"), "{error}");
+}
+
+#[test]
+fn annotations_share_one_text_allowance_across_tracks() {
+    fn annotated(tracks: usize, events_per_track: usize) -> Vec<u8> {
+        let mut bytes = pack();
+        let start = bytes.len() - 304;
+        let mut data = bytes.split_off(start);
+        let tables = data.split_off(264);
+        let tracks_at = data.len();
+        data.resize(data.len() + 24 * tracks, 0);
+        let records = data.len();
+        data.resize(data.len() + 16 * events_per_track, 0);
+        let label = data.len();
+        data.extend("event".repeat(256).bytes());
+        data.push(0);
+        let fixups = data.len();
+        data.extend(&tables[..16]); // original offset and spline data pointers
+        put(&mut data, 48, tracks as u32);
+        for i in 0..tracks { put(&mut data, tracks_at + 24*i + 16, events_per_track as u32); }
+        for (field, dest) in std::iter::once((40, tracks_at))
+            .chain((0..tracks).map(|i| (tracks_at + i*24 + 8, records)))
+            .chain((0..events_per_track).map(|i| (records + i*16 + 8, label))) {
+            data.extend((field as u32).to_le_bytes());
+            data.extend((dest as u32).to_le_bytes());
+        }
+        let objects = data.len();
+        data.extend(&tables[16..]);
+        let end = data.len();
+        section(&mut bytes[112..160], b"__data__", start, [fixups, objects, objects, end, end, end]);
+        bytes.extend(data);
+        bytes
+    }
+    let ok = hkx::animation(&annotated(2, 2)).unwrap();
+    assert_eq!(ok.events.len(), 4);
+    assert!(ok.events.iter().all(|(_, name)| name == &ok.events[0].1));
+    let error = hkx::animation(&annotated(4, 5)).err().unwrap();
+    assert!(error.contains("copied strings"), "{error}");
+}

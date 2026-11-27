@@ -138,8 +138,14 @@ impl<'a> Pack<'a> {
         c.entries(count, stride)?;
         Ok(at..c.p)
     }
-    fn text(&self, field: usize) -> R<String> {
-        Ok(string(self.data, self.pointer(field)?)?.to_owned())
+    // Distinct offsets can address overlapping string suffixes. Charge the length
+    // of every owned copy; the bone and event array counts are bounded separately.
+    fn text_budget(&self) -> usize { self.data.len().saturating_mul(8) }
+
+    fn text(&self, field: usize, remaining: &mut usize) -> R<String> {
+        let value = string(self.data, self.pointer(field)?)?;
+        *remaining = remaining.checked_sub(value.len()).ok_or("HKX copied strings exceed data-section budget")?;
+        Ok(value.to_owned())
     }
 }
 
@@ -157,9 +163,10 @@ fn read_skeleton(p: &Pack) -> R<Skeleton> {
     if count == 0 || parent_range.len() / 2 != count || poses.len() / 48 != count {
         return Err("skeleton arrays differ in length".into());
     }
+    let mut text_bytes = p.text_budget();
     let mut skeleton = Skeleton { names: Vec::new(), parents: Vec::new(), reference: Vec::new() };
     for i in 0..count {
-        skeleton.names.push(p.text(bones.start + 16 * i)?);
+        skeleton.names.push(p.text(bones.start + 16 * i, &mut text_bytes)?);
         let parent = Cur::at(p.data, parent_range.start + 2 * i).i16()?;
         if parent < -1 || parent as i32 >= i as i32 {
             return Err("invalid HKX skeleton hierarchy".into());
@@ -238,11 +245,12 @@ fn read_animation(p: &Pack) -> R<Animation> {
     };
     let mut events = Vec::new();
     let mut event_bytes = p.data.len();
+    let mut text_bytes = p.text_budget();
     for track in p.array(base + 40, 24)?.step_by(24) {
         let records = p.array(track + 8, 16)?;
         event_bytes = event_bytes.checked_sub(records.len()).ok_or("HKX event arrays exceed data section")?;
         for event in records.step_by(16) {
-            events.push((scalar(p.data, event)?, p.text(event + 8)?));
+            events.push((scalar(p.data, event)?, p.text(event + 8, &mut text_bytes)?));
         }
     }
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
