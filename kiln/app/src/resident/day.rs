@@ -1,7 +1,7 @@
 //! Exercise ordinary Trader activation and saves, with simulation time advanced in batches.
 use super::*;
 use crate::gpu::Camera;
-use crate::App;
+use crate::{App, Game, Gpu};
 use glam::{Vec2, Vec3};
 use kiln_core::rng::Rng;
 use kiln_core::player::Ground;
@@ -49,13 +49,6 @@ fn replay(life: &Life) -> Result<u64> {
 }
 
 impl App {
-    fn npc_wait(&mut self, hour: u8, minute: u8) {
-        let r = self.game.resident.as_mut().unwrap();
-        let target = tick_at(hour, minute).unwrap();
-        let delta = (target + DAILY_TICKS - r.tick % DAILY_TICKS) % DAILY_TICKS;
-        r.advance(delta, self.game.visits.as_ref().unwrap().save.place, self.game.body.feet(1.0), None);
-    }
-
     fn leave_trader_charged(&mut self) -> Result<()> {
         use crate::KeyCode;
         use winit::event::{ElementState, MouseButton};
@@ -149,30 +142,30 @@ impl App {
             println!("PASS {h:02}:{min:02} {} at {:06x}, marker error {error:.3} m", rebuilt.package(id).editor_id, m.form);
         }
 
-        self.npc_wait(6, 30);
+        self.game.npc_wait(6, 30);
         self.walk_waypoint(Vec2::new(312.8, 640.2), "around the bandit toward the Trader")?;
         self.walk_and_use(0x1341f, true)?;
-        check(self.snapshot().place == Place::interior(TRADER), "Trader entry failed")?;
-        self.npc_wait(8, 0);
+        check(self.game.snapshot().place == Place::interior(TRADER), "Trader entry failed")?;
+        self.game.npc_wait(8, 0);
         // Save during the morning walk. Reload through the F9 path after he has arrived.
         let r = self.game.resident.as_mut().unwrap();
         r.advance(20, Place::interior(TRADER), self.game.body.feet(1.0), None);
-        let saved = self.snapshot();
+        let saved = self.game.snapshot();
         let tick = saved.resident.unwrap().tick;
         let expected = rebuilt.schedule.sample(tick);
         check(expected.travelling && !self.game.resident.as_ref().unwrap().active, "resident should be walking off-screen")?;
         let slot = saved.write_trip()?;
         let result = (|| -> Result<()> {
-            self.npc_wait(13, 0);
+            self.game.npc_wait(13, 0);
             self.visit_slot(crate::KeyCode::F9, &slot)?;
             let r = self.game.resident.as_ref().unwrap();
             check(r.snapshot() == saved.resident.unwrap() && r.life.schedule.sample(r.tick) == expected && !r.active, "F9 lost mid-walk state")?;
-            self.npc_wait(12, 0);
+            self.game.npc_wait(12, 0);
             check(!self.game.resident.as_ref().unwrap().active, "physical actor active in Trader")?;
             self.leave_trader_charged()?;
             let r = self.game.resident.as_ref().unwrap();
             let p = r.life.schedule.sample(r.tick);
-            check(self.snapshot().place == Place::world(WORLD) && r.active && p == rebuilt.schedule.sample(r.tick)
+            check(self.game.snapshot().place == Place::world(WORLD) && r.active && p == rebuilt.schedule.sample(r.tick)
                 && p.package == 0x8b827 && !p.travelling, "resident failed to materialize on schedule after Trader exit")?;
             println!("PASS Trader E entry, off-screen morning walk, F9 mid-leg, four game hours indoors and E exit to daytime marker");
             Ok(())
@@ -190,17 +183,17 @@ impl App {
         check(r.active && r.life.schedule.sample(r.tick) == rebuilt.schedule.sample(r.tick), "return from distant exterior lost the route")?;
         println!("PASS same-world distance disables physical occupancy and return restores it on schedule");
         if let Some(path) = self.shot_path.clone() {
-            for _ in 0..72 { self.resident_tick(); }
-            self.resident_shot(Path::new(&path))?;
+            for _ in 0..72 { self.game.resident_tick(); }
+            self.game.resident_shot(&mut self.state.as_mut().unwrap().gpu, Path::new(&path))?;
         }
         let visits = self.game.visits.as_ref().unwrap();
         let (mut inn, _) = visits.use_target(0x13424, self.game.body.feet(1.0), self.game.cam.yaw)?;
-        inn.resident = self.snapshot().resident;
+        inn.resident = self.game.snapshot().resident;
         self.restore(inn)?;
-        check(self.snapshot().place == Place::interior(INN), "wrong inn for breakfast")?;
-        self.npc_wait(7, 30);
+        check(self.game.snapshot().place == Place::interior(INN), "wrong inn for breakfast")?;
+        self.game.npc_wait(7, 30);
         let bite = (0..900).find(|_| {
-            self.resident_tick();
+            self.game.resident_tick();
             let r = self.game.resident.as_ref().unwrap();
             r.life.pose(r.life.schedule.sample(r.tick)).2.at_bite()
         });
@@ -209,13 +202,22 @@ impl App {
         if let Some(path) = &self.shot_path {
             let path = Path::new(path);
             let second = path.with_file_name(format!("{}-breakfast.png", path.file_stem().ok_or("invalid shot path")?.to_string_lossy()));
-            self.resident_shot(&second)?;
+            self.game.resident_shot(&mut self.state.as_mut().unwrap().gpu, &second)?;
         }
         Ok(())
     }
+}
 
-    fn resident_shot(&self, out: &Path) -> Result<()> {
-        let r = self.game.resident.as_ref().unwrap();
+impl Game {
+    fn npc_wait(&mut self, hour: u8, minute: u8) {
+        let r = self.resident.as_mut().unwrap();
+        let target = tick_at(hour, minute).unwrap();
+        let delta = (target + DAILY_TICKS - r.tick % DAILY_TICKS) % DAILY_TICKS;
+        r.advance(delta, self.visits.as_ref().unwrap().save.place, self.body.feet(1.0), None);
+    }
+
+    fn resident_shot(&self, gpu: &mut Gpu, out: &Path) -> Result<()> {
+        let r = self.resident.as_ref().unwrap();
         check(r.active, "cannot photograph an absent resident")?;
         let (feet, yaw, activity) = r.life.pose(r.life.schedule.sample(r.tick));
         let target = feet + Vec3::Y * if activity.is_seated() { 0.80 } else { 1.05 };
@@ -224,7 +226,7 @@ impl App {
         for angle in [0.3,-0.3,0.8,-0.8,1.4,-1.4,2.1,-2.1,3.14] {
             let yaw = yaw + angle;
             let dir = Vec3::new(-yaw.sin(),0.12,-yaw.cos()).normalize();
-            let distance = self.game.ground.raycast_distance(target,dir,3.15).map_or(3.0, |d| (d-0.15).max(0.1));
+            let distance = self.ground.raycast_distance(target,dir,3.15).map_or(3.0, |d| (d-0.15).max(0.1));
             let pos = target + dir*distance;
             if camera.as_ref().is_none_or(|&(d, _)| distance > d) {
                 camera = Some((distance, Camera {pos, yaw: (-dir.x).atan2(-dir.z) + std::f32::consts::PI,
@@ -232,7 +234,7 @@ impl App {
             }
             if distance >= 3.0 { break; }
         }
-        let gpu = &self.state.as_ref().unwrap().gpu;
+
         // The detached proof camera has no first-person arms. The resident uses
         // the same GPU parts and draw call used in ordinary play.
         let visibility = gpu.dynamic_visibility();

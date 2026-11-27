@@ -1,6 +1,6 @@
 use super::{scene, IndoorAvatar, Result, REACH};
 use crate::save::{quicksave_path, Save};
-use crate::{fight, player_body, sword, stream, App, Bandit, Body, Camera, Collision, Gpu, KeyCode};
+use crate::{fight, player_body, sword, stream, App, Game, Bandit, Body, Camera, Collision, Gpu, KeyCode};
 use kiln_core::player::Ground;
 use kiln_core::swing::{guard, Swing};
 
@@ -22,14 +22,6 @@ pub(crate) fn restored_body(ground: &Collision, save: &Save) -> Result<Body> {
 }
 
 impl App {
-    pub(crate) fn snapshot(&self) -> Save {
-        let mut save = self.game.visits.as_ref().expect("playable visits").save.clone();
-        save.position = self.game.body.feet(1.0).into();
-        save.yaw = self.game.cam.yaw;
-        save.resident = self.game.resident.as_ref().map(|r| r.snapshot());
-        save
-    }
-
     fn notice(&mut self, line: &str) {
         println!("kiln: {line}");
         if let Some(hud) = &mut self.hud { hud.notice(line); }
@@ -38,7 +30,7 @@ impl App {
     pub(crate) fn visit_slot(&mut self, key: KeyCode, slot: &std::path::Path) -> Result<()> {
         match key {
             KeyCode::F5 => {
-                let save = self.snapshot();
+                let save = self.game.snapshot();
                 validate_feet(&self.game.ground, &save)?;
                 save.write(slot)?;
                 self.notice("Game saved");
@@ -106,11 +98,6 @@ impl App {
             self.restore(next)?;
         }
         Ok(true)
-    }
-
-    pub(crate) fn indoor_avatar(&self, gpu: &mut Gpu) -> Option<IndoorAvatar> {
-        IndoorAvatar::new(self.game.files.as_ref()?, gpu, &self.game.ground, &self.game.body, &self.game.cam, &self.game.tune.value)
-            .map_err(|e| eprintln!("kiln: no interior avatar: {e}")).ok()
     }
 
     /// Stage and validate the destination before retiring the currently playable place.
@@ -215,5 +202,20 @@ impl App {
         visits.meshes = meshes;
         visits.inventory_cursor = 0;
         Ok(())
+    }
+}
+
+impl Game {
+    pub(crate) fn snapshot(&self) -> Save {
+        let mut save = self.visits.as_ref().expect("playable visits").save.clone();
+        save.position = self.body.feet(1.0).into();
+        save.yaw = self.cam.yaw;
+        save.resident = self.resident.as_ref().map(|r| r.snapshot());
+        save
+    }
+
+    pub(crate) fn indoor_avatar(&self, gpu: &mut Gpu) -> Option<IndoorAvatar> {
+        IndoorAvatar::new(self.files.as_ref()?, gpu, &self.ground, &self.body, &self.cam, &self.tune.value)
+            .map_err(|e| eprintln!("kiln: no interior avatar: {e}")).ok()
     }
 }

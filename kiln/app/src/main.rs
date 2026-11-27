@@ -602,7 +602,7 @@ impl App {
             self.game.body.acc += dt;
             while self.game.body.acc >= DT {
                 self.game.body.acc -= DT;
-                self.resident_tick();
+                self.game.resident_tick();
             }
         } else {
             // A hit can start or finish its pause in the middle of a render frame.
@@ -641,7 +641,7 @@ impl App {
                     if let Some(r) = &mut self.game.replay { r.blocked(); }
                     continue;
                 }
-                self.resident_tick();
+                self.game.resident_tick();
                 let mut you = fight::You {
                     body: &mut self.game.body, swing: &mut self.game.swing, cut_aim: &mut self.game.cut_aim, last_pose: &mut self.game.last_pose,
                     landed: &mut self.game.landed, cam_yaw: self.game.cam.yaw, cam_pitch: self.game.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
@@ -711,7 +711,7 @@ impl ApplicationHandler for App {
         let mut uploader = gpu.stream_uploader();
         if self.game.body.interior {
             gpu.upload(self.game.world.as_ref().expect("initial interior"));
-            self.game.avatar = self.indoor_avatar(&mut gpu);
+            self.game.avatar = self.game.indoor_avatar(&mut gpu);
         } else if files.is_none() {
             gpu.upload(&self.game.world.take().expect("initial province"));
             self.game.avatar = province::avatar(&mut gpu, &self.game.ground, &self.game.body, &self.game.cam, &self.game.tune.value);
@@ -719,7 +719,7 @@ impl ApplicationHandler for App {
             let w = self.game.world.take().expect("initial exterior");
             gpu.set_chunk(self.game.initial.centre, uploader.prepare(&w));
             if self.game.visits.as_ref().is_some_and(|v| v.unopposed(v.save.place)) {
-                self.game.avatar = self.indoor_avatar(&mut gpu);
+                self.game.avatar = self.game.indoor_avatar(&mut gpu);
             }
         }
         if self.static_bench {

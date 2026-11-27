@@ -2,7 +2,7 @@
 use crate::interior_trip::{check, run_slot, POSE_LINE, SAVE_LINE};
 use crate::interiors::Result;
 use crate::save::{Place, Save};
-use crate::{world, App, Camera, Collision, KeyCode};
+use crate::{world, App, Game, Gpu, Camera, Collision, KeyCode};
 use glam::{Vec2, Vec3};
 use kiln_core::player::{Ground, RADIUS};
 use kiln_formats::UNIT_M;
@@ -96,14 +96,14 @@ impl App {
     pub(super) fn enter_whiterun_trip(&mut self) -> Result<()> {
         let start = self.game.body.feet(1.);
         self.walk_and_use(GATE, true)?;
-        self.check_marker(Place::world(CITY), ENTRY)?;
+        self.game.check_marker(Place::world(CITY), ENTRY)?;
         check(
             start.x < EXIT[0] * UNIT_M - 5.,
             "trip started within reach of the outside door",
         )?;
-        self.settle_whiterun_stream()?;
-        self.check_city_source()?;
-        self.check_city_seams()?;
+        self.game.settle_whiterun_stream(&mut self.state.as_mut().ok_or("live renderer missing")?.gpu)?;
+        self.game.check_city_source()?;
+        self.game.check_city_seams()?;
         let launch = self.game.initial;
         for &waypoint in &STREET[1..] {
             self.city_walk(waypoint)?;
@@ -114,11 +114,11 @@ impl App {
             (cx - launch.centre.0).abs() > launch.radius || (cy - launch.centre.1).abs() > launch.radius,
             "market walk never stepped onto a streamed city tile",
         )?;
-        self.settle_whiterun_stream()?;
-        self.check_city_seams()?;
-        self.city_memory("Whiterun market")?;
+        self.game.settle_whiterun_stream(&mut self.state.as_mut().ok_or("live renderer missing")?.gpu)?;
+        self.game.check_city_seams()?;
+        self.game.city_memory(&mut self.state.as_mut().ok_or("no live renderer")?.gpu, "Whiterun market")?;
         self.market_views(false)?;
-        let save = self.snapshot();
+        let save = self.game.snapshot();
         let marker = Vec3::new(354.748, -48.467, 106.638);
         check(
             Vec3::from(save.position).distance(marker) < 0.6,
@@ -133,15 +133,15 @@ impl App {
     }
 
     pub(super) fn resume_whiterun_trip(&mut self) -> Result<()> {
-        let save = self.snapshot();
+        let save = self.game.snapshot();
         let full_mana = self.game.magic.as_ref().ok_or("missing city caster")?.cast.caster.magicka;
         check(
             save.place == Place::world(CITY) && pose_bits(&save) == std::env::var(EXPECTED)?,
             "cold --load disagrees with the Whiterun pose observed before F5",
         )?;
-        self.settle_whiterun_stream()?;
-        self.check_city_seams()?;
-        self.check_market_stall()?;
+        self.game.settle_whiterun_stream(&mut self.state.as_mut().ok_or("live renderer missing")?.gpu)?;
+        self.game.check_city_seams()?;
+        self.game.check_market_stall()?;
         let feet = Vec3::from(save.position);
         for _ in 0..36 {
             self.update(crate::DT);
@@ -155,31 +155,31 @@ impl App {
         }
         println!("PASS fresh process stood on the saved market spot for 36 ticks");
         self.market_views(true)?;
-        self.city_memory("cold Whiterun market")?;
+        self.game.city_memory(&mut self.state.as_mut().ok_or("no live renderer")?.gpu, "cold Whiterun market")?;
         for &waypoint in STREET[..STREET.len() - 1].iter().rev() {
             self.city_walk(waypoint)?;
         }
         self.check_closed_gate()?;
         self.cast_and_leave_whiterun()?;
-        self.check_marker(Place::world(TAMRIEL), EXIT)?;
-        self.check_outside()?;
-        self.settle_whiterun_stream()?;
-        self.city_memory("outside the Whiterun gate")?;
-        let outside = self.snapshot();
+        self.game.check_marker(Place::world(TAMRIEL), EXIT)?;
+        self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
+        self.game.settle_whiterun_stream(&mut self.state.as_mut().ok_or("live renderer missing")?.gpu)?;
+        self.game.city_memory(&mut self.state.as_mut().ok_or("no live renderer")?.gpu, "outside the Whiterun gate")?;
+        let outside = self.game.snapshot();
         let outside_slot = outside.write_trip()?;
         let city_slot = std::env::var_os(CITY_SLOT).ok_or("no original city slot")?;
         self.visit_slot(KeyCode::F9, Path::new(&city_slot))?;
         check(
-            self.snapshot() == save,
+            self.game.snapshot() == save,
             "F9 from Tamriel did not restore the saved city pose",
         )?;
-        self.check_market_stall()?;
+        self.game.check_market_stall()?;
         self.visit_slot(KeyCode::F9, &outside_slot)?;
         check(
-            self.snapshot() == outside,
+            self.game.snapshot() == outside,
             "F9 from Whiterun did not restore the exterior pose",
         )?;
-        self.check_outside()?;
+        self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
         let magic = self.game.magic.as_ref().unwrap();
         let spent = magic.cast.caster.magicka;
         let spell = magic.book.composed.clone();
@@ -208,129 +208,6 @@ impl App {
         println!("PASS fallen F9 to Tamriel or Whiterun starts one fresh round and keeps both equipped hands");
         std::fs::remove_file(outside_slot)?;
         println!("PASS F9 restored the city and exterior slots across a live worldspace change");
-        Ok(())
-    }
-
-    fn city_memory(&self, place: &str) -> Result<()> {
-        let (working, private, peak) =
-            crate::road_trip::process_memory().ok_or("process memory counters unavailable")?;
-        let gpu = &self.state.as_ref().ok_or("no live renderer")?.gpu;
-        let tiles = self.game.stream.as_ref().ok_or("no live exterior stream")?.resident().len();
-        println!("kiln: {place}, {tiles} resident tiles, {} collision triangles, {} MiB working set, {} MiB private, {} MiB peak working set, {} MiB tracked GPU",
-            self.game.ground.triangle_count(), working >> 20, private >> 20, peak >> 20, gpu.resident_bytes() >> 20);
-        Ok(())
-    }
-
-    // An independent ray against WRMarketStand02's selected mesh must hit at
-    // the same depth as the live world's first solid face. Tamriel has no stall here.
-    fn check_market_stall(&self) -> Result<()> {
-        let files = self.game.files.as_ref().ok_or("no Whiterun source")?;
-        let id = 0x5b2e4;
-        let stand = files
-            .references_at((6, -2), 0)?
-            .into_iter()
-            .find(|r| r.form == id)
-            .ok_or("market stall missing")?;
-        let target = files.activation_meshes(&[stand])?;
-        let top = target.centre(id).ok_or("market stall mesh missing")? + Vec3::Y * 10.;
-        let depth = self.game
-            .ground
-            .raycast_distance(top, Vec3::NEG_Y, 18.)
-            .ok_or("market stall missing from collision")?;
-        check(
-            target.pick(top, Vec3::NEG_Y, depth + 0.002, &self.game.ground) == Some(id)
-                && target.pick(top, Vec3::NEG_Y, depth - 0.002, &self.game.ground).is_none(),
-            format!("live surface does not match market stall 05B2E4 under {top:.3} at {depth:.3} m"),
-        )?;
-        println!("PASS cold city collision hit WRMarketStand02 (05B2E4) at its authored mesh depth");
-        Ok(())
-    }
-
-    fn settle_whiterun_stream(&mut self) -> Result<()> {
-        let stream = self.game.stream.as_mut().ok_or("exterior stream missing")?;
-        let gpu = &mut self.state.as_mut().ok_or("live renderer missing")?.gpu;
-        let start = Instant::now();
-        let pos = Vec2::new(self.game.body.cur.x, self.game.body.cur.z);
-        loop {
-            stream.update(gpu, &mut self.game.ground, pos, Vec2::ZERO)?;
-            if stream.settled() {
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(180) {
-                return Err(format!("stream timed out at {pos}").into());
-            }
-            gpu.device.poll(wgpu::Maintain::Poll);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        stream.wait_for_retire()?;
-        gpu.device.poll(wgpu::Maintain::Wait);
-        Ok(())
-    }
-
-    fn check_city_seams(&self) -> Result<()> {
-        check(
-            self.game.avatar.is_some() && self.game.bandit.is_none() && self.game.body.streaming && !self.game.body.interior,
-            "city lacks the player or has the wrong scene mode",
-        )?;
-        let stream = self.game.stream.as_ref().ok_or("no city stream")?;
-        let mut edges = 0;
-        for tile in stream.resident() {
-            let (x0, y0) = tile.centre;
-            for y in y0 - tile.radius..=y0 + tile.radius {
-                for x in x0 - tile.radius..=x0 + tile.radius {
-                    let Some(h) = self.game.ground.land_heights((x, y)) else {
-                        continue;
-                    };
-                    let files = self.game.files.as_ref().ok_or("no active city source")?;
-                    let land = files.source_land((x, y))?.ok_or("resident LAND has no source")?;
-                    check(
-                        h.len() == land.heights.len()
-                            && h.iter()
-                                .zip(&land.heights)
-                                .all(|(&a, &b)| (a - b * UNIT_M).abs() < 0.001),
-                        format!("resident city LAND differs from worldspace source at ({x},{y})"),
-                    )?;
-                    for (dx, dy) in [(1, 0), (0, 1)] {
-                        let Some(n) = self.game.ground.land_heights((x + dx, y + dy)) else {
-                            continue;
-                        };
-                        check_edge((x, y), (dx, dy), h, n)?;
-                        edges += 1;
-                    }
-                }
-            }
-        }
-        check(edges >= 4, "insufficient resident city LAND for seam checks")?;
-        println!("PASS {edges} resident Whiterun LAND seams, 33 vertices per edge");
-        Ok(())
-    }
-
-    fn check_city_source(&self) -> Result<()> {
-        let files = self.game.files.as_ref().ok_or("no city cell source")?;
-        check(files.world_id() == CITY, "stream is reading the wrong worldspace")?;
-        let mut terrain = BTreeMap::new();
-        for &(w, x, y) in files.index().cells.keys() {
-            if w == CITY {
-                let land = files
-                    .source_land((x, y))?
-                    .ok_or_else(|| format!("no effective LAND at city CELL ({x},{y})"))?;
-                terrain.insert((x, y), land.heights.into_iter().map(|h| h * UNIT_M).collect::<Vec<_>>());
-            }
-        }
-        let mut edges = 0;
-        for (&(x, y), heights) in &terrain {
-            for (dx, dy) in [(1, 0), (0, 1)] {
-                if let Some(neighbor) = terrain.get(&(x + dx, y + dy)) {
-                    check_edge((x, y), (dx, dy), heights, neighbor)?;
-                    edges += 1;
-                }
-            }
-        }
-        check(
-            terrain.len() == 113 && edges == 137,
-            format!("city coverage changed: {} LAND cells, {edges} edges", terrain.len()),
-        )?;
-        println!("PASS all 137 effective LAND seams across WhiterunWorld's 113 authored cells");
         Ok(())
     }
 
@@ -367,7 +244,7 @@ impl App {
 
     fn check_closed_gate(&mut self) -> Result<()> {
         let start = self.game.body.feet(1.);
-        let target = self.trip_centre(RETURN_GATE)?;
+        let target = self.game.trip_centre(RETURN_GATE)?;
         let direction = Vec3::new(target.x - start.x, 0., target.z - start.z).normalize();
         let wall = self.game
             .ground
@@ -500,6 +377,131 @@ impl App {
                 pitch.to_degrees()
             );
         }
+        Ok(())
+    }
+}
+
+impl Game {
+    fn city_memory(&self, gpu: &mut Gpu, place: &str) -> Result<()> {
+        let (working, private, peak) =
+            crate::road_trip::process_memory().ok_or("process memory counters unavailable")?;
+
+        let tiles = self.stream.as_ref().ok_or("no live exterior stream")?.resident().len();
+        println!("kiln: {place}, {tiles} resident tiles, {} collision triangles, {} MiB working set, {} MiB private, {} MiB peak working set, {} MiB tracked GPU",
+            self.ground.triangle_count(), working >> 20, private >> 20, peak >> 20, gpu.resident_bytes() >> 20);
+        Ok(())
+    }
+
+    // An independent ray against WRMarketStand02's selected mesh must hit at
+    // the same depth as the live world's first solid face. Tamriel has no stall here.
+    fn check_market_stall(&self) -> Result<()> {
+        let files = self.files.as_ref().ok_or("no Whiterun source")?;
+        let id = 0x5b2e4;
+        let stand = files
+            .references_at((6, -2), 0)?
+            .into_iter()
+            .find(|r| r.form == id)
+            .ok_or("market stall missing")?;
+        let target = files.activation_meshes(&[stand])?;
+        let top = target.centre(id).ok_or("market stall mesh missing")? + Vec3::Y * 10.;
+        let depth = self
+            .ground
+            .raycast_distance(top, Vec3::NEG_Y, 18.)
+            .ok_or("market stall missing from collision")?;
+        check(
+            target.pick(top, Vec3::NEG_Y, depth + 0.002, &self.ground) == Some(id)
+                && target.pick(top, Vec3::NEG_Y, depth - 0.002, &self.ground).is_none(),
+            format!("live surface does not match market stall 05B2E4 under {top:.3} at {depth:.3} m"),
+        )?;
+        println!("PASS cold city collision hit WRMarketStand02 (05B2E4) at its authored mesh depth");
+        Ok(())
+    }
+
+    fn settle_whiterun_stream(&mut self, gpu: &mut Gpu) -> Result<()> {
+        let stream = self.stream.as_mut().ok_or("exterior stream missing")?;
+
+        let start = Instant::now();
+        let pos = Vec2::new(self.body.cur.x, self.body.cur.z);
+        loop {
+            stream.update(gpu, &mut self.ground, pos, Vec2::ZERO)?;
+            if stream.settled() {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(180) {
+                return Err(format!("stream timed out at {pos}").into());
+            }
+            gpu.device.poll(wgpu::Maintain::Poll);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stream.wait_for_retire()?;
+        gpu.device.poll(wgpu::Maintain::Wait);
+        Ok(())
+    }
+
+    fn check_city_seams(&self) -> Result<()> {
+        check(
+            self.avatar.is_some() && self.bandit.is_none() && self.body.streaming && !self.body.interior,
+            "city lacks the player or has the wrong scene mode",
+        )?;
+        let stream = self.stream.as_ref().ok_or("no city stream")?;
+        let mut edges = 0;
+        for tile in stream.resident() {
+            let (x0, y0) = tile.centre;
+            for y in y0 - tile.radius..=y0 + tile.radius {
+                for x in x0 - tile.radius..=x0 + tile.radius {
+                    let Some(h) = self.ground.land_heights((x, y)) else {
+                        continue;
+                    };
+                    let files = self.files.as_ref().ok_or("no active city source")?;
+                    let land = files.source_land((x, y))?.ok_or("resident LAND has no source")?;
+                    check(
+                        h.len() == land.heights.len()
+                            && h.iter()
+                                .zip(&land.heights)
+                                .all(|(&a, &b)| (a - b * UNIT_M).abs() < 0.001),
+                        format!("resident city LAND differs from worldspace source at ({x},{y})"),
+                    )?;
+                    for (dx, dy) in [(1, 0), (0, 1)] {
+                        let Some(n) = self.ground.land_heights((x + dx, y + dy)) else {
+                            continue;
+                        };
+                        check_edge((x, y), (dx, dy), h, n)?;
+                        edges += 1;
+                    }
+                }
+            }
+        }
+        check(edges >= 4, "insufficient resident city LAND for seam checks")?;
+        println!("PASS {edges} resident Whiterun LAND seams, 33 vertices per edge");
+        Ok(())
+    }
+
+    fn check_city_source(&self) -> Result<()> {
+        let files = self.files.as_ref().ok_or("no city cell source")?;
+        check(files.world_id() == CITY, "stream is reading the wrong worldspace")?;
+        let mut terrain = BTreeMap::new();
+        for &(w, x, y) in files.index().cells.keys() {
+            if w == CITY {
+                let land = files
+                    .source_land((x, y))?
+                    .ok_or_else(|| format!("no effective LAND at city CELL ({x},{y})"))?;
+                terrain.insert((x, y), land.heights.into_iter().map(|h| h * UNIT_M).collect::<Vec<_>>());
+            }
+        }
+        let mut edges = 0;
+        for (&(x, y), heights) in &terrain {
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                if let Some(neighbor) = terrain.get(&(x + dx, y + dy)) {
+                    check_edge((x, y), (dx, dy), heights, neighbor)?;
+                    edges += 1;
+                }
+            }
+        }
+        check(
+            terrain.len() == 113 && edges == 137,
+            format!("city coverage changed: {} LAND cells, {edges} edges", terrain.len()),
+        )?;
+        println!("PASS all 137 effective LAND seams across WhiterunWorld's 113 authored cells");
         Ok(())
     }
 }

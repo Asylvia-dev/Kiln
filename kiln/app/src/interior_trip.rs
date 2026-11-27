@@ -2,7 +2,7 @@
 //! Separate processes reload outdoor and indoor saves after the writer has exited.
 use crate::interiors::{Result, REACH};
 use crate::save::{quicksave_path, Place, Save};
-use crate::{player_body, world, App, Camera, KeyCode, DT};
+use crate::{player_body, world, App, Game, Gpu, Camera, KeyCode, DT};
 use glam::{Vec2, Vec3};
 use kiln_core::player::Ground;
 use std::collections::HashSet;
@@ -93,14 +93,14 @@ impl App {
         let start = &crate::road_trip::ROUTE[0];
         let expected = Vec3::new(start.at.x, start.solid, start.at.y);
         check(self.game.body.feet(1.0).distance(expected) < 0.02, format!("writer did not start on {}", start.what))?;
-        let target = self.trip_centre(FRONT_DOOR)?;
-        self.trip_aim(target);
+        let target = self.game.trip_centre(FRONT_DOOR)?;
+        self.game.trip_aim(target);
         self.visit_key(KeyCode::KeyE);
-        check(self.game.hit_queued.is_some() && self.snapshot().place == Place::world(TAMRIEL),
+        check(self.game.hit_queued.is_some() && self.game.snapshot().place == Place::world(TAMRIEL),
             "out-of-reach E failed to fall back to shove on the road")?;
         self.walk_waypoint(Vec2::new(312.8, 640.2), "around the bandit on the village road")?;
         self.walk_and_use(FRONT_DOOR, true)?;
-        self.check_marker(Place::interior(TRADER), ENTRY)?;
+        self.game.check_marker(Place::interior(TRADER), ENTRY)?;
         self.check_room(true)?;
         println!("PASS entered the ground-floor Trader door at its authored interior marker; exterior stream released");
         if let Some(path) = self.shot_path.as_deref() {
@@ -111,26 +111,26 @@ impl App {
         }
         self.walk_waypoint(Vec2::new(-2.25, 4.95), "across the shop floor")?;
         self.walk_and_use(MACE, false)?;
-        self.check_inventory()?;
+        self.game.check_inventory()?;
         self.check_room(false)?;
         check(self.hud.as_ref().is_some_and(|h| h.rects(1600.0, 900.0).len() > 24), "pickup produced no HUD text")?;
         println!("PASS took the single Iron Mace; its placed and activatable geometry disappeared");
         self.walk_and_use(RETURN_DOOR, false)?;
-        self.check_marker(Place::world(TAMRIEL), EXIT)?;
-        self.check_outside()?;
-        let path = self.snapshot().write_trip()?;
+        self.game.check_marker(Place::world(TAMRIEL), EXIT)?;
+        self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
+        let path = self.game.snapshot().write_trip()?;
         println!("PASS returned to the authored exterior marker and saved");
         println!("{SAVE_LINE}{}", path.display());
         Ok(())
     }
 
     fn read_outside(&mut self) -> Result<()> {
-        self.check_marker(Place::world(TAMRIEL), EXIT)?;
-        self.check_outside()?;
-        self.check_inventory()?;
+        self.game.check_marker(Place::world(TAMRIEL), EXIT)?;
+        self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
+        self.game.check_inventory()?;
         // Seed a uniquely owned slot with distinct exterior state. A no-op F5
         // would leave that state behind and fail both following comparisons.
-        let slot = self.snapshot().write_trip()?;
+        let slot = self.game.snapshot().write_trip()?;
         println!("{SAVE_LINE}{}", slot.display());
         let line = self.game.visits.as_mut().ok_or("missing inventory")?.inventory_line();
         check(line == "Inventory 1/1   Iron Mace ×1", format!("unexpected restored inventory display: {line}"))?;
@@ -138,9 +138,9 @@ impl App {
         check(self.hud.as_ref().is_some_and(|h| h.rects(1600.0, 900.0).len() > 24), "I did not show the restored inventory")?;
         println!("PASS fresh process restored the exterior door position, yaw and exact inventory entry");
         self.walk_and_use(FRONT_DOOR, false)?;
-        self.check_marker(Place::interior(TRADER), ENTRY)?;
+        self.game.check_marker(Place::interior(TRADER), ENTRY)?;
         self.check_room(false)?;
-        self.check_inventory()?;
+        self.game.check_inventory()?;
         println!("PASS re-entered through the same door; the mace remains in inventory and absent inside");
         // Save away from the arrival marker and with a different heading.
         // Leave before loading so restoring an interior also replaces a live exterior.
@@ -148,16 +148,16 @@ impl App {
         self.game.cam.yaw -= 0.5;
         for _ in 0..12 { self.trip_step()?; }
         check(self.game.body.feet(1.0).distance(arrival) > 0.2, "indoor save pose remained on the marker")?;
-        let indoors = self.snapshot();
+        let indoors = self.game.snapshot();
         self.visit_slot(KeyCode::F5, &slot)?;
         check(Save::read(&slot)? == indoors, "F5 did not write the indoor pose and inventory")?;
         let bits = indoors.position.into_iter().chain([indoors.yaw])
             .map(|v| format!("{:08x}", v.to_bits())).collect::<Vec<_>>().join(" ");
         println!("{POSE_LINE}{bits}");
         self.walk_and_use(RETURN_DOOR, false)?;
-        self.check_outside()?;
+        self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
         self.visit_slot(KeyCode::F9, &slot)?;
-        check(self.snapshot() == indoors, "restoring the indoor slot changed its pose or inventory")?;
+        check(self.game.snapshot() == indoors, "restoring the indoor slot changed its pose or inventory")?;
         self.check_room(false)?;
         println!("PASS F5 and F9 restored the indoor pose and pickup in an isolated slot");
         Ok(())
@@ -166,11 +166,11 @@ impl App {
     fn read_inside(&mut self) -> Result<()> {
         let raw = std::env::var(EXPECTED)?;
         let bits: Vec<_> = raw.split_whitespace().map(|s| u32::from_str_radix(s, 16)).collect::<std::result::Result<_,_>>()?;
-        let save = self.snapshot();
+        let save = self.game.snapshot();
         let actual: Vec<_> = save.position.into_iter().chain([save.yaw]).map(f32::to_bits).collect();
         check(bits == actual && save.place == Place::interior(TRADER), "cold indoor load disagrees with the live pose observed before F5")?;
         self.check_room(false)?;
-        self.check_inventory()?;
+        self.game.check_inventory()?;
         let feet = self.game.body.feet(1.0);
         let entry = world::game_to_render().transform_point3(Vec3::new(ENTRY[0], ENTRY[1], ENTRY[2]));
         check(feet.distance(entry) > 0.2 && (save.yaw + ENTRY[3]).abs() > 0.2, "cold indoor pose landed on the entry marker")?;
@@ -182,49 +182,11 @@ impl App {
                 format!("unsupported idle tick after cold indoor load at {p:.4}, floor {floor:.4}"))?;
         }
         self.walk_and_use(RETURN_DOOR, false)?;
-        self.check_marker(Place::world(TAMRIEL), EXIT)?;
-        self.check_outside()?;
-        self.check_inventory()?;
+        self.game.check_marker(Place::world(TAMRIEL), EXIT)?;
+        self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
+        self.game.check_inventory()?;
         println!("PASS cold indoor --load restored the observed pose, stood on its floor for 36 ticks and exited to a rendered, streaming Tamriel");
         Ok(())
-    }
-
-    pub(super) fn check_marker(&self, place: Place, [x, y, z, heading]: [f32; 4]) -> Result<()> {
-        let save = self.snapshot();
-        let feet = Vec3::from(save.position);
-        let unit = kiln_formats::UNIT_M;
-        let expected = Vec3::new(x * unit, z * unit, -y * unit);
-        check(save.place == place && feet.distance(expected) < 0.002 && (save.yaw + heading).abs() < 0.0001,
-            format!("door marker mismatch: expected {place:?} {expected:.4} yaw {:.6}, got {:?} {feet:.4} yaw {:.6}", -heading, save.place, save.yaw))
-    }
-
-    pub(super) fn check_outside(&self) -> Result<()> {
-        let feet = self.game.body.feet(1.0);
-        let cell = world::terrain_cell(feet.x, feet.z);
-        let stream = self.game.stream.as_ref().ok_or("Tamriel worker is absent")?;
-        stream.wait_for_retire()?;
-        check(stream.resident().iter().any(|t| t.centre == cell) && self.game.ground.terrain(feet.x, feet.z).is_some(),
-            "Tamriel did not restore the resident door tile and its LAND")?;
-        let gpu = &self.state.as_ref().ok_or("missing exterior renderer")?.gpu;
-        let b = self.game.bandit.as_ref().ok_or("Tamriel yard bandit was not restored")?;
-        // A fighting bandit owns its animated geometry and weapon; the stationary
-        // road bystander has its skinned meshes registered directly on Bandit.
-        let ids = if let Some(f) = &b.fight {
-            f.draw(&b.rd, gpu, &b.sword_mesh, 1.0);
-            &f.foe.sword_ids
-        } else {
-            let pose = b.rd.bone_world(&b.ch, 1.0);
-            for (part, &id) in b.ids.iter().enumerate() {
-                gpu.update_dynamic(id, &b.ch.skin(part, &pose), b.rd.model());
-            }
-            &b.ids
-        };
-        let visible = gpu.dynamic_visibility();
-        check(!gpu.interior_only() && ids.iter().any(|&i| visible.get(i) == Some(&true)),
-            "Tamriel did not restore the exterior renderer and visible yard bandit")?;
-        let frame = gpu.capture(&self.game.cam, 320, 180);
-        let foreground: HashSet<_> = frame.chunks_exact(4).skip(320 * 90).map(|p| [p[0]/8, p[1]/8, p[2]/8]).collect();
-        check(foreground.len() > 12, "rendered exterior foreground is empty")
     }
 
     fn check_room(&self, mace_present: bool) -> Result<()> {
@@ -237,20 +199,8 @@ impl App {
         check(self.game.avatar.is_some() && self.game.ground.triangle_count() > 0 && w.placed.iter().any(|r| r.form == RETURN_DOOR),
             "interior lacks its player, collision or the placed return door")?;
         let count = w.placed.iter().filter(|r| r.form == MACE).count();
-        check(count == usize::from(mace_present) && self.trip_centre(MACE).is_ok() == mace_present,
+        check(count == usize::from(mace_present) && self.game.trip_centre(MACE).is_ok() == mace_present,
             format!("mace geometry mismatch: {} placed, target expected {mace_present}", count))
-    }
-
-    fn check_inventory(&self) -> Result<()> {
-        let save = &self.game.visits.as_ref().ok_or("missing interactions")?.save;
-        let id = Place::interior(TRADER).reference(MACE);
-        check(save.inventory.len() == 1 && save.inventory.get(&id).is_some_and(|i| i.base.local == MACE_BASE && i.count == 1),
-            format!("unexpected inventory {:#?}", save.inventory))
-    }
-
-    pub(super) fn trip_centre(&self, form: u32) -> Result<Vec3> {
-        self.game.visits.as_ref().and_then(|v| v.meshes.centre(form))
-            .ok_or_else(|| format!("trip has no selectable mesh for {form:06X}").into())
     }
 
     pub(super) fn trip_step(&mut self) -> Result<()> {
@@ -265,36 +215,24 @@ impl App {
         Ok(())
     }
 
-    // Use the exact first-person eye, including its lean when looking down.
-    fn trip_aim(&mut self, target: Vec3) {
-        let eye = self.game.body.eye(1.0);
-        self.game.cam.pos = eye;
-        for _ in 0..4 {
-            let d = target - self.game.cam.pos;
-            self.game.cam.yaw = (-d.x).atan2(-d.z);
-            self.game.cam.pitch = d.y.atan2(d.x.hypot(d.z)).clamp(-1.5, 1.5);
-            self.game.cam.pos = player_body::first_eye(eye, self.game.cam.yaw, self.game.cam.pitch);
-        }
-    }
-
     pub(super) fn walk_and_use(&mut self, form: u32, check_behind: bool) -> Result<()> {
-        let target = self.trip_centre(form)?;
+        let target = self.game.trip_centre(form)?;
         let start = self.game.body.feet(1.0);
         for tick in 0..600 {
-            self.trip_aim(target);
+            self.game.trip_aim(target);
             let selected = self.game.visits.as_ref().unwrap().meshes.pick(self.game.cam.pos, self.game.cam.dir(), REACH, &self.game.ground);
             if selected == Some(form) {
                 if check_behind {
                     self.game.cam.yaw += std::f32::consts::PI;
                     self.game.cam.pos = player_body::first_eye(self.game.body.eye(1.0), self.game.cam.yaw, self.game.cam.pitch);
                     check(!self.activate()?, "activated the door while facing away")?;
-                    self.trip_aim(target);
+                    self.game.trip_aim(target);
                 }
                 let feet = self.game.body.feet(1.0);
-                let before = self.snapshot();
+                let before = self.game.snapshot();
                 let pixels = (form == MACE).then(|| PickupPixels::capture(self, target)).transpose()?;
                 self.visit_key(KeyCode::KeyE);
-                let after = self.snapshot();
+                let after = self.game.snapshot();
                 check(self.game.hit_queued.is_none() && (after.place != before.place || after.inventory != before.inventory),
                     format!("E missed selectable form {form:06X}"))?;
                 if let Some(proof) = pixels { proof.check(self)?; }
@@ -317,6 +255,70 @@ impl App {
             self.trip_step()?;
         }
         Err(format!("blocked walking {leg} at {:.3}", self.game.body.feet(1.0)).into())
+    }
+}
+
+impl Game {
+    pub(super) fn check_marker(&self, place: Place, [x, y, z, heading]: [f32; 4]) -> Result<()> {
+        let save = self.snapshot();
+        let feet = Vec3::from(save.position);
+        let unit = kiln_formats::UNIT_M;
+        let expected = Vec3::new(x * unit, z * unit, -y * unit);
+        check(save.place == place && feet.distance(expected) < 0.002 && (save.yaw + heading).abs() < 0.0001,
+            format!("door marker mismatch: expected {place:?} {expected:.4} yaw {:.6}, got {:?} {feet:.4} yaw {:.6}", -heading, save.place, save.yaw))
+    }
+
+    pub(super) fn check_outside(&self, gpu: &mut Gpu) -> Result<()> {
+        let feet = self.body.feet(1.0);
+        let cell = world::terrain_cell(feet.x, feet.z);
+        let stream = self.stream.as_ref().ok_or("Tamriel worker is absent")?;
+        stream.wait_for_retire()?;
+        check(stream.resident().iter().any(|t| t.centre == cell) && self.ground.terrain(feet.x, feet.z).is_some(),
+            "Tamriel did not restore the resident door tile and its LAND")?;
+
+        let b = self.bandit.as_ref().ok_or("Tamriel yard bandit was not restored")?;
+        // A fighting bandit owns its animated geometry and weapon; the stationary
+        // road bystander has its skinned meshes registered directly on Bandit.
+        let ids = if let Some(f) = &b.fight {
+            f.draw(&b.rd, gpu, &b.sword_mesh, 1.0);
+            &f.foe.sword_ids
+        } else {
+            let pose = b.rd.bone_world(&b.ch, 1.0);
+            for (part, &id) in b.ids.iter().enumerate() {
+                gpu.update_dynamic(id, &b.ch.skin(part, &pose), b.rd.model());
+            }
+            &b.ids
+        };
+        let visible = gpu.dynamic_visibility();
+        check(!gpu.interior_only() && ids.iter().any(|&i| visible.get(i) == Some(&true)),
+            "Tamriel did not restore the exterior renderer and visible yard bandit")?;
+        let frame = gpu.capture(&self.cam, 320, 180);
+        let foreground: HashSet<_> = frame.chunks_exact(4).skip(320 * 90).map(|p| [p[0]/8, p[1]/8, p[2]/8]).collect();
+        check(foreground.len() > 12, "rendered exterior foreground is empty")
+    }
+
+    fn check_inventory(&self) -> Result<()> {
+        let save = &self.visits.as_ref().ok_or("missing interactions")?.save;
+        let id = Place::interior(TRADER).reference(MACE);
+        check(save.inventory.len() == 1 && save.inventory.get(&id).is_some_and(|i| i.base.local == MACE_BASE && i.count == 1),
+            format!("unexpected inventory {:#?}", save.inventory))
+    }
+
+    pub(super) fn trip_centre(&self, form: u32) -> Result<Vec3> {
+        self.visits.as_ref().and_then(|v| v.meshes.centre(form))
+            .ok_or_else(|| format!("trip has no selectable mesh for {form:06X}").into())
+    }
+
+    // Use the exact first-person eye, including its lean when looking down.
+    fn trip_aim(&mut self, target: Vec3) {
+        let eye = self.body.eye(1.0);
+        self.cam.pos = eye;
+        for _ in 0..4 {
+            let d = target - self.cam.pos;
+            self.cam.yaw = (-d.x).atan2(-d.z);
+            self.cam.pitch = d.y.atan2(d.x.hypot(d.z)).clamp(-1.5, 1.5);
+            self.cam.pos = player_body::first_eye(eye, self.cam.yaw, self.cam.pitch);
+        }
     }
 }
 
