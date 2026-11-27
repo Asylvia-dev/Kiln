@@ -11,6 +11,48 @@ use kiln_formats::esm::{
 };
 use profile::Profile;
 
+#[test]
+fn named_flags_reset_interval_and_empty_property_array_follow_the_disk_fields() {
+    use fixture::{group, record};
+    use kiln_formats::esm::{
+        condition::flags as condition_flags,
+        quest::{flags, QuestReader},
+        script::PropertyType,
+    };
+    use profile::field;
+    let p = Profile::new();
+    let quest = record(b"QUST", 0, 0x800, &field(b"INDX", &[10, 0, 0x8e, 0]));
+    let mut topic = record(b"DIAL", 0, 0x801, &[]);
+    let mut payload = field(b"ENAM", &[0x05, 0, 0x55, 0x05]); // 1,365 units = half an hour.
+                                                              // One script, one empty Object[] property.
+    payload.extend(field(
+        b"VMAD",
+        &[5, 0, 2, 0, 1, 0, 1, 0, b'S', 0, 1, 0, 1, 0, b'P', 11, 1, 0, 0, 0, 0],
+    ));
+    topic.extend(group(0x801, 7, &record(b"INFO", 0, 0x802, &payload)));
+    let mut records = group(u32::from_le_bytes(*b"DIAL"), 0, &topic);
+    records.extend(quest);
+    p.plugin("Skyrim.esm", 1, &[], &records);
+    let ix = MergedIndex::build(&p.order("")).unwrap();
+    let reader = QuestReader::new(&ix, &Archives::from_load_order(ix.order()).unwrap(), "English").unwrap();
+    let quest = reader.quest(0x800).unwrap();
+    assert_eq!(
+        quest.stages[0].flags,
+        0x80 | flags::stage::START_UP | flags::stage::SHUT_DOWN | flags::stage::KEEP_INSTANCE
+    );
+    assert_eq!(condition_flags::OR | condition_flags::SWAP_SUBJECT_AND_TARGET, 0x11);
+    let info = reader.info(0x802).unwrap();
+    assert_eq!(info.flags, flags::info::GOODBYE | flags::info::SAY_ONCE);
+    assert_eq!(info.reset_hours_raw, 1365);
+    assert_eq!(info.reset_hours(), 0.5);
+    let property = &info.scripts.as_ref().unwrap().scripts[0].properties[0];
+    assert_eq!(property.kind, PropertyType::ObjectArray);
+    assert!(property.values.is_empty());
+    for byte in 0..=u8::MAX {
+        assert_eq!(PropertyType::from(byte).raw(), byte);
+    }
+}
+
 fn table(id: u32, text: &[u8], sized: bool) -> Vec<u8> {
     let mut pool = Vec::new();
     if sized {
@@ -230,21 +272,118 @@ fn quest_groups_conditions_and_resolves_dialogue_scene_and_voice_in_the_winning_
     ));
     let info = reader.info(0x804).unwrap();
     assert_eq!(info.topic, Some(0x802)); // Moved by the winning override.
+    assert!(!reader.topic_infos(0x900).contains(&0x804));
+    assert!(reader.topic_infos(0x802).contains(&0x804));
     let (chain, source) = reader.response_source(0x806).unwrap();
     assert_eq!(chain, [0x804]);
-    assert_eq!(source.responses[0].voice_paths, info.responses[0].voice_paths);
+    assert_eq!(source.responses[0].voice, info.responses[0].voice);
     assert!(reader.response_source(0x807).is_err());
     let topic = reader.topic(info.topic.unwrap()).unwrap();
     assert_eq!(reader.branch(topic.branch.unwrap()).unwrap().starting_topic, info.topic);
     assert_eq!(info.responses[0].intensity, 30);
     assert_eq!(
-        info.responses[0].voice_paths,
+        info.responses[0]
+            .voice
+            .recordings
+            .iter()
+            .flat_map(|file| file.paths())
+            .collect::<Vec<_>>(),
         [r"sound\voice\skyrim.esm\actor\topic_00000804_1.fuz"]
     );
     let s = reader.scene(0x805).unwrap();
     assert_eq!(s.quest, Some(0x801));
     assert_eq!(s.phases[0].completion.len(), s.phases[0].start.len());
     assert_eq!(s.actions[0].topic, Some(info.topic));
+}
+
+#[test]
+fn voice_stems_use_the_quest_topic_and_local_info_even_when_audio_is_missing() {
+    use fixture::{group, record};
+    use kiln_formats::esm::quest::{QuestReader, VoiceFormats};
+    use profile::field;
+    use std::fs;
+
+    let p = Profile::new();
+    p.plugin("Skyrim.esm", 1, &[], &[]);
+    p.plugin("Other.esp", 0, &["Skyrim.esm"], &[]);
+    let quest = record(b"QUST", 0, 0x01000800, &field(b"EDID", b"MS13"));
+    let mut topic = field(b"QNAM", &0x01000800u32.to_le_bytes());
+    topic.extend(field(b"EDID", b"ThisIsALongerTopicNameForDialogue"));
+    let mut children = record(b"DIAL", 0, 0x01000801, &topic);
+    let mut line = [0u8; 24];
+    line[12] = 3;
+    children.extend(group(
+        0x01000801,
+        7,
+        &record(b"INFO", 0, 0x01000abc, &field(b"TRDT", &line)),
+    ));
+    let mut records = group(u32::from_le_bytes(*b"DIAL"), 0, &children);
+    records.extend(quest);
+    p.plugin("Story.esp", 0, &["Skyrim.esm"], &records);
+
+    let order = p.order("*Other.esp\n*Story.esp\n");
+    let dir = order.data_dir().join("Sound/Voice/Story.esp/Bard");
+    fs::create_dir_all(&dir).unwrap();
+    let filename = "ms13_thisisalongertopicnam_00000abc_3";
+    for ext in ["WAV", "LiP"] {
+        fs::write(dir.join(format!("{filename}.{ext}")), []).unwrap();
+    }
+    fs::write(dir.join("oldname_00000abc_3.fuz"), []).unwrap();
+    let ix = MergedIndex::build(&order).unwrap();
+    let reader = QuestReader::new(&ix, &Archives::from_load_order(&order).unwrap(), "English").unwrap();
+    let info = reader.info(0x02000abc).unwrap();
+    let voice = &info.responses[0].voice;
+    let bard = voice.for_voice_type("BaRd");
+    assert_eq!(bard.stem, format!(r"sound\voice\story.esp\bard\{filename}"));
+    assert_eq!(
+        bard.formats,
+        VoiceFormats {
+            wav: true,
+            lip: true,
+            ..Default::default()
+        }
+    );
+    let missing = voice.for_voice_type("Priest");
+    assert_eq!(missing.stem, format!(r"sound\voice\story.esp\priest\{filename}"));
+    assert_eq!(missing.formats, VoiceFormats::default());
+}
+
+#[test]
+fn topic_infos_replay_pnam_at_load_and_keep_deleted_anchors_out_of_evaluation() {
+    use fixture::{group, record};
+    use kiln_formats::esm::{quest::QuestReader, REC_DELETED};
+    use profile::field;
+
+    fn info(id: u32, flags: u32, prev: Option<u32>) -> Vec<u8> {
+        let fields = prev.map(|v| field(b"PNAM", &v.to_le_bytes())).unwrap_or_default();
+        record(b"INFO", flags, id, &fields)
+    }
+    fn topic(children: Vec<u8>, branch: u32) -> Vec<u8> {
+        let mut data = record(b"DIAL", 0, 0x900, &field(b"BNAM", &branch.to_le_bytes()));
+        data.extend(group(0x900, 7, &children));
+        group(u32::from_le_bytes(*b"DIAL"), 0, &data)
+    }
+    let p = Profile::new();
+    let mut base = info(0xb00, 0, None);
+    base.extend(info(0xc00, 0, Some(0xb00)));
+    base.extend(info(0xa00, 0, Some(0xc00)));
+    p.plugin("Skyrim.esm", 1, &[], &topic(base, 0x910));
+    let mut patch = info(0xc00, REC_DELETED, Some(0xb00));
+    patch.extend(info(0x01000a02, 0, Some(0xc00)));
+    patch.extend(info(0x01000a01, 0, Some(0xc00)));
+    patch.extend(info(0xa00, 0, Some(0)));
+    patch.extend(info(0x01000a03, 0, None));
+    p.plugin("Story.esp", 0, &["Skyrim.esm"], &topic(patch, 0x911));
+    let order = p.order("*Story.esp\n");
+    let ix = MergedIndex::build(&order).unwrap();
+    let reader = QuestReader::new(&ix, &Archives::from_load_order(&order).unwrap(), "English").unwrap();
+    assert!(reader.dialogue_issues().is_empty());
+    assert_eq!(
+        reader.topic_infos(0x900),
+        &[0xa00, 0xb00, 0x01000a01, 0x01000a02, 0x01000a03]
+    );
+    assert_eq!(reader.branch_topics(0x911), &[0x900]);
+    assert!(reader.branch_topics(0x910).is_empty());
 }
 
 #[test]
@@ -366,5 +505,103 @@ fn repeated_scalars_are_reported_without_merging_distinct_scopes() {
         let t = r.topic(0x800).unwrap();
         assert_eq!(t.flags, 2);
         assert!(t.issues.iter().any(|s| s.contains("DATA")));
+    });
+}
+
+#[test]
+fn alias_fill_and_runtime_attachments_are_scoped_to_the_quest_and_alias() {
+    use kiln_formats::esm::quest::{AliasFill, CreateAt, ReaderError};
+    use profile::field;
+    fn assert_send<T: Send>() {}
+    assert_send::<ReaderError>();
+    let mut vm = vec![5, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0]; // No quest scripts or fragments; two alias bindings.
+    for (quest, name) in [(0x800u32, b'S'), (0x801, b'X')] {
+        vm.extend([0, 0, 1, 0]); // object format 2: unused, alias ID
+        vm.extend(quest.to_le_bytes());
+        vm.extend([5, 0, 2, 0, 1, 0, 1, 0, name, 0, 0, 0]);
+    }
+    let mut fields = field(b"VMAD", &vm);
+    for (i, entries) in [
+        vec![(b"ALFR", 0x901)],
+        vec![
+            (b"ALUA", 0x902),
+            (b"ALSP", 0x910),
+            (b"ALSP", 0x911),
+            (b"ALFC", 0x912),
+            (b"ALPC", 0x913),
+        ],
+        vec![(b"ALFA", 9), (b"ALRT", 0x903)],
+        vec![(b"ALEQ", 0x904), (b"ALEA", 3)],
+        vec![(b"ALCO", 0x905), (b"ALCA", 0x8000_0001), (b"ALCL", 3)],
+        vec![(b"ALNA", 2), (b"ALNT", 0)],
+        vec![(b"ALFE", u32::from_le_bytes(*b"ACTI")), (b"ALFD", 0x3152)],
+        vec![(b"ALFA", 1), (b"KNAM", 0x906)],
+        vec![(b"ALFL", 0x907)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fields.extend(field(if i >= 7 { b"ALLS" } else { b"ALST" }, &(i as u32).to_le_bytes()));
+        for (tag, v) in entries {
+            fields.extend(field(tag, &v.to_le_bytes()));
+        }
+        if i == 1 {
+            fields.extend(field(b"CNTO", &[0x14, 9, 0, 0, 2, 0, 0, 0]));
+            fields.extend(field(b"COED", &[0; 12]));
+        }
+        if matches!(i, 5 | 6) {
+            fields.extend(field(b"CTDA", &[0; 32]));
+        }
+        fields.extend(field(b"ALED", &[]));
+    }
+    with_reader(b"QUST", &fields, |r| {
+        let result: Result<_, ReaderError> = r.quest(0x800);
+        let q = result.unwrap();
+        let a = &q.aliases;
+        assert_eq!(a[0].fill(), AliasFill::ForcedReference(Some(0x901)));
+        assert_eq!(a[1].fill(), AliasFill::UniqueActor(Some(0x902)));
+        assert_eq!(
+            a[2].fill(),
+            AliasFill::LocationAliasReference {
+                alias: 9,
+                ref_type: Some(0x903)
+            }
+        );
+        assert_eq!(
+            a[3].fill(),
+            AliasFill::ExternalAlias {
+                quest: Some(0x904),
+                alias: Some(3)
+            }
+        );
+        assert_eq!(
+            a[4].fill(),
+            AliasFill::CreatedObject {
+                object: Some(0x905),
+                placement: Some(CreateAt::InAlias(1)),
+                level: Some(3)
+            }
+        );
+        assert!(
+            matches!(a[5].fill(),AliasFill::FindMatchingReference{near_alias:Some(2),near_type:Some(0),conditions} if conditions.len()==1)
+        );
+        assert!(
+            matches!(a[6].fill(),AliasFill::FromEvent{event,member,conditions} if event==*b"ACTI" && member==Some(0x3152u32.to_le_bytes().as_slice()) && conditions.len()==1)
+        );
+        assert_eq!(
+            a[7].fill(),
+            AliasFill::ReferenceAliasLocation {
+                alias: 1,
+                keyword: Some(0x906)
+            }
+        );
+        assert_eq!(a[8].fill(), AliasFill::SpecificLocation(Some(0x907)));
+        assert_eq!(a[1].packages().collect::<Vec<_>>(), [Some(0x913)]);
+        assert_eq!(a[1].spells().collect::<Vec<_>>(), [Some(0x910), Some(0x911)]);
+        assert_eq!(a[1].factions().collect::<Vec<_>>(), [Some(0x912)]);
+        assert_eq!(a[1].scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["S"]);
+        let item = a[1].inventory().next().unwrap();
+        assert_eq!((item.item, item.count), (Some(0x914), 2));
+        assert!(item.ownership.is_some());
     });
 }

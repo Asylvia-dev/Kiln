@@ -6,7 +6,7 @@ use kiln_formats::bin::{latin1, Cur};
 use kiln_formats::bsa::{Archives, Assets};
 use kiln_formats::esm::{
     condition::{Argument, Comparison, Condition, RunOn},
-    quest::{ActionKind, AliasIndex, AliasKind, AliasLink, AliasValue, QuestReader, Text},
+    quest::{ActionKind, AliasFill, AliasIndex, AliasKind, AliasLink, AliasValue, QuestReader, Text},
     script::{Script, Trigger, Value, Vmad},
     strings::Table,
 };
@@ -611,11 +611,11 @@ fn responses(db: &Db, id: u32, scope: &str, s: &mut Slice) -> R<()> {
         let mut audio = false;
         let mut lip = false;
         let mut files = Vec::new();
-        for path in &response.voice_paths {
+        for path in response.voice.recordings.iter().flat_map(|file| file.paths()) {
             let mut a = false;
             let mut l = false;
             if path.ends_with(".fuz") {
-                let buf = db.assets.read(path)?.ok_or("indexed voice missing")?;
+                let buf = db.assets.read(&path)?.ok_or("indexed voice missing")?;
                 if buf.get(..4) != Some(b"FUZE") || num(&buf, 4)? != 1 {
                     return Err(format!("invalid FUZ {path}").into());
                 }
@@ -668,14 +668,12 @@ fn dialogue(db: &Db, q: u32, s: &mut Slice) -> R<()> {
             if alias.kind != AliasKind::Reference {
                 continue;
             }
-            for f in &alias.fields {
-                if let AliasValue::Form(AliasLink::UniqueActor | AliasLink::ForcedReference, Some(id)) = f.value {
-                    if s.people.contains(&id)
-                        || (db.tag(id) == *b"ACHR"
-                            && s.people.contains(&db.linked(id, &subrecords(&db.data(id)?), b"NAME")?))
-                    {
-                        actors.insert((qid, alias.id));
-                    }
+            if let AliasFill::UniqueActor(Some(id)) | AliasFill::ForcedReference(Some(id)) = alias.fill() {
+                if s.people.contains(&id)
+                    || (db.tag(id) == *b"ACHR"
+                        && s.people.contains(&db.linked(id, &subrecords(&db.data(id)?), b"NAME")?))
+                {
+                    actors.insert((qid, alias.id));
                 }
             }
         }

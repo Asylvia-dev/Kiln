@@ -4,20 +4,182 @@
 use super::{
     condition::Condition,
     merged_records::checked_subrecords,
-    script::Vmad,
+    script::{Script, Vmad},
     strings::{LocalizedText, Strings, Table},
-    Item, MergedIndex, MergedRecord, REC_DELETED,
+    EsmError, Item, MergedIndex, MergedRecord, REC_DELETED,
 };
 use crate::{bin::latin1, bsa::Assets};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    error::Error,
     ops::Deref,
 };
 
-type R<T> = Result<T, Box<dyn Error>>;
+/// Error shared by the quest-family, condition, VMAD and localized string readers.
+#[derive(Debug)]
+pub struct ReaderError(pub String);
+impl std::fmt::Display for ReaderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ReaderError {}
+type R<T> = Result<T, ReaderError>;
+
+impl From<String> for ReaderError {
+    fn from(detail: String) -> Self {
+        Self(detail)
+    }
+}
+
+macro_rules! reader_error_from {
+    ($($source:ty),+) => { $(impl From<$source> for ReaderError {
+        fn from(error: $source) -> Self { Self(error.to_string()) }
+    })+ };
+}
+reader_error_from!(
+    &str,
+    EsmError,
+    crate::bin::Eof,
+    std::array::TryFromSliceError,
+    std::io::Error,
+    std::path::StripPrefixError
+);
+
 type Tag = [u8; 4];
 pub type Link = Option<u32>;
+/// Defined bits of the raw flags in each quest-family record.
+pub mod flags {
+    pub mod quest {
+        pub const START_GAME_ENABLED: u16 = 1 << 0;
+        pub const COMPLETED: u16 = 1 << 1;
+        pub const ADD_IDLE_TOPIC_TO_HELLO: u16 = 1 << 2;
+        pub const ALLOW_REPEATED_STAGES: u16 = 1 << 3;
+        pub const STARTS_ENABLED: u16 = 1 << 4;
+        pub const DISPLAYED_IN_HUD: u16 = 1 << 5;
+        pub const FAILED: u16 = 1 << 6;
+        pub const STAGE_WAIT: u16 = 1 << 7;
+        pub const RUN_ONCE: u16 = 1 << 8;
+        pub const EXCLUDE_FROM_DIALOGUE_EXPORT: u16 = 1 << 9;
+        pub const WARN_ON_ALIAS_FILL_FAILURE: u16 = 1 << 10;
+        pub const ACTIVE: u16 = 1 << 11;
+        pub const REPEATS_CONDITIONS: u16 = 1 << 12;
+        pub const KEEP_INSTANCE: u16 = 1 << 13;
+        pub const WANT_DORMANT: u16 = 1 << 14;
+        pub const HAS_DIALOGUE_DATA: u16 = 1 << 15;
+    }
+
+    pub mod stage {
+        pub const START_UP: u8 = 1 << 1;
+        pub const SHUT_DOWN: u8 = 1 << 2;
+        pub const KEEP_INSTANCE: u8 = 1 << 3;
+    }
+
+    pub mod log_entry {
+        pub const COMPLETE_QUEST: u8 = 1 << 0;
+        pub const FAIL_QUEST: u8 = 1 << 1;
+    }
+
+    pub mod objective {
+        pub const OR_WITH_PREVIOUS: u32 = 1 << 0;
+    }
+
+    pub mod target {
+        pub const COMPASS_MARKER_IGNORES_LOCKS: u8 = 1 << 0;
+    }
+
+    pub mod reference_alias {
+        pub const RESERVES_REFERENCE: u32 = 1 << 0;
+        pub const OPTIONAL: u32 = 1 << 1;
+        pub const QUEST_OBJECT: u32 = 1 << 2;
+        pub const ALLOW_REUSE_IN_QUEST: u32 = 1 << 3;
+        pub const ALLOW_DEAD: u32 = 1 << 4;
+        pub const IN_LOADED_AREA: u32 = 1 << 5;
+        pub const ESSENTIAL: u32 = 1 << 6;
+        pub const ALLOW_DISABLED: u32 = 1 << 7;
+        pub const STORES_TEXT: u32 = 1 << 8;
+        pub const ALLOW_RESERVED: u32 = 1 << 9;
+        pub const PROTECTED: u32 = 1 << 10;
+        pub const FORCED_BY_ALIASES: u32 = 1 << 11;
+        pub const ALLOW_DESTROYED: u32 = 1 << 12;
+        pub const CLOSEST: u32 = 1 << 13;
+        pub const USES_STORED_TEXT: u32 = 1 << 14;
+        pub const INITIALLY_DISABLED: u32 = 1 << 15;
+        pub const CLEAR_NAMES_WHEN_REMOVED: u32 = 1 << 17;
+    }
+
+    pub mod location_alias {
+        pub const RESERVES_LOCATION: u32 = 1 << 0;
+        pub const OPTIONAL: u32 = 1 << 1;
+        pub const ALLOW_REUSE_IN_QUEST: u32 = 1 << 3;
+        pub const STORES_TEXT: u32 = 1 << 8;
+        pub const ALLOW_RESERVED: u32 = 1 << 9;
+        pub const FORCED_BY_ALIASES: u32 = 1 << 11;
+        pub const ALLOW_CLEARED: u32 = 1 << 16;
+    }
+
+    pub mod topic {
+        pub const DO_ALL_BEFORE_REPEATING: u8 = 1 << 0;
+    }
+
+    pub mod branch {
+        pub const TOP_LEVEL: u32 = 1 << 0;
+        pub const BLOCKING: u32 = 1 << 1;
+        pub const EXCLUSIVE: u32 = 1 << 2;
+    }
+
+    pub mod info {
+        pub const GOODBYE: u16 = 1 << 0;
+        pub const RANDOM: u16 = 1 << 1;
+        pub const SAY_ONCE: u16 = 1 << 2;
+        pub const REQUIRES_PLAYER_ACTIVATION: u16 = 1 << 3;
+        pub const INFO_REFUSAL: u16 = 1 << 4;
+        pub const RANDOM_END: u16 = 1 << 5;
+        pub const INVISIBLE_CONTINUE: u16 = 1 << 6;
+        pub const WALK_AWAY: u16 = 1 << 7;
+        pub const WALK_AWAY_INVISIBLE_IN_MENU: u16 = 1 << 8;
+        pub const FORCE_SUBTITLE: u16 = 1 << 9;
+        pub const CAN_MOVE_WHILE_GREETING: u16 = 1 << 10;
+        pub const NO_LIP_FILE: u16 = 1 << 11;
+        pub const REQUIRES_POST_PROCESSING: u16 = 1 << 12;
+        pub const AUDIO_OUTPUT_OVERRIDE: u16 = 1 << 13;
+        pub const SPENDS_FAVOR_POINTS: u16 = 1 << 14;
+    }
+
+    pub mod response {
+        pub const USE_EMOTION_ANIMATION: u8 = 1 << 0;
+    }
+
+    pub mod scene {
+        pub const BEGIN_ON_QUEST_START: u32 = 1 << 0;
+        pub const STOP_QUEST_ON_END: u32 = 1 << 1;
+        pub const SHOW_ALL_TEXT: u32 = 1 << 2;
+        pub const REPEAT_CONDITIONS_WHILE_TRUE: u32 = 1 << 3;
+        pub const INTERRUPTIBLE: u32 = 1 << 4;
+    }
+
+    pub mod actor {
+        pub const NO_PLAYER_ACTIVATION: u32 = 1 << 0;
+        pub const OPTIONAL: u32 = 1 << 1;
+    }
+
+    pub mod actor_behavior {
+        pub const DEATH_PAUSE_UNUSED: u32 = 1 << 0;
+        pub const DEATH_END: u32 = 1 << 1;
+        pub const COMBAT_PAUSE: u32 = 1 << 2;
+        pub const COMBAT_END: u32 = 1 << 3;
+        pub const DIALOGUE_PAUSE: u32 = 1 << 4;
+        pub const DIALOGUE_END: u32 = 1 << 5;
+        pub const OBS_COM_PAUSE: u32 = 1 << 6;
+        pub const OBS_COM_END: u32 = 1 << 7;
+    }
+
+    pub mod action {
+        pub const FACE_TARGET: u32 = 1 << 15;
+        pub const LOOPING: u32 = 1 << 16;
+        pub const HEADTRACK_PLAYER: u32 = 1 << 17;
+    }
+}
+
 /// Bytes in the contributor's localization encoding, or None when no text is available.
 pub type Text = Option<LocalizedText>;
 
@@ -96,8 +258,200 @@ pub struct Alias {
     pub kind: AliasKind,
     pub id: u32,
     pub name: String,
+    /// Script bindings from this quest VMAD for this alias ID.
+    pub scripts: Vec<Script>,
+    /// Ordered source fields for inspection and lossless survey output.
     pub fields: Vec<AliasField>,
 }
+#[derive(Debug, PartialEq)]
+pub enum AliasFill<'a> {
+    ForcedReference(Link),
+    UniqueActor(Link),
+    SpecificLocation(Link),
+    LocationAliasReference {
+        alias: i32,
+        ref_type: Link,
+    },
+    ReferenceAliasLocation {
+        alias: i32,
+        keyword: Link,
+    },
+    ExternalAlias {
+        quest: Link,
+        alias: Option<i32>,
+    },
+    CreatedObject {
+        object: Link,
+        placement: Option<CreateAt>,
+        level: Option<u32>,
+    },
+    FindMatchingReference {
+        near_alias: Option<i32>,
+        near_type: Option<u32>,
+        conditions: Vec<&'a Condition>,
+    },
+    FindMatchingLocation {
+        conditions: Vec<&'a Condition>,
+    },
+    FromEvent {
+        event: Tag,
+        member: Option<&'a [u8]>,
+        conditions: Vec<&'a Condition>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CreateAt {
+    AtAlias(i16),
+    InAlias(i16),
+    Unknown { alias: i16, mode: u16 },
+}
+
+#[derive(Debug)]
+pub struct InventoryEntry<'a> {
+    pub item: Link,
+    pub count: i32,
+    pub ownership: Option<InventoryOwnership<'a>>,
+}
+
+#[derive(Debug)]
+pub struct InventoryOwnership<'a> {
+    pub owner: Link,
+    pub rule: &'a OwnershipRule,
+    pub condition: f32,
+}
+
+impl Alias {
+    fn forms(&self, kind: AliasLink) -> impl DoubleEndedIterator<Item = Link> + '_ {
+        self.fields.iter().filter_map(move |f| match f.value {
+            AliasValue::Form(k, v) if k == kind => Some(v),
+            _ => None,
+        })
+    }
+    fn index(&self, kind: AliasIndex) -> Option<i32> {
+        self.fields.iter().rev().find_map(|f| match f.value {
+            AliasValue::Alias(k, v) if k == kind => Some(v),
+            _ => None,
+        })
+    }
+    pub fn flags(&self) -> u32 {
+        self.fields
+            .iter()
+            .rev()
+            .find_map(|f| match f.value {
+                AliasValue::Flags(bits) => Some(bits),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+    pub fn conditions(&self) -> impl Iterator<Item = &Condition> {
+        self.fields.iter().filter_map(|f| match &f.value {
+            AliasValue::Condition(c) => Some(c),
+            _ => None,
+        })
+    }
+    pub fn packages(&self) -> impl Iterator<Item = Link> + '_ {
+        self.forms(AliasLink::Package)
+    }
+    pub fn factions(&self) -> impl Iterator<Item = Link> + '_ {
+        self.forms(AliasLink::Faction)
+    }
+    pub fn spells(&self) -> impl Iterator<Item = Link> + '_ {
+        self.forms(AliasLink::Spell)
+    }
+    pub fn inventory(&self) -> impl Iterator<Item = InventoryEntry<'_>> {
+        self.fields.iter().enumerate().filter_map(|(i, f)| {
+            let AliasValue::Inventory { item, count } = f.value else {
+                return None;
+            };
+            let ownership = self.fields.get(i + 1).and_then(|f| match &f.value {
+                AliasValue::InventoryExtra { owner, rule, condition } => Some(InventoryOwnership {
+                    owner: *owner,
+                    rule,
+                    condition: *condition,
+                }),
+                _ => None,
+            });
+            Some(InventoryEntry { item, count, ownership })
+        })
+    }
+    /// Interpret xEdit's QUST Fill Type union, preserving absent companion fields.
+    pub fn fill(&self) -> AliasFill<'_> {
+        use AliasFill::*;
+        for field in self.fields.iter().rev() {
+            match &field.value {
+                AliasValue::Form(AliasLink::ForcedReference, v) => return ForcedReference(*v),
+                AliasValue::Form(AliasLink::UniqueActor, v) => return UniqueActor(*v),
+                AliasValue::Form(AliasLink::SpecificLocation, v) => return SpecificLocation(*v),
+                AliasValue::Form(AliasLink::ExternalQuest, quest) => {
+                    return ExternalAlias {
+                        quest: *quest,
+                        alias: self.index(AliasIndex::External),
+                    }
+                }
+                AliasValue::Alias(AliasIndex::Location, alias) => {
+                    return match self.kind {
+                        AliasKind::Reference => LocationAliasReference {
+                            alias: *alias,
+                            ref_type: self.forms(AliasLink::RefType).next_back().flatten(),
+                        },
+                        AliasKind::Location => ReferenceAliasLocation {
+                            alias: *alias,
+                            keyword: self.forms(AliasLink::Keyword).next_back().flatten(),
+                        },
+                    };
+                }
+                AliasValue::Form(AliasLink::CreatedObject, object) => {
+                    let placement = self.fields.iter().rev().find_map(|f| match f.value {
+                        AliasValue::CreateAt { alias, mode } => Some(match mode {
+                            0 => CreateAt::AtAlias(alias),
+                            0x8000 => CreateAt::InAlias(alias),
+                            _ => CreateAt::Unknown { alias, mode },
+                        }),
+                        _ => None,
+                    });
+                    let level = self.fields.iter().rev().find_map(|f| match f.value {
+                        AliasValue::Level(v) => Some(v),
+                        _ => None,
+                    });
+                    return CreatedObject {
+                        object: *object,
+                        placement,
+                        level,
+                    };
+                }
+                AliasValue::FromEvent(event) => {
+                    let member = self.fields.iter().rev().find_map(|f| match &f.value {
+                        AliasValue::EventData(b) => Some(b.as_slice()),
+                        _ => None,
+                    });
+                    return FromEvent {
+                        event: *event,
+                        member,
+                        conditions: self.conditions().collect(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        let conditions = self.conditions().collect();
+        match self.kind {
+            AliasKind::Location => FindMatchingLocation { conditions },
+            AliasKind::Reference => {
+                let near_type = self.fields.iter().rev().find_map(|f| match f.value {
+                    AliasValue::NearType(v) => Some(v),
+                    _ => None,
+                });
+                FindMatchingReference {
+                    near_alias: self.index(AliasIndex::Near),
+                    near_type,
+                    conditions,
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct AliasField {
     pub tag: Tag,
@@ -201,6 +555,13 @@ pub struct Info {
     pub conditions: Vec<Condition>,
     pub legacy_quest_links: Vec<Link>,
 }
+impl Info {
+    /// Reset interval in game hours, decoded from INFO ENAM.
+    pub fn reset_hours(&self) -> f32 {
+        f32::from(self.reset_hours_raw) / 2730.0
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Response {
     pub emotion: u32,
@@ -213,8 +574,56 @@ pub struct Response {
     pub edits: String,
     pub speaker_idle: Link,
     pub listener_idle: Link,
-    pub voice_paths: Vec<String>,
+    pub voice: ResponseVoice,
 }
+/// The asset stem always exists as a name, even for an unvoiced line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceFile {
+    pub stem: String,
+    pub formats: VoiceFormats,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VoiceFormats {
+    pub fuz: bool,
+    pub wav: bool,
+    pub xwm: bool,
+    pub lip: bool,
+}
+impl VoiceFile {
+    pub fn paths(&self) -> impl Iterator<Item = String> + '_ {
+        let f = self.formats;
+        [("fuz", f.fuz), ("lip", f.lip), ("wav", f.wav), ("xwm", f.xwm)]
+            .into_iter()
+            .filter(|(_, present)| *present)
+            .map(|(ext, _)| format!("{}.{ext}", self.stem))
+    }
+}
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ResponseVoice {
+    pub plugin: String,
+    pub filename: String,
+    /// Inventory grouped by actual stem. Includes recordings left under older editor IDs.
+    pub recordings: Vec<VoiceFile>,
+}
+impl ResponseVoice {
+    /// Expected extensionless asset path and the extensions present at precisely that path.
+    pub fn for_voice_type(&self, voice_type: &str) -> VoiceFile {
+        let stem = format!(
+            r"sound\voice\{}\{}\{}",
+            self.plugin,
+            voice_type.to_ascii_lowercase(),
+            self.filename
+        );
+        let formats = self
+            .recordings
+            .iter()
+            .find(|r| r.stem == stem)
+            .map(|r| r.formats)
+            .unwrap_or_default();
+        VoiceFile { stem, formats }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Scene {
     pub flags: u32,
@@ -269,8 +678,8 @@ pub struct Action {
 pub struct QuestReader<'a> {
     pub index: &'a MergedIndex,
     pub strings: Strings,
-    parents: BTreeMap<u32, u32>,
-    voices: BTreeMap<(String, u32, u8), BTreeSet<String>>,
+    dialogue: DialogueIndex,
+    voices: BTreeMap<VoiceKey, Vec<VoiceFile>>,
 }
 
 fn u32_field(b: &[u8]) -> R<u32> {
@@ -279,7 +688,7 @@ fn u32_field(b: &[u8]) -> R<u32> {
 fn u16_field(b: &[u8]) -> R<u16> {
     Ok(u16::from_le_bytes(b.try_into()?))
 }
-fn unknown(tag: &Tag) -> Box<dyn Error> {
+fn unknown(tag: &Tag) -> ReaderError {
     format!("unexpected {} subrecord", latin1(tag)).into()
 }
 
@@ -338,12 +747,34 @@ impl<'a> QuestReader<'a> {
         Ok(Self {
             index,
             strings: Strings::load(index, assets, language)?,
-            parents: info_parents(index)?,
+            dialogue: DialogueIndex::load(index)?,
             voices: voice_index(index, assets)?,
         })
     }
     pub fn info_parents(&self) -> &BTreeMap<u32, u32> {
-        &self.parents
+        &self.dialogue.parents
+    }
+
+    /// Live child INFOs in evaluation order after all active overrides.
+    pub fn topic_infos(&self, topic: u32) -> &[u32] {
+        self.dialogue
+            .topic_infos
+            .get(&topic)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Live DIALs whose winning BNAM names this branch, in global form order.
+    pub fn branch_topics(&self, branch: u32) -> &[u32] {
+        self.dialogue
+            .branch_topics
+            .get(&branch)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn dialogue_issues(&self) -> &[String] {
+        &self.dialogue.issues
     }
 
     fn text(&self, rec: &MergedRecord, table: Table, b: &[u8]) -> R<Text> {
@@ -453,6 +884,12 @@ impl<'a> QuestReader<'a> {
     }
 
     pub fn info(&self, id: u32) -> R<Record<Info>> {
+        let parent = self
+            .dialogue
+            .parents
+            .get(&id)
+            .copied()
+            .ok_or_else(|| format!("INFO {id:08X} has no winning DIAL group"))?;
         let mut info = self.record(id, b"INFO", |source, t: &mut Info, f| {
             if matches!(&f.tag, b"NAM1" | b"NAM2" | b"NAM3" | b"SNAM" | b"LNAM") {
                 source.scalar(f.tag, "response", t.responses.len(), 0);
@@ -490,7 +927,19 @@ impl<'a> QuestReader<'a> {
                         number,
                         sound: source.link(u32_field(&b[16..20])?)?,
                         flags: b[20],
-                        voice_paths: self.voices.get(&key).into_iter().flatten().cloned().collect(),
+                        voice: ResponseVoice {
+                            filename: format!(
+                                "{}_{:08x}_{number}",
+                                self.dialogue
+                                    .voice_prefixes
+                                    .get(&parent)
+                                    .map(String::as_str)
+                                    .unwrap_or("_"),
+                                owner.local
+                            ),
+                            recordings: self.voices.get(&key).cloned().unwrap_or_default(),
+                            plugin: key.0,
+                        },
                         ..Default::default()
                     });
                 }
@@ -508,11 +957,6 @@ impl<'a> QuestReader<'a> {
             }
             Ok(())
         })?;
-        let parent = self
-            .parents
-            .get(&id)
-            .copied()
-            .ok_or_else(|| format!("INFO {id:08X} has no winning DIAL group"))?;
         if !self
             .index
             .get(parent)
@@ -552,7 +996,7 @@ impl<'a> QuestReader<'a> {
             Target,
         }
         let mut scope = Scope::Dialogue;
-        let result = self.record(id, b"QUST", |source, q: &mut Quest, f| {
+        let mut result = self.record(id, b"QUST", |source, q: &mut Quest, f| {
             if scope == Scope::Alias {
                 if matches!(
                     &f.tag,
@@ -694,6 +1138,7 @@ impl<'a> QuestReader<'a> {
                         id: f.number()?,
                         name: String::new(),
                         fields: Vec::new(),
+                        scripts: Vec::new(),
                     });
                     scope = Scope::Alias;
                 }
@@ -728,6 +1173,20 @@ impl<'a> QuestReader<'a> {
         })?;
         if scope == Scope::Alias {
             return Err("missing alias end marker".into());
+        }
+        if let Some(table) = result.scripts.as_ref().and_then(|vm| vm.fragments.as_ref()) {
+            for binding in &table.aliases {
+                if binding.object.form == Some(id) {
+                    if let Some(alias) = result
+                        .body
+                        .aliases
+                        .iter_mut()
+                        .find(|a| Some(a.id) == u32::try_from(binding.object.alias).ok())
+                    {
+                        alias.scripts.extend_from_slice(&binding.scripts);
+                    }
+                }
+            }
         }
         Ok(result)
     }
@@ -932,42 +1391,157 @@ impl<'a> QuestReader<'a> {
     }
 }
 
-/// Group labels are relative to the file containing them. Match the winning INFO's
-/// offset as well as its ID so an override moved to another topic has only one parent.
-fn info_parents(index: &MergedIndex) -> R<BTreeMap<u32, u32>> {
-    let mut parents = BTreeMap::new();
-    for (i, entry) in index.order().plugins().iter().enumerate() {
-        let file = index.plugin(&entry.header.name).ok_or("missing indexed plugin")?;
-        let mut group = None;
-        file.walk(0, file.data.len(), &mut |item| match *item {
-            Item::Group { kind: 0, label, .. } => label == *b"DIAL",
-            Item::Group {
-                kind: 7, label, end, ..
-            } => {
-                group = Some((u32::from_le_bytes(label), end));
-                true
-            }
-            Item::Record(h) if h.tag == *b"INFO" => {
-                if let Ok(Some(id)) = index.order().resolve(i, h.form) {
-                    if let Some(rec) = index.get(id.global).filter(|r| {
-                        r.contributor == i && r.header.offset == h.offset && r.header.flags & REC_DELETED == 0
-                    }) {
-                        if let Some((raw, _)) = group.filter(|(_, end)| h.offset < *end) {
-                            if let Ok(Some(topic)) = index.resolve(rec, raw) {
-                                parents.insert(id.global, topic.global);
-                            }
-                        }
-                    }
-                }
-                false
-            }
-            _ => false,
-        })?;
-    }
-    Ok(parents)
+#[derive(Default)]
+struct DialogueIndex {
+    parents: BTreeMap<u32, u32>,
+    topic_infos: BTreeMap<u32, Vec<u32>>,
+    branch_topics: BTreeMap<u32, Vec<u32>>,
+    voice_prefixes: BTreeMap<u32, String>,
+    issues: Vec<String>,
 }
+
+impl DialogueIndex {
+    fn load(index: &MergedIndex) -> R<Self> {
+        let mut result = Self::default();
+        // Only fields needed for the reverse lookup and voice names are indexed.
+        let mut quest_names = BTreeMap::new();
+        let mut topics = Vec::new();
+        for (id, rec) in index
+            .records()
+            .filter(|(_, r)| matches!(&r.header.tag, b"DIAL" | b"QUST") && r.header.flags & REC_DELETED == 0)
+        {
+            let metadata = (|| -> R<()> {
+                let data = index.data(rec)?;
+                let fields = checked_subrecords(&data)?;
+                let field = |tag: &[u8; 4]| fields.iter().rev().find(|(t, _)| t == tag).map(|(_, b)| *b);
+                let name = field(b"EDID").map(latin1).unwrap_or_default();
+                if rec.header.tag == *b"QUST" {
+                    quest_names.insert(id, name);
+                } else {
+                    let link = |tag| -> R<Link> {
+                        let raw = field(tag).map(u32_field).transpose()?.unwrap_or(0);
+                        Ok(index.resolve(rec, raw)?.map(|f| f.global))
+                    };
+                    if let Some(branch) = link(b"BNAM")? {
+                        result.branch_topics.entry(branch).or_default().push(id);
+                    }
+                    topics.push((id, name, link(b"QNAM")?));
+                }
+                Ok(())
+            })();
+            if let Err(e) = metadata {
+                result.issues.push(format!("{} {id:08X}: {e}", latin1(&rec.header.tag)));
+            }
+        }
+        for members in result.branch_topics.values_mut() {
+            members.sort_unstable();
+        }
+        for (id, topic, quest) in topics {
+            let quest = quest
+                .and_then(|q| quest_names.get(&q))
+                .map(String::as_str)
+                .unwrap_or("");
+            result.voice_prefixes.insert(id, voice_prefix(quest, &topic));
+        }
+
+        for (i, entry) in index.order().plugins().iter().enumerate() {
+            let file = index.plugin(&entry.header.name).ok_or("missing indexed plugin")?;
+            let mut group = None;
+            let mut versions = Vec::new();
+            file.walk(0, file.data.len(), &mut |item| match *item {
+                Item::Group { kind: 0, label, .. } => label == *b"DIAL",
+                Item::Group {
+                    kind: 7, label, end, ..
+                } => {
+                    group = Some((u32::from_le_bytes(label), end));
+                    true
+                }
+                Item::Record(h) if h.tag == *b"INFO" && h.flags & super::REC_IGNORED == 0 => {
+                    if let Some((parent, _)) = group.filter(|(_, end)| h.offset < *end) {
+                        versions.push((parent, h));
+                    }
+                    false
+                }
+                _ => false,
+            })?;
+            for (group, header) in versions {
+                if let Err(e) = result.place_info(index, i, group, header) {
+                    result
+                        .issues
+                        .push(format!("{} INFO {:08X}: {e}", entry.header.name, header.form));
+                }
+            }
+        }
+        // Tombstones still anchor PNAM while merging. Omit them from evaluation.
+        result.parents.retain(|id, _| {
+            index
+                .get(*id)
+                .is_some_and(|r| r.header.tag == *b"INFO" && r.header.flags & REC_DELETED == 0)
+        });
+        for (topic, members) in &mut result.topic_infos {
+            members.retain(|id| result.parents.get(id) == Some(topic));
+        }
+        result.issues.sort();
+        Ok(result)
+    }
+
+    /// xEdit wbImplementation.pas, TwbGroupRecord.Sort / DoInsertRecord:
+    /// https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbImplementation.pas#L28606-L28615
+    /// Each contributor splices in file order. A missing PNAM appends; a present
+    /// PNAM with no loaded target inserts at the head.
+    fn place_info(&mut self, index: &MergedIndex, contributor: usize, group: u32, header: super::RecHeader) -> R<()> {
+        let Some(id) = index.order().resolve(contributor, header.form)?.map(|f| f.global) else {
+            return Ok(());
+        };
+        let Some(winner) = index.get(id) else { return Ok(()) };
+        let version = MergedRecord {
+            contributor,
+            header,
+            ..*winner
+        };
+        let parent = index.resolve(&version, group)?.ok_or("null DIAL group")?.global;
+        let data = index.data(&version)?;
+        let fields = checked_subrecords(&data)?;
+        let previous = fields
+            .iter()
+            .rev()
+            .find(|(tag, _)| tag == b"PNAM")
+            .map(|(_, b)| -> R<Link> { Ok(index.resolve(&version, u32_field(b)?)?.map(|f| f.global)) })
+            .transpose()?;
+        if let Some(old_topic) = self.parents.insert(id, parent) {
+            if let Some(members) = self.topic_infos.get_mut(&old_topic) {
+                members.retain(|entry| *entry != id);
+            }
+        }
+        let members = self.topic_infos.entry(parent).or_default();
+        let pos = match previous {
+            None => members.len(),
+            Some(anchor) => anchor
+                .and_then(|a| members.iter().position(|id| *id == a))
+                .map_or(0, |i| i + 1),
+        };
+        members.insert(pos, id);
+        Ok(())
+    }
+}
+
+/// xEdit's Skyrim "Export dialogues.pas", InfoFileName. EDIDs come from
+/// latin1(), so each character corresponds to one byte on disk.
+/// https://github.com/Sharlikran/xEdit/blob/7d48303eefe33978690ade732526b0a6859bf405/Edit%20Scripts/Export%20dialogues.pas#L31-L50
+fn voice_prefix(quest: &str, topic: &str) -> String {
+    let q = quest.chars().count();
+    let t = topic.chars().count();
+    if q + t <= 25 {
+        return format!("{quest}_{topic}").to_ascii_lowercase();
+    }
+    let q = q.min(10);
+    let quest = quest.chars().take(q).collect::<String>();
+    let topic = topic.chars().take(25 - q).collect::<String>();
+    format!("{quest}_{topic}").to_ascii_lowercase()
+}
+
 type VoiceKey = (String, u32, u8);
-fn voice_index(index: &MergedIndex, assets: &Assets) -> R<BTreeMap<VoiceKey, BTreeSet<String>>> {
+fn voice_index(index: &MergedIndex, assets: &Assets) -> R<BTreeMap<VoiceKey, Vec<VoiceFile>>> {
     let mut paths = BTreeSet::new();
     for archive in &assets.archives.list {
         paths.extend(archive.names().filter(|p| p.starts_with("sound\\voice\\")).cloned());
@@ -1005,7 +1579,7 @@ fn voice_index(index: &MergedIndex, assets: &Assets) -> R<BTreeMap<VoiceKey, BTr
             }
         }
     }
-    let mut out = BTreeMap::new();
+    let mut grouped: BTreeMap<VoiceKey, BTreeMap<String, VoiceFormats>> = BTreeMap::new();
     for path in paths {
         let parts: Vec<_> = path.split('\\').collect();
         if parts.len() != 5 {
@@ -1024,9 +1598,30 @@ fn voice_index(index: &MergedIndex, assets: &Assets) -> R<BTreeMap<VoiceKey, BTr
         let Some(id) = suffix.next().and_then(|s| u32::from_str_radix(s, 16).ok()) else {
             continue;
         };
-        out.entry((parts[2].to_owned(), id, n))
-            .or_insert_with(BTreeSet::new)
-            .insert(path);
+        let stem = path[..path.len() - 1 - ext.len()].to_owned();
+        let formats = grouped
+            .entry((parts[2].to_owned(), id, n))
+            .or_default()
+            .entry(stem)
+            .or_default();
+        match ext {
+            "fuz" => formats.fuz = true,
+            "wav" => formats.wav = true,
+            "xwm" => formats.xwm = true,
+            "lip" => formats.lip = true,
+            _ => unreachable!(),
+        }
     }
-    Ok(out)
+    Ok(grouped
+        .into_iter()
+        .map(|(key, found)| {
+            (
+                key,
+                found
+                    .into_iter()
+                    .map(|(stem, formats)| VoiceFile { stem, formats })
+                    .collect(),
+            )
+        })
+        .collect())
 }

@@ -117,7 +117,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut shared = BTreeMap::new();
     let mut scanned = 0;
     let mut links = Links::default();
-    for issue in &reader.strings.issues {
+    for issue in reader.strings.issues.iter().chain(reader.dialogue_issues()) {
         println!("ISSUE {issue}");
         links.issues += 1;
     }
@@ -215,15 +215,27 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }),
-            b"DIAL" => reader.topic(id).map(|t| {
+            b"DIAL" => reader.topic(id).and_then(|t| {
+                if t.branch
+                    .is_some_and(|b| reader.branch_topics(b).binary_search(&id).is_err())
+                {
+                    return Err("branch lookup lost its winning topic".into());
+                }
                 links.record(&t);
-                links.add([t.branch, t.quest])
+                links.add([t.branch, t.quest]);
+                Ok(())
             }),
             b"DLBR" => reader.branch(id).map(|b| {
                 links.record(&b);
                 links.add([b.quest, b.starting_topic])
             }),
             b"INFO" => reader.info(id).and_then(|info| {
+                if !info
+                    .topic
+                    .is_some_and(|t| reader.topic_infos(t).iter().filter(|&&i| i == id).count() == 1)
+                {
+                    return Err("INFO must occur once in its parent topic".into());
+                }
                 links.record(&info);
                 links.add([
                     info.topic,

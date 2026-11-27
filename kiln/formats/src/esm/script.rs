@@ -1,19 +1,19 @@
 //! Skyrim VMAD. Layouts: xEdit wbDefinitionsTES5.pas, wbScriptPropertyObject,
 //! wbVMADScripts and wbVMADFragmented{QUST,INFO,PACK,SCEN,PERK}.
 //! https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.x/Core/wbDefinitionsTES5.pas
-use super::{EsmError, MergedIndex, MergedRecord};
+use super::{quest::ReaderError, MergedIndex, MergedRecord};
 use crate::bin::{latin1, Cur};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, ReaderError>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Object {
     pub raw: u32,
     pub form: Option<u32>,
     pub alias: i16,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     /// VMAD has no property length. This includes all bytes through its subrecord boundary.
     UnknownTail(Vec<u8>),
@@ -25,16 +25,95 @@ pub enum Value {
     Bool(bool),
 }
 
-#[derive(Debug, PartialEq)]
+/// Values of the VMAD script status byte. Inherited and removed may occur together.
+pub mod script_status {
+    pub const LOCAL: u8 = 0;
+    pub const INHERITED: u8 = 1;
+    pub const REMOVED: u8 = 2;
+}
+
+/// Values of the VMAD property status byte. Compare the whole byte.
+pub mod property_status {
+    pub const EDITED: u8 = 1;
+    pub const REMOVED: u8 = 3;
+}
+
+pub mod fragment_flags {
+    pub const ON_BEGIN: u8 = 1;
+    pub const ON_END: u8 = 1 << 1;
+    /// Present only in PACK.
+    pub const ON_CHANGE: u8 = 1 << 2;
+}
+
+pub mod phase_flags {
+    pub const ON_START: u8 = 1;
+    pub const ON_COMPLETION: u8 = 1 << 1;
+}
+
+/// VMAD's discriminator is retained even for empty arrays and unknown types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyType {
+    None,
+    Object,
+    String,
+    Integer,
+    Float,
+    Bool,
+    ObjectArray,
+    StringArray,
+    IntegerArray,
+    FloatArray,
+    BoolArray,
+    Unknown(u8),
+}
+
+impl From<u8> for PropertyType {
+    fn from(raw: u8) -> Self {
+        match raw {
+            0 => Self::None,
+            1 => Self::Object,
+            2 => Self::String,
+            3 => Self::Integer,
+            4 => Self::Float,
+            5 => Self::Bool,
+            11 => Self::ObjectArray,
+            12 => Self::StringArray,
+            13 => Self::IntegerArray,
+            14 => Self::FloatArray,
+            15 => Self::BoolArray,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+impl PropertyType {
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Object => 1,
+            Self::String => 2,
+            Self::Integer => 3,
+            Self::Float => 4,
+            Self::Bool => 5,
+            Self::ObjectArray => 11,
+            Self::StringArray => 12,
+            Self::IntegerArray => 13,
+            Self::FloatArray => 14,
+            Self::BoolArray => 15,
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Property {
     pub name: String,
-    /// 0..5 are scalar, 11..15 are arrays. Preserved even for an empty array.
-    pub kind: u8,
+    pub kind: PropertyType,
     pub status: u8,
     pub values: Vec<Value>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Script {
     pub name: String,
     pub status: u8,
@@ -131,7 +210,7 @@ impl MergedIndex {
                     _ => {
                         script.properties.push(Property {
                             name,
-                            kind,
+                            kind: kind.into(),
                             status,
                             values: vec![Value::UnknownTail(c.bytes(c.left())?.to_vec())],
                         });
@@ -153,7 +232,7 @@ impl MergedIndex {
                 }
                 script.properties.push(Property {
                     name,
-                    kind,
+                    kind: kind.into(),
                     status,
                     values,
                 });
@@ -227,7 +306,10 @@ impl MergedIndex {
             }
             b"INFO" | b"PACK" | b"SCEN" => {
                 let flags = c.u8()?;
-                let mask = if rec.header.tag == *b"PACK" { 7 } else { 3 };
+                let mut mask = fragment_flags::ON_BEGIN | fragment_flags::ON_END;
+                if rec.header.tag == *b"PACK" {
+                    mask |= fragment_flags::ON_CHANGE;
+                }
                 if flags & !mask != 0 {
                     result.opaque_tail = Some((
                         format!("unknown VMAD fragment flags {flags}"),
@@ -236,8 +318,12 @@ impl MergedIndex {
                     return Ok(result);
                 }
                 filename = string(&mut c)?;
-                for (bit, trigger) in [Trigger::Begin, Trigger::End, Trigger::Change].into_iter().enumerate() {
-                    if flags & (1 << bit) != 0 {
+                for (bit, trigger) in [
+                    (fragment_flags::ON_BEGIN, Trigger::Begin),
+                    (fragment_flags::ON_END, Trigger::End),
+                    (fragment_flags::ON_CHANGE, Trigger::Change),
+                ] {
+                    if flags & bit != 0 {
                         c.skip(1)?;
                         entries.push(fragment(&mut c, trigger)?);
                     }
@@ -268,7 +354,7 @@ impl MergedIndex {
             }
         }
         if c.left() != 0 && result.opaque_tail.is_none() {
-            return Err(EsmError(format!("{} trailing VMAD bytes", c.left())).into());
+            return Err(ReaderError(format!("{} trailing VMAD bytes", c.left())).into());
         }
         result.fragments = Some(Fragments {
             version,

@@ -1,6 +1,6 @@
 //! Localized fields belong to the plugin supplying the winning record. Skyrim's
 //! STRINGS entries end in NUL. DLSTRINGS and ILSTRINGS also carry a u32 byte count.
-use super::{EsmError, MergedIndex, MergedRecord};
+use super::{quest::ReaderError, MergedIndex, MergedRecord};
 use crate::{bin::Cur, bsa::Assets};
 use std::{
     borrow::Cow,
@@ -67,12 +67,12 @@ struct Entries {
     spans: HashMap<u32, Range<usize>>,
 }
 
-fn malformed(msg: impl ToString) -> EsmError {
-    EsmError(msg.to_string())
+fn malformed(msg: impl ToString) -> ReaderError {
+    ReaderError(msg.to_string())
 }
 
 impl Entries {
-    fn parse(bytes: Vec<u8>, table: Table) -> Result<Self, EsmError> {
+    fn parse(bytes: Vec<u8>, table: Table) -> Result<Self, ReaderError> {
         let mut c = Cur::new(&bytes);
         let count = c.u32().map_err(malformed)? as usize;
         let size = c.u32().map_err(malformed)? as usize;
@@ -116,7 +116,7 @@ pub struct Strings {
 }
 
 impl Strings {
-    pub fn load(ix: &MergedIndex, assets: &Assets, language: &str) -> Result<Self, EsmError> {
+    pub fn load(ix: &MergedIndex, assets: &Assets, language: &str) -> Result<Self, ReaderError> {
         if language.is_empty()
             || !language
                 .bytes()
@@ -161,7 +161,7 @@ impl Strings {
         Ok(result)
     }
 
-    pub fn text(&self, rec: &MergedRecord, table: Table, field: &[u8]) -> Result<Option<LocalizedText>, EsmError> {
+    pub fn text(&self, rec: &MergedRecord, table: Table, field: &[u8]) -> Result<Option<LocalizedText>, ReaderError> {
         Ok(self
             .lookup(rec, table, field)?
             .map(|bytes| LocalizedText(bytes.to_vec())))
@@ -172,7 +172,7 @@ impl Strings {
         rec: &MergedRecord,
         table: Table,
         field: &'a [u8],
-    ) -> Result<Option<&'a [u8]>, EsmError> {
+    ) -> Result<Option<&'a [u8]>, ReaderError> {
         if !*self
             .localized
             .get(rec.contributor)

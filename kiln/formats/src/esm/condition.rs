@@ -2,8 +2,17 @@
 //! parameter signatures and type overrides follow xEdit's wbCTDAFunctions and
 //! wbCTDAParam{1,2}Decider in wbDefinitionsTES5.pas.
 //! https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.x/Core/wbDefinitionsTES5.pas
-use super::{EsmError, MergedIndex, MergedRecord};
+use super::{quest::ReaderError, MergedIndex, MergedRecord};
 use crate::bin::latin1;
+
+/// Low five bits of CTDA Type. The upper three encode the comparison operator.
+pub mod flags {
+    pub const OR: u8 = 1;
+    pub const USE_ALIASES: u8 = 1 << 1;
+    pub const USE_GLOBAL: u8 = 1 << 2;
+    pub const USE_PACKAGE_DATA: u8 = 1 << 3;
+    pub const SWAP_SUBJECT_AND_TARGET: u8 = 1 << 4;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -556,12 +565,16 @@ pub fn signature(index: u16) -> Option<(&'static str, Kind, Kind)> {
 
 impl MergedIndex {
     /// Read one CTDA with its string parameters. The count includes each consumed CIS field.
-    pub fn condition(&self, rec: &MergedRecord, fields: &[([u8; 4], &[u8])]) -> Result<(Condition, usize), EsmError> {
+    pub fn condition(
+        &self,
+        rec: &MergedRecord,
+        fields: &[([u8; 4], &[u8])],
+    ) -> Result<(Condition, usize), ReaderError> {
         let Some((tag, bytes)) = fields.first() else {
-            return Err(EsmError("missing CTDA".into()));
+            return Err(ReaderError("missing CTDA".into()));
         };
         if tag != b"CTDA" {
-            return Err(EsmError("expected CTDA".into()));
+            return Err(ReaderError("expected CTDA".into()));
         }
         let consumed = 1 + fields[1..]
             .iter()
@@ -603,22 +616,23 @@ impl MergedIndex {
             3 => Operator::GreaterEqual,
             4 => Operator::Less,
             5 => Operator::LessEqual,
-            n => return Err(EsmError(format!("unknown CTDA operator {n}"))),
+            n => return Err(ReaderError(format!("unknown CTDA operator {n}"))),
         };
         let link = |raw| self.resolve(rec, raw).map(|f| f.map(|f| f.global));
         let raw_comparison = word(4);
-        let comparison = if flags & 4 != 0 {
+        let comparison = if flags & flags::USE_GLOBAL != 0 {
             Comparison::Global(link(raw_comparison)?)
         } else {
             Comparison::Value(f32::from_bits(raw_comparison))
         };
         let function = u16::from_le_bytes([bytes[8], bytes[9]]);
-        let (name, a, b) = signature(function).ok_or_else(|| EsmError(format!("unknown CTDA function {function}")))?;
-        let parameter = |mut kind, raw| -> Result<Parameter, EsmError> {
+        let (name, a, b) =
+            signature(function).ok_or_else(|| ReaderError(format!("unknown CTDA function {function}")))?;
+        let parameter = |mut kind, raw| -> Result<Parameter, ReaderError> {
             if matches!(kind, Kind::ObjectReference | Kind::Actor | Kind::Package) {
-                if flags & 2 != 0 {
+                if flags & flags::USE_ALIASES != 0 {
                     kind = Kind::Alias;
-                } else if flags & 8 != 0 {
+                } else if flags & flags::USE_PACKAGE_DATA != 0 {
                     kind = Kind::Packdata;
                 }
             }
@@ -680,7 +694,7 @@ impl MergedIndex {
                 _ => break,
             };
             if parameters[slot].string.replace(latin1(text)).is_some() {
-                return Err(EsmError("duplicate condition string".into()));
+                return Err(ReaderError("duplicate condition string".into()));
             }
         }
         let run_on_code = word(20);
@@ -695,7 +709,7 @@ impl MergedIndex {
             5 => RunOn::QuestAlias(argument3),
             6 => RunOn::PackageData(argument3),
             7 => RunOn::EventData(argument3),
-            n => return Err(EsmError(format!("unknown CTDA run-on {n}"))),
+            n => return Err(ReaderError(format!("unknown CTDA run-on {n}"))),
         };
         Ok((
             Condition::Known(DecodedCondition {
