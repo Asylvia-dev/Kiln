@@ -98,6 +98,9 @@ fn vector(c: &mut Cur, mask: u8, precision: u8, default: f32) -> R<Channel<3>> {
             value[axis] = finite(c)?;
         }
     }
+    let lanes = (dynamic & 7).count_ones() as usize;
+    if lanes == 0 { return Err("HKX vector spline has no dynamic axis".into()); }
+    c.check_count(knots.count, lanes * (usize::from(precision) + 1))?;
     let mut points = Vec::with_capacity(knots.count);
     for _ in 0..knots.count {
         let mut point = value;
@@ -145,6 +148,7 @@ fn rotation(c: &mut Cur, mask: u8, precision: u8) -> R<Channel<4>> {
         return Ok(Channel::Constant(unpack_quat(c)?));
     }
     let knots = Knots::read(c)?;
+    c.check_count(knots.count, 5)?;
     let mut points: Vec<[f32; 4]> = Vec::with_capacity(knots.count);
     for _ in 0..knots.count {
         let mut q = unpack_quat(c)?;

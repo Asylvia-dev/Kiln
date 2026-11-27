@@ -76,7 +76,7 @@ impl<'a> Pack<'a> {
             return Err("expected a 64-bit Skyrim SE HKX packfile".into());
         }
         let count = word(bytes, 20)?;
-        let table = Cur::at(bytes, 64).bytes(count * 48)?;
+        let table = Cur::at(bytes, 64).entries(count, 48)?;
         let mut sections = Vec::new();
         let mut payload = None;
         for header in table.chunks_exact(48) {
@@ -102,7 +102,7 @@ impl<'a> Pack<'a> {
                 continue;
             }
             let dest = word(record, 4)?;
-            if field + 8 > data.len() || dest > data.len() {
+            if data.get(field..).is_none_or(|tail| tail.len() < 8) || dest > data.len() {
                 return Err("invalid HKX pointer fixup".into());
             }
             pointers.insert(field, dest);
@@ -134,8 +134,9 @@ impl<'a> Pack<'a> {
             return Ok(0..0);
         }
         let at = self.pointer(field)?;
-        Cur::at(self.data, at).bytes(count * stride)?;
-        Ok(at..at + count * stride)
+        let mut c = Cur::at(self.data, at);
+        c.entries(count, stride)?;
+        Ok(at..c.p)
     }
     fn text(&self, field: usize) -> R<String> {
         Ok(string(self.data, self.pointer(field)?)?.to_owned())
@@ -205,6 +206,21 @@ fn read_animation(p: &Pack) -> R<Animation> {
     if p.data.get(binding + 64) != Some(&0) {
         return Err("unsupported additive HKX animation binding".into());
     }
+    let packed = &p.data[p.array(base + 152, 1)?];
+    let offsets = p.array(base + 88, 4)?;
+    if offsets.len() / 4 != blocks {
+        return Err("missing HKX spline block offsets".into());
+    }
+    let mut ends = offsets.step_by(4).map(|at| word(p.data, at)).collect::<R<Vec<_>>>()?;
+    ends.push(packed.len());
+    // Each block must physically contain its four mask bytes per track, even for
+    // constant channels. Prove that before expanding the shared keys into poses.
+    for range in ends.windows(2) {
+        let block = packed.get(range[0]..range[1]).ok_or("invalid HKX spline block offsets")?;
+        if mask_size < tracks * 4 || mask_size > block.len() {
+            return Err("invalid HKX spline mask length".into());
+        }
+    }
     let indices = p.array(binding + 32, 2)?;
     let bone_indices = if indices.is_empty() {
         (0..tracks).collect()
@@ -221,19 +237,15 @@ fn read_animation(p: &Pack) -> R<Animation> {
             .collect::<R<Vec<_>>>()?
     };
     let mut events = Vec::new();
+    let mut event_bytes = p.data.len();
     for track in p.array(base + 40, 24)?.step_by(24) {
-        for event in p.array(track + 8, 16)?.step_by(16) {
+        let records = p.array(track + 8, 16)?;
+        event_bytes = event_bytes.checked_sub(records.len()).ok_or("HKX event arrays exceed data section")?;
+        for event in records.step_by(16) {
             events.push((scalar(p.data, event)?, p.text(event + 8)?));
         }
     }
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let packed = &p.data[p.array(base + 152, 1)?];
-    let offsets = p.array(base + 88, 4)?;
-    if offsets.len() / 4 != blocks {
-        return Err("missing HKX spline block offsets".into());
-    }
-    let mut ends = offsets.step_by(4).map(|at| word(p.data, at)).collect::<R<Vec<_>>>()?;
-    ends.push(packed.len());
     let mut frames = vec![vec![Transform::default(); tracks]; nframes];
     for (block, range) in ends.windows(2).enumerate() {
         let bytes = packed.get(range[0]..range[1]).ok_or("invalid HKX spline block offsets")?;
