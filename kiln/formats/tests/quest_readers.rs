@@ -563,6 +563,47 @@ fn unknown_action_keeps_its_body_and_a_nonempty_marker_still_ends_it() {
 }
 
 #[test]
+fn an_unbounded_property_reports_the_unread_attachment_on_the_owning_record() {
+    use kiln_formats::esm::script::Value;
+    use profile::field;
+    // One valid property followed by type 88. The bytes after its status could
+    // resemble another script or fragment but there is no length to justify a cut.
+    let script = [1, 0, b'S', 0, 2, 0, 1, 0, b'I', 3, 1, 7, 0, 0, 0, 1, 0, b'P', 88, 1];
+    let tail = [1, 0, b'X', 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
+    for alias in [false, true] {
+        let mut bytes = vec![5, 0, 2, 0];
+        if alias {
+            bytes.extend([0, 0, 2, 0, 0, 0, 0, 2, 0]); // No top-level scripts or fragments, two aliases.
+            bytes.extend([0, 0, 1, 0, 0, 8, 0, 0, 5, 0, 2, 0]);
+        }
+        bytes.extend([2, 0]); // Two declared scripts.
+        bytes.extend(script);
+        bytes.extend(tail);
+        let mut fields = field(b"VMAD", &bytes);
+        fields.extend(field(b"EDID", b"StillReadable"));
+        with_reader(b"QUST", &fields, |reader| {
+            let q = reader.quest(0x800).unwrap();
+            assert_eq!(q.editor_id, "StillReadable");
+            let vm = q.scripts.unwrap();
+            let issue = vm.issue().unwrap();
+            assert!(issue.contains("S.P") && issue.contains("88") && issue.contains("could not be read"));
+            assert_eq!(q.issues, [issue]);
+            let scripts = if alias {
+                let aliases = &vm.fragments.as_ref().unwrap().aliases;
+                assert_eq!(aliases.len(), 1);
+                &aliases[0].scripts
+            } else {
+                assert!(vm.fragments.is_none());
+                &vm.scripts
+            };
+            assert_eq!(scripts.len(), 1);
+            assert_eq!(scripts[0].properties[0].values, [Value::Integer(7)]);
+            assert_eq!(scripts[0].properties[1].values, [Value::UnknownTail(tail.to_vec())]);
+        });
+    }
+}
+
+#[test]
 fn trailing_vmad_bytes_leave_the_quest_and_fragment_table_readable() {
     use profile::field;
     let mut fields = field(b"VMAD", &[5, 0, 2, 0, 0, 0, 2, 0, 0, 1, 0, b'F', 0, 0, 0xfe, 0xff]);

@@ -57,8 +57,8 @@ impl Links {
     }
     fn vmad(&mut self, vm: &Vmad, reports_record_issues: bool) {
         if !reports_record_issues {
-            if let Some((issue, b)) = &vm.opaque_tail {
-                self.issue(format_args!("{issue} ({} bytes retained)", b.len()));
+            if let Some(issue) = vm.issue() {
+                self.issue(issue);
             }
         }
         let aliases = vm.fragments.iter().flat_map(|table| &table.aliases);
@@ -66,17 +66,6 @@ impl Links {
             self.raw(alias.object.raw, alias.object.form);
         }
         for script in vm.scripts.iter().chain(aliases.flat_map(|a| &a.scripts)) {
-            for p in &script.properties {
-                if let Some(Value::UnknownTail(b)) = p.values.last() {
-                    self.issue(format_args!(
-                        "VMAD {}.{} unknown type {:?} ({} bytes retained)",
-                        script.name,
-                        p.name,
-                        p.kind,
-                        b.len()
-                    ));
-                }
-            }
             for value in script.properties.iter().flat_map(|p| &p.values) {
                 if let Value::Object(obj) = value {
                     self.raw(obj.raw, obj.form);

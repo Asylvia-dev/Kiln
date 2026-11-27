@@ -840,9 +840,7 @@ impl<'a> QuestReader<'a> {
                 b"EDID" => result.editor_id = latin1(b),
                 b"VMAD" => {
                     let vm = self.index.vmad(rec, b)?;
-                    if let Some((issue, _)) = &vm.opaque_tail {
-                        source.issues.push(issue.clone());
-                    }
+                    source.issues.extend(vm.issue());
                     result.scripts = Some(vm);
                 }
                 b"SCHR" | b"SCTX" | b"SCDA" => result.legacy.push((tag, b.to_vec())),
