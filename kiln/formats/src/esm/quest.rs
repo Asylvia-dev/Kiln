@@ -31,6 +31,7 @@ pub struct Record<T> {
     pub clamped_links: Vec<(u32, u32)>,
     /// Old Creation Kit compiled script blocks and fields xEdit identifies as opaque.
     pub legacy: Vec<(Tag, Vec<u8>)>,
+    pub unlisted: Vec<(Tag, Vec<u8>)>,
 }
 impl<T> Deref for Record<T> {
     type Target = T;
@@ -283,6 +284,7 @@ struct Source<'a> {
     index: &'a MergedIndex,
     record: &'a MergedRecord,
     clamped: Vec<(u32, u32)>,
+    unlisted: Vec<(Tag, Vec<u8>)>,
 }
 
 impl Source<'_> {
@@ -354,6 +356,7 @@ impl<'a> QuestReader<'a> {
             index: self.index,
             record: rec,
             clamped: Vec::new(),
+            unlisted: Vec::new(),
         };
         let mut i = 0;
         while i < fields.len() {
@@ -379,6 +382,7 @@ impl<'a> QuestReader<'a> {
             }
             i += 1;
         }
+        result.unlisted = source.unlisted;
         result.clamped_links = source.clamped;
         Ok(result)
     }
@@ -398,7 +402,7 @@ impl<'a> QuestReader<'a> {
                 }
                 b"SNAM" => t.subtype_name = f.b.try_into()?,
                 b"TIFC" => t.info_count = f.number()?,
-                _ => return Err(unknown(&f.tag)),
+                _ => source.unlisted.push((f.tag, f.b.to_vec())),
             }
             Ok(())
         })
@@ -411,7 +415,7 @@ impl<'a> QuestReader<'a> {
                 b"TNAM" => d.category = f.number()?,
                 b"DNAM" => d.flags = f.number()?,
                 b"SNAM" => d.starting_topic = source.link(f.number()?)?,
-                _ => return Err(unknown(&f.tag)),
+                _ => source.unlisted.push((f.tag, f.b.to_vec())),
             }
             Ok(())
         })
@@ -466,7 +470,7 @@ impl<'a> QuestReader<'a> {
                         _ => response.listener_idle = link()?,
                     }
                 }
-                _ => return Err(unknown(&f.tag)),
+                _ => source.unlisted.push((f.tag, f.b.to_vec())),
             }
             Ok(())
         })?;
@@ -523,7 +527,7 @@ impl<'a> QuestReader<'a> {
                         scope = Scope::Aliases;
                     }
                     b"ALID" => alias.name = latin1(f.b),
-                    _ => alias.fields.push(self.alias_field(source, f)?),
+                    _ => alias.fields.extend(self.alias_field(source, f)?),
                 }
                 return Ok(());
             }
@@ -641,7 +645,7 @@ impl<'a> QuestReader<'a> {
                     };
                     dest.push(f.condition.unwrap());
                 }
-                _ => return Err(unknown(&f.tag)),
+                _ => source.unlisted.push((f.tag, f.b.to_vec())),
             }
             Ok(())
         })?;
@@ -651,7 +655,7 @@ impl<'a> QuestReader<'a> {
         Ok(result)
     }
 
-    fn alias_field(&self, source: &mut Source, f: Field) -> R<AliasField> {
+    fn alias_field(&self, source: &mut Source, f: Field) -> R<Option<AliasField>> {
         use AliasValue::*;
         let mut form = |kind| -> R<AliasValue> { Ok(Form(kind, source.link(f.number()?)?)) };
         let alias = |kind| -> R<AliasValue> { Ok(Alias(kind, f.number()? as i32)) };
@@ -713,9 +717,12 @@ impl<'a> QuestReader<'a> {
                 }
             }
             b"CTDA" => Condition(f.condition.unwrap()),
-            _ => return Err(unknown(&f.tag)),
+            _ => {
+                source.unlisted.push((f.tag, f.b.to_vec()));
+                return Ok(None);
+            }
         };
-        Ok(AliasField { tag: f.tag, value })
+        Ok(Some(AliasField { tag: f.tag, value }))
     }
 
     pub fn scene(&self, id: u32) -> R<Record<Scene>> {
@@ -741,7 +748,7 @@ impl<'a> QuestReader<'a> {
                     }
                     b"CTDA" => if completion { &mut p.completion } else { &mut p.start }.push(f.condition.unwrap()),
                     b"SCRO" | b"QNAM" => s.legacy_refs.push(source.link(f.number()?)?),
-                    _ => return Err(unknown(&f.tag)),
+                    _ => source.unlisted.push((f.tag, f.b.to_vec())),
                 }
             } else if f.tag == *b"ANAM" {
                 if in_action {
@@ -794,7 +801,7 @@ impl<'a> QuestReader<'a> {
                     b"DEMO" => a.emotion = Some(f.number()?),
                     b"DEVA" => a.intensity = Some(f.number()?),
                     b"SCRO" | b"QNAM" => s.legacy_refs.push(source.link(f.number()?)?),
-                    _ => return Err(unknown(&f.tag)),
+                    _ => source.unlisted.push((f.tag, f.b.to_vec())),
                 }
             } else {
                 match &f.tag {
@@ -810,7 +817,7 @@ impl<'a> QuestReader<'a> {
                     b"INAM" => s.last_action = f.number()?,
                     b"CTDA" => s.conditions.push(f.condition.unwrap()),
                     b"SCRO" | b"QNAM" => s.legacy_refs.push(source.link(f.number()?)?),
-                    _ => return Err(unknown(&f.tag)),
+                    _ => source.unlisted.push((f.tag, f.b.to_vec())),
                 }
             }
             Ok(())

@@ -110,6 +110,7 @@ impl Entries {
 /// The active language and its English fallback, in lookup order for each plugin.
 /// Return the original text bytes so callers can select their language's code page.
 pub struct Strings {
+    pub issues: Vec<String>,
     localized: Vec<bool>,
     tables: HashMap<(usize, Table), Vec<Entries>>,
 }
@@ -126,6 +127,7 @@ impl Strings {
         let mut result = Self {
             localized: Vec::new(),
             tables: HashMap::new(),
+            issues: Vec::new(),
         };
         for (i, plugin) in ix.order().plugins().iter().enumerate() {
             let localized = plugin.header.flags & 0x80 != 0;
@@ -141,9 +143,14 @@ impl Strings {
             for table in [Table::Strings, Table::DlStrings, Table::IlStrings] {
                 for lang in [language, "english"] {
                     let path = format!("strings/{stem}_{lang}.{}", table.extension());
-                    if let Some(bytes) = assets.read(&path).map_err(malformed)? {
-                        let entries = Entries::parse(bytes, table).map_err(|e| malformed(format!("{path}: {e}")))?;
-                        result.tables.entry((i, table)).or_default().push(entries);
+                    match assets
+                        .read(&path)
+                        .map_err(malformed)
+                        .and_then(|bytes| bytes.map(|b| Entries::parse(b, table)).transpose())
+                    {
+                        Ok(Some(entries)) => result.tables.entry((i, table)).or_default().push(entries),
+                        Ok(None) => {}
+                        Err(e) => result.issues.push(format!("{path}: {e}")),
                     }
                     if lang.eq_ignore_ascii_case("english") {
                         break;

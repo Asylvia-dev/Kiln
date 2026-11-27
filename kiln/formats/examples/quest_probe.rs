@@ -3,8 +3,8 @@ use kiln_formats::{
     bin::latin1,
     bsa::Archives,
     esm::{
-        condition::{Argument, Comparison, Condition, RunOn},
-        quest::{AliasValue, QuestReader},
+        condition::{Argument, Comparison, Condition, DecodedCondition, RunOn},
+        quest::{AliasValue, QuestReader, Record},
         script::{Value, Vmad},
         subrecords, MergedIndex, REC_DELETED,
     },
@@ -20,6 +20,7 @@ struct Links {
     clamped: Vec<(u32, u32, u32)>,
     targets: BTreeMap<u32, (usize, u32)>,
     empty: usize,
+    issues: usize,
 }
 impl Links {
     fn add(&mut self, links: impl IntoIterator<Item = Option<u32>>) {
@@ -39,16 +40,38 @@ impl Links {
             }
         }
     }
-    fn record_clamps(&mut self, pairs: &[(u32, u32)]) {
+    fn issue(&mut self, reason: impl std::fmt::Display) {
+        self.issues += 1;
+        println!("ISSUE {:08X} {reason}", self.source);
+    }
+    fn record<T>(&mut self, record: &Record<T>) {
+        for (tag, b) in &record.unlisted {
+            self.issue(format_args!("unlisted {} ({} bytes)", latin1(tag), b.len()));
+        }
+        let pairs = &record.clamped_links;
         self.clamped
             .extend(pairs.iter().map(|&(raw, id)| (self.source, raw, id)));
     }
     fn vmad(&mut self, vm: &Vmad) {
+        if let Some((issue, b)) = &vm.opaque_tail {
+            self.issue(format_args!("{issue} ({} bytes retained)", b.len()));
+        }
         let aliases = vm.fragments.iter().flat_map(|table| &table.aliases);
         for alias in aliases.clone() {
             self.raw(alias.object.raw, alias.object.form);
         }
         for script in vm.scripts.iter().chain(aliases.flat_map(|a| &a.scripts)) {
+            for p in &script.properties {
+                if let Some(Value::UnknownTail(b)) = p.values.last() {
+                    self.issue(format_args!(
+                        "VMAD {}.{} unknown type {:?} ({} bytes retained)",
+                        script.name,
+                        p.name,
+                        p.kind,
+                        b.len()
+                    ));
+                }
+            }
             for value in script.properties.iter().flat_map(|p| &p.values) {
                 if let Value::Object(obj) = value {
                     self.raw(obj.raw, obj.form);
@@ -56,7 +79,7 @@ impl Links {
             }
         }
     }
-    fn condition(&mut self, c: &Condition) {
+    fn condition(&mut self, c: &DecodedCondition) {
         if let Comparison::Global(link) = c.comparison {
             self.raw(c.raw_comparison, link);
         }
@@ -91,6 +114,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut shared = BTreeMap::new();
     let mut scanned = 0;
     let mut links = Links::default();
+    for issue in &reader.strings.issues {
+        println!("ISSUE {issue}");
+        links.issues += 1;
+    }
     for (id, rec) in records {
         scanned += 1;
         links.source = id;
@@ -132,11 +159,29 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
                 b"CTDA" => match index.condition(rec, &fields[i..]) {
                     Ok((c, n)) => {
-                        links.condition(&c);
+                        match &c {
+                            Condition::Known(c) => {
+                                links.condition(c);
+                                *functions.entry((c.function, c.name)).or_insert(0) += 1;
+                            }
+                            Condition::Unknown { issues, bytes, .. } => {
+                                if let Some(id) = bytes.get(8..10) {
+                                    let id = u16::from_le_bytes(id.try_into().unwrap());
+                                    *functions
+                                        .entry((
+                                            id,
+                                            kiln_formats::esm::condition::signature(id).map_or("unknown", |s| s.0),
+                                        ))
+                                        .or_insert(0) += 1;
+                                }
+                                for issue in issues {
+                                    links.issue(issue);
+                                }
+                            }
+                        }
                         let entry = shared.entry((rec.header.tag, tag)).or_insert((0usize, 0usize));
                         entry.0 += 1;
                         entry.1 += fields[i..i + n].iter().map(|(_, b)| b.len()).sum::<usize>();
-                        *functions.entry((c.function, c.name)).or_insert(0) += 1;
                         *counts.entry(tag).or_insert(0) += 1;
                         i += n - 1;
                     }
@@ -149,7 +194,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         let result = match &rec.header.tag {
             b"QUST" => reader.quest(id).map(|q| {
-                links.record_clamps(&q.clamped_links);
+                links.record(&q);
                 links.add(q.globals.iter().copied());
                 links.add(q.stages.iter().flat_map(|s| &s.logs).map(|l| l.next_quest));
                 links.add(q.targets.iter().map(|t| t.target));
@@ -168,15 +213,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             }),
             b"DIAL" => reader.topic(id).map(|t| {
-                links.record_clamps(&t.clamped_links);
+                links.record(&t);
                 links.add([t.branch, t.quest])
             }),
             b"DLBR" => reader.branch(id).map(|b| {
-                links.record_clamps(&b.clamped_links);
+                links.record(&b);
                 links.add([b.quest, b.starting_topic])
             }),
             b"INFO" => reader.info(id).and_then(|info| {
-                links.record_clamps(&info.clamped_links);
+                links.record(&info);
                 links.add([
                     info.topic,
                     info.explicit_topic,
@@ -196,7 +241,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Ok(())
             }),
             b"SCEN" => reader.scene(id).map(|s| {
-                links.record_clamps(&s.clamped_links);
+                links.record(&s);
                 links.add([s.quest]);
                 links.add(s.legacy_refs.iter().copied());
                 for a in &s.actions {
@@ -220,6 +265,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for ((index, name), count) in functions {
         println!("CTDA-function {index} {name} {count}");
     }
+    println!("Reported reader issues {}", links.issues);
     let empty = links.empty;
     println!("Out-of-range payload slots normalized to self: {}", links.clamped.len());
     for &(source, raw, global) in &links.clamped {

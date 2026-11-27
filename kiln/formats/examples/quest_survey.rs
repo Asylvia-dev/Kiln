@@ -141,6 +141,7 @@ fn bindings(db: &Db, id: u32, scripts: &[Script], context: &str, slice: &mut Sli
                         }
                         name
                     }
+                    Value::UnknownTail(bytes) => format!("unknown ({} bytes)", bytes.len()),
                     Value::Text(v) => format!("{v:?}"),
                     Value::Integer(v) => v.to_string(),
                     Value::Float(v) => v.to_string(),
@@ -203,6 +204,10 @@ fn vmad(db: &Db, id: u32, fields: &Fields, slice: &mut Slice) -> R<()> {
 }
 
 fn condition(id: u32, c: &Condition, scope: &str, context: &str, slice: &mut Slice) {
+    let Condition::Known(c) = c else {
+        println!("COND {context} {id:08X} {c:?}");
+        return;
+    };
     let value = match c.comparison {
         Comparison::Global(_) => format!("global:{:08X}", c.raw_comparison),
         Comparison::Value(v) => v.to_string(),
@@ -770,6 +775,7 @@ fn dialogue(db: &Db, q: u32, s: &mut Slice) -> R<()> {
         let mut explicit = info.speaker.is_some_and(|speaker| s.people.contains(&speaker));
         let mut quest_condition = false;
         for c in &info.conditions {
+            let Condition::Known(c) = c else { continue };
             match (c.function, &c.parameters[0].value) {
                 (72 | 84, Argument::Form(Some(f))) => explicit |= s.people.contains(f),
                 (1 | 45 | 136 | 403 | 624, Argument::Form(Some(f))) => {

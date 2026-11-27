@@ -119,7 +119,7 @@ fn vmad_resolves_object_arrays_in_supplier_and_checks_fragment_boundary() {
 
 #[test]
 fn conditions_resolve_global_and_both_parameter_kinds_and_keep_string_scope() {
-    use kiln_formats::esm::condition::{Argument, Comparison, Operator, RunOn};
+    use kiln_formats::esm::condition::{Argument, Comparison, Condition, Operator, RunOn};
     let (_p, ix) = override_index(b"INFO");
     let rec = ix.get(0x800).unwrap();
     let mut bytes = [0u8; 32];
@@ -132,6 +132,9 @@ fn conditions_resolve_global_and_both_parameter_kinds_and_keep_string_scope() {
     let (c, n) = ix
         .condition(rec, &[(*b"CTDA", &bytes), (*b"CIS2", b"phase\0"), (*b"NEXT", &[])])
         .unwrap();
+    let Condition::Known(c) = c else {
+        panic!("expected known CTDA")
+    };
     assert_eq!(n, 2);
     assert_eq!(c.operator, Operator::GreaterEqual);
     assert_eq!(c.comparison, Comparison::Global(Some(0x02000801)));
@@ -142,6 +145,9 @@ fn conditions_resolve_global_and_both_parameter_kinds_and_keep_string_scope() {
     bytes[0] = 2;
     bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
     let (aliased, _) = ix.condition(rec, &[(*b"CTDA", &bytes)]).unwrap();
+    let Condition::Known(aliased) = aliased else {
+        panic!("expected known CTDA")
+    };
     assert_eq!(aliased.parameters[0].value, Argument::Alias(0x01000802));
 }
 
@@ -239,4 +245,56 @@ fn quest_groups_conditions_and_resolves_dialogue_scene_and_voice_in_the_winning_
     assert_eq!(s.quest, Some(0x801));
     assert_eq!(s.phases[0].completion.len(), s.phases[0].start.len());
     assert_eq!(s.actions[0].topic, Some(info.topic));
+}
+
+#[test]
+fn reader_preserves_unknown_fields_and_continues_at_the_next_boundary() {
+    use kiln_formats::esm::{condition::Condition, quest::QuestReader, script::Value};
+    use profile::field;
+    let p = Profile::new();
+    let mut unknown = [0u8; 32];
+    unknown[0] = 7 << 5;
+    unknown[8..10].copy_from_slice(&65535u16.to_le_bytes());
+    unknown[20] = 12;
+    let mut fields = field(b"CTDA", &unknown);
+    fields.extend(field(b"CIS1", b"argument"));
+    fields.extend(field(b"CTDA", &[9; 19]));
+    fields.extend(field(b"MODX", &[1, 2, 3]));
+    fields.extend(field(b"VMAD", &[3, 0, 2, 0, 0xaa]));
+    fields.extend(field(b"FULL", &1u32.to_le_bytes()));
+    p.plugin("Skyrim.esm", 0x81, &[], &fixture::record(b"QUST", 0, 0x800, &fields));
+    let order = p.order("");
+    let dir = order.data_dir().join("Strings");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("Skyrim_French.strings"), [1, 2]).unwrap();
+    std::fs::write(dir.join("Skyrim_English.strings"), table(1, b"fallback\0", false)).unwrap();
+    let ix = MergedIndex::build(&order).unwrap();
+    let reader = QuestReader::new(&ix, &Archives::from_load_order(&order).unwrap(), "French").unwrap();
+    let q = reader.quest(0x800).unwrap();
+    assert_eq!(q.name.as_deref(), Some(b"fallback".as_slice()));
+    assert!(reader
+        .strings
+        .issues
+        .iter()
+        .any(|s| s.contains("Skyrim_French.strings")));
+    assert_eq!(q.unlisted, [(*b"MODX", vec![1, 2, 3])]);
+    assert_eq!(
+        q.scripts.as_ref().unwrap().opaque_tail.as_ref().unwrap().1,
+        [3, 0, 2, 0, 0xaa]
+    );
+    assert!(matches!(&q.dialogue_conditions[..], [
+        Condition::Unknown { bytes, strings, issues },
+        Condition::Unknown { bytes: short, .. }
+    ] if bytes == &unknown && strings == &[(*b"CIS1", b"argument".to_vec())] && issues.len()==3 && short==&[9;19]));
+    let (_p, ix) = override_index(b"INFO");
+    let rec = ix.get(0x800).unwrap();
+    let vm = ix
+        .vmad(
+            rec,
+            &[5, 0, 2, 0, 1, 0, 1, 0, b'S', 0, 2, 0, 1, 0, b'P', 88, 1, 7, 8, 9],
+        )
+        .unwrap();
+    assert_eq!(vm.scripts[0].properties[0].values, [Value::UnknownTail(vec![7, 8, 9])]);
+    let vm = ix.vmad(rec, &[5, 0, 2, 0, 0, 0, 2, 0x80, 15]).unwrap();
+    assert_eq!(vm.opaque_tail.unwrap().1, [2, 0x80, 15]);
 }

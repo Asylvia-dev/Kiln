@@ -120,7 +120,17 @@ pub enum RunOn {
     EventData(i32),
 }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Condition {
+pub enum Condition {
+    Known(DecodedCondition),
+    Unknown {
+        bytes: Vec<u8>,
+        strings: Vec<([u8; 4], Vec<u8>)>,
+        issues: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedCondition {
     pub flags: u8,
     pub operator: Operator,
     pub comparison: Comparison,
@@ -135,7 +145,7 @@ pub struct Condition {
 }
 
 #[rustfmt::skip]
-fn signature(index: u16) -> Option<(&'static str, Kind, Kind)> {
+pub fn signature(index: u16) -> Option<(&'static str, Kind, Kind)> {
     use Kind::*;
     Some(match index {
         0 => ("GetWantBlocking", None, None),
@@ -550,10 +560,41 @@ impl MergedIndex {
         let Some((tag, bytes)) = fields.first() else {
             return Err(EsmError("missing CTDA".into()));
         };
-        if tag != b"CTDA" || bytes.len() != 32 {
-            return Err(EsmError(format!("expected 32-byte CTDA, got {tag:?}/{}", bytes.len())));
+        if tag != b"CTDA" {
+            return Err(EsmError("expected CTDA".into()));
         }
+        let consumed = 1 + fields[1..]
+            .iter()
+            .take_while(|(t, _)| matches!(t, b"CIS1" | b"CIS2"))
+            .count();
         let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        let mut issues = Vec::new();
+        if bytes.len() != 32 {
+            issues.push(format!("CTDA size {} (expected 32)", bytes.len()));
+        } else {
+            let op = bytes[0] >> 5;
+            let function = u16::from_le_bytes([bytes[8], bytes[9]]);
+            let run_on = word(20);
+            if op > 5 {
+                issues.push(format!("unknown CTDA operator {op}"));
+            }
+            if signature(function).is_none() {
+                issues.push(format!("unknown CTDA function {function}"));
+            }
+            if run_on > 7 {
+                issues.push(format!("unknown CTDA run-on {run_on}"));
+            }
+        }
+        if !issues.is_empty() {
+            return Ok((
+                Condition::Unknown {
+                    bytes: bytes.to_vec(),
+                    strings: fields[1..consumed].iter().map(|(tag, b)| (*tag, b.to_vec())).collect(),
+                    issues,
+                },
+                consumed,
+            ));
+        }
         let flags = bytes[0];
         let operator = match flags >> 5 {
             0 => Operator::Equal,
@@ -632,8 +673,7 @@ impl MergedIndex {
             })
         };
         let mut parameters = [parameter(a, word(12))?, parameter(b, word(16))?];
-        let mut consumed = 1;
-        for (tag, text) in &fields[1..] {
+        for (tag, text) in &fields[1..consumed] {
             let slot = match tag {
                 b"CIS1" => 0,
                 b"CIS2" => 1,
@@ -642,7 +682,6 @@ impl MergedIndex {
             if parameters[slot].string.replace(latin1(text)).is_some() {
                 return Err(EsmError("duplicate condition string".into()));
             }
-            consumed += 1;
         }
         let run_on_code = word(20);
         let raw_reference = word(24);
@@ -659,7 +698,7 @@ impl MergedIndex {
             n => return Err(EsmError(format!("unknown CTDA run-on {n}"))),
         };
         Ok((
-            Condition {
+            Condition::Known(DecodedCondition {
                 flags,
                 operator,
                 comparison,
@@ -671,7 +710,7 @@ impl MergedIndex {
                 run_on_code,
                 raw_reference,
                 argument3,
-            },
+            }),
             consumed,
         ))
     }
