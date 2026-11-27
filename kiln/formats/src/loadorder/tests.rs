@@ -89,6 +89,25 @@ fn old_header_redirects_low_object_ids_to_the_game_master() {
 }
 
 #[test]
+fn durable_identity_derives_its_slot_again_after_reordering() {
+    let order = |before| {
+        let mut files = vec![header("Skyrim.esm", 1, &[])];
+        if before {
+            files.push(header("Earlier.esl", 0x201, &["Skyrim.esm"]));
+        }
+        files.push(header("Small.esl", 0x201, &["Skyrim.esm"]));
+        LoadOrder::assemble(Path::new(""), files).unwrap()
+    };
+    let (first, second) = (order(false), order(true));
+    let form = first.form("Small.esl", 0x81e).unwrap();
+    let identity = form.identity();
+    assert_eq!(identity, FormId::new("SMALL.ESL", 0x81e));
+    let global = identity.global(&second).unwrap();
+    assert_eq!(global, second.form("Small.esl", 0x81e).unwrap().global);
+    assert_ne!(global, form.global);
+}
+
+#[test]
 fn missing_late_and_circular_masters_have_diagnostics() {
     for (files, problem) in [
         (
