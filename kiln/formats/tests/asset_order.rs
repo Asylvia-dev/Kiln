@@ -150,9 +150,18 @@ fn absent_list_retains_only_distinct_listed_active_names() {
     f.plugin("Skyrim.esm");
     fs::write(f.0.join("Skyrim.ccc"), "Missing.esl").unwrap();
     let list = f.0.join("plugins.txt");
-    fs::write(&list, "*missing.ESL\nDisabled.esp\n*Gone.esp\n*Skyrim.esm").unwrap();
+    fs::write(&list, "*missing.ESL\nDisabled.esp\n*Gone.esp\n*MISSING.esl\n*Skyrim.esm").unwrap();
     let order = LoadOrder::from_profile(&f.data(), Some(&list)).unwrap();
-    assert_eq!(order.absent_plugins(), ["Missing.esl", "Gone.esp"]);
+    assert_eq!(order.absent_plugins(), ["missing.ESL", "Gone.esp"]);
+}
+
+#[test]
+fn uninstalled_creation_club_catalog_entries_do_not_warn() {
+    let f = Fixture::new();
+    f.plugin("Skyrim.esm");
+    fs::write(f.0.join("Skyrim.ccc"), "Unowned.esl\nAlsoUnowned.esm").unwrap();
+    let order = LoadOrder::from_profile(&f.data(), None).unwrap();
+    assert!(order.absent_plugins().is_empty());
 }
 
 #[test]

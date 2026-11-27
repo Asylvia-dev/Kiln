@@ -259,14 +259,14 @@ impl LoadOrder {
         let mut headers = Vec::new();
         let mut absent = Vec::new();
         let mut seen = HashSet::new();
-        for (pos, (name, early)) in active_names(&ccc, &list).enumerate() {
+        for (name, early) in active_names(&ccc, &list) {
             // Taking each installed file once preserves the first implicit position even if explicitly listed.
             let key = name.to_lowercase();
             if let Some(path) = disk.get(&key) {
                 if seen.insert(key) {
                     headers.push((Header::read(path)?, early));
                 }
-            } else if pos >= IMPLICIT.len() && seen.insert(key) {
+            } else if !early && seen.insert(key) {
                 absent.push(name.to_owned());
             }
         }
@@ -388,7 +388,7 @@ impl LoadOrder {
         &self.plugins
     }
 
-    /// Active names explicitly listed in Skyrim.ccc or plugins.txt but missing from Data.
+    /// Names marked active in the player's plugins.txt but missing from Data.
     pub fn absent_plugins(&self) -> &[String] {
         &self.absent
     }
