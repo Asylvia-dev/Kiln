@@ -482,8 +482,10 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             let mut shape = Shape { name, billboard, ..Default::default() };
             if data_size > 0 {
                 let stride = ((desc & 0xf) * 4) as usize;
-                if data_size != nvert * stride + ntri * 6 {
+                let geometry_bytes = nvert * stride + ntri * 6;
+                if data_size != geometry_bytes {
                     mesh.size_mismatches.push(format!("{} geometry size {data_size} differs from vertex and triangle sizes", b.kind));
+                    if geometry_bytes > c.left() { continue; }
                 }
                 let vdata = c.entries(nvert, stride)?;
                 if !decode_vertices(vdata, nvert, desc, &xf, &mut shape)? {

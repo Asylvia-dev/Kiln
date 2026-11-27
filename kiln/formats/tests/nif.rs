@@ -297,3 +297,15 @@ fn shared_geometry_has_a_file_relative_budget_and_independent_shapes_survive() {
         assert!(mesh.shapes.iter().all(|s| s.indices == [0, 1, 2]));
     }
 }
+
+#[test]
+fn a_stale_size_with_missing_vertices_keeps_the_other_shape() {
+    let mut short = triangle(3);
+    put(&mut short, 112, 1);
+    short.truncate(116); // no vertex or index bytes in this block
+    let mesh = nif::parse(&blocks(&[("NiNode", node(&[1, 2])), ("BSTriShape", triangle(3)),
+        ("BSTriShape", short), ("BSLightingShaderProperty", lighting(u32::MAX))])).unwrap();
+    assert_eq!(mesh.shapes.len(), 1);
+    assert_eq!(mesh.shapes[0].indices, [0, 1, 2]);
+    assert!(mesh.size_mismatches.iter().any(|m| m.contains("geometry size")));
+}
