@@ -8,7 +8,8 @@ use crate::m::V3;
 use crate::rng::Rng;
 use std::sync::Arc;
 
-pub const DT: f32 = 1.0 / 60.0;
+pub use crate::DT;
+use crate::TICK_HZ;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind { Fire, Frost, Shock }
@@ -59,7 +60,7 @@ impl Spell {
         let base: f32 = effects.iter().map(|e| e.base_cost * libm::powf(e.magnitude, 1.1)).sum();
         let cost = base * (1.0 - libm::powf(skill * 0.0025, 0.65));
         if !cost.is_finite() { return Err("spell cost overflow"); }
-        Ok(Self { effects, missile, charge_ticks: libm::ceilf(charge_s * 60.0) as u32, cost })
+        Ok(Self { effects, missile, charge_ticks: libm::ceilf(charge_s * TICK_HZ as f32) as u32, cost })
     }
 
     pub fn cost(&self) -> f32 { self.cost }
@@ -146,7 +147,7 @@ pub struct MagicTune {
 
 impl Default for MagicTune {
     fn default() -> Self {
-        Self { mass_kg: 2.24, splash_impulse_ratio: 0.5, regen_fraction_s: 0.03, regen_delay_ticks: 60 }
+        Self { mass_kg: 2.24, splash_impulse_ratio: 0.5, regen_fraction_s: 0.03, regen_delay_ticks: TICK_HZ }
     }
 }
 

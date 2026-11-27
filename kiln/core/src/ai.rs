@@ -357,7 +357,7 @@ impl Brain {
         act
     }
 
-    /// Bits of his whole state, for the same-seed check.
+    /// Mix the RNG, plan, timers, strafe, tick, attack and block counts, and engagement flag.
     pub fn hash(&self) -> u32 {
         let mut h = self.rng.s ^ (self.plan as u32).wrapping_mul(0x9e37_79b9);
         for v in [self.timer, self.rest, self.strafe, self.strafe_timer, self.hold_left] {
@@ -371,7 +371,7 @@ impl Brain {
 mod tests {
     use super::*;
 
-    const DT: f32 = 1.0 / 60.0;
+    use crate::DT;
 
     /// A foe who attacks every 1.5 s from 1.6 m away, and whose swings take 0.6 s.
     fn scripted(tick: u32) -> Senses {
