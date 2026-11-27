@@ -2,9 +2,15 @@
 //! Plus an index of what the engine needs: base-object models, worldspaces, exterior cells,
 //! references, terrain.
 
+pub mod condition;
 pub mod interior;
 pub mod lights;
+pub mod loot;
+pub mod quest;
 pub mod resident;
+pub mod script;
+pub mod sound;
+pub mod strings;
 mod merged_records;
 pub use merged_records::{MergedIndex, MergedRecord};
 mod merged;
