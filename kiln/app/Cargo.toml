@@ -12,3 +12,6 @@ png = "0.17"
 pollster = "0.4"
 wgpu = "=24.0.5"
 winit = "=0.30.12"
+
+[dev-dependencies]
+wgpu = { version = "=24.0.5", features = ["counters"] }

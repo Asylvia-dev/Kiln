@@ -1179,6 +1179,12 @@ pub(crate) struct WorldFiles {
 }
 
 impl WorldFiles {
+    #[cfg(test)]
+    pub(crate) fn texture_cache_usage(&self) -> (usize, usize) {
+        let cache = self.texture_cache.lock().unwrap();
+        (cache.entries.len(), cache.bytes)
+    }
+
     pub(crate) fn open(data: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let arch = Archives::open_data_dir(data)?;
         let plugin = esm::Plugin::open(&data.join("Skyrim.esm"))?;

@@ -169,6 +169,11 @@ impl Stream {
                 while let Ok(job) = worker_rx.recv() {
                     match job {
                         Job::Fence(done) => {
+                            #[cfg(test)]
+                            if std::env::var_os("KILN_ROAD_TRIPS").is_some() {
+                                let (entries, bytes) = files.texture_cache_usage();
+                                println!("road memory: worker fenced, decoded cache {entries} entries, {bytes} bytes");
+                            }
                             let _ = done.send(());
                         }
                         Job::Retire(graphics, ground) => drop((graphics, ground)),
@@ -262,6 +267,11 @@ impl Stream {
                     // A texture upgrade of a tile already shown: the geometry is the same.
                     Ok(Some((chunk, collision))) if self.resident.contains(&tile) => {
                         let edge = chunk.texture_edge();
+                        #[cfg(test)]
+                        if std::env::var_os("KILN_ROAD_TRIPS").is_some() {
+                            println!("road memory: upgrade {:?} uploaded {} bytes, {} tracked GPU bytes before swap",
+                                tile.centre, chunk.upload_bytes(), gpu.resident_bytes());
+                        }
                         let spare = gpu.upgrade_chunk(tile.centre, chunk);
                         println!("kiln: exterior {:?} textures re-prepared at {edge} px, {}", tile.centre,
                             if spare.as_ref().is_some_and(|s| s.texture_edge() == edge) { "kept the live copy" } else { "swapped in" });

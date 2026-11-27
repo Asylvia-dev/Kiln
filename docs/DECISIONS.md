@@ -2,6 +2,14 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Measure road memory by live ownership at a drained return
+
+The road gate once saw a 936.3 MiB working-set increase while private commit grew 0.6 MiB. During a twelve-return soak, every drained return held 19,920 GPU buffers, 838 textures and 3,398.2 MiB of tracked world data. The Vulkan device held 79–84 backing allocations and Windows charged the process 5,881–6,211 MiB of GPU commit. The decoded cache held 379.5 MiB throughout. The Riverwood texture upgrade uploaded 1,247.2 MiB beside the live tile before the worker retired the spare.
+
+An unrestricted 48-trip replay added 6.066 MiB of live Rust. Allocation stacks identified Vulkan command encoders growing their temporary buffer-barrier arrays as different encoders handled a large upload. The same-size buddy allocator slabs stayed at eight in a separate 25-return trace. Dropping the replay left 281.4 MiB of private commit and 4,601 live Rust bytes. A six-trip run with no other Kiln process still gained 480.3 MiB of private commit and only 2.045 MiB of live Rust.
+
+Keep the 4 MiB all-Rust bound for the original three returns. Longer runs keep that bound over every three-trip interval and retain a fixed first-return bound on all other Rust. Only measured capacity added during the pinned Vulkan submission path receives a separate allowance, limited to one 224 KiB array per actual encoder. Check the encoder count against peak outstanding submissions. In a contended run, adjacent late means grew 1.114 MiB in total and only 0.168 MiB outside the measured barrier capacity. Apply the 1 MiB late-mean limit to that latter quantity. Keep raw process counters and a coarse private-commit check after teardown. Driver-owned allocations below that backstop remain difficult to distinguish from paging and retained arenas.
+
 ## 2026-11-26 — Keep each interior light's authored reach
 
 Skyrim supplies radius, RGB and fade in relative units. Kiln treats colour as sRGB and gives a white unit-fade source roughly unit diffuse radiance on a facing white surface at one quarter of its radius. Irradiance falls as inverse distance squared, softened over 12 cm, with a smooth cutoff at the effective radius. This keeps small candles local and lets hearths light nearby beams without changing the inherited room ambient. FormID-seeded flicker and pulse use the saved simulation clock. Fixed world-space clusters include the full movement envelope and have variable-length lists.
