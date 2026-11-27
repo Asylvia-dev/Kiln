@@ -59,6 +59,10 @@ pub enum LootKind {
     Leveled(LeveledList),
     Container(Container),
     Actor {
+        /// ACBS inheritance categories. A missing ACBS supplies no category flags.
+        template_flags: TemplateFlags,
+        /// TPLT points to NPC_ or LVLN.
+        template: Link,
         inventory: Vec<InventoryEntry>,
         factions: Vec<Membership>,
     },
@@ -234,6 +238,8 @@ impl Fields<'_> {
             b"LVLI" | b"LVLN" => LootKind::Leveled(self.leveled()?),
             b"CONT" => LootKind::Container(self.container()?),
             b"NPC_" => LootKind::Actor {
+                template_flags: self.template_flags()?,
+                template: self.form(b"TPLT")?,
                 inventory: self.inventory()?,
                 factions: self.memberships()?,
             },

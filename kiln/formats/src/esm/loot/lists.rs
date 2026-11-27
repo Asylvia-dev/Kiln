@@ -2,7 +2,7 @@ use super::*;
 use std::collections::HashSet;
 
 /// Each distinct concrete form reachable from an LVLI/LVLN, in first-entry DFS
-/// order. Lists, shared sublists and leaves are visited at most once. A null entry
+/// order. NPC_ TPLT continues the walk to an actor or leveled actor list. A null entry
 /// yields nothing. Levels, counts and chance remain available on the source list.
 pub fn outcomes(ix: &MergedIndex, root: u32) -> R<Vec<u32>> {
     let mut stack = vec![root];
@@ -32,11 +32,40 @@ pub fn outcomes(ix: &MergedIndex, root: u32) -> R<Vec<u32>> {
             );
         } else if id == root {
             return Err(EsmError(format!("{root:08X} is not a leveled list")));
+        } else if &rec.header.tag == b"NPC_" {
+            if let Some(template) = with_fields(ix, id, &|_| Ok(()), |f| f.form(b"TPLT"))? {
+                stack.push(template);
+            } else {
+                leaves.push(id);
+            }
         } else {
             leaves.push(id);
         }
     }
     Ok(leaves)
+}
+
+/// Inheritance categories in the NPC_ ACBS template word. Preserve unknown bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TemplateFlags(pub u16);
+impl TemplateFlags {
+    pub const TRAITS: u16 = 1;
+    pub const STATS: u16 = 1 << 1;
+    pub const FACTIONS: u16 = 1 << 2;
+    pub const SPELL_LIST: u16 = 1 << 3;
+    pub const AI_DATA: u16 = 1 << 4;
+    pub const AI_PACKAGES: u16 = 1 << 5;
+    pub const MODEL_ANIMATION: u16 = 1 << 6;
+    pub const BASE_DATA: u16 = 1 << 7;
+    pub const INVENTORY: u16 = 1 << 8;
+    pub const SCRIPT: u16 = 1 << 9;
+    pub const DEFAULT_PACKAGE_LIST: u16 = 1 << 10;
+    pub const ATTACK_DATA: u16 = 1 << 11;
+    pub const KEYWORDS: u16 = 1 << 12;
+
+    pub fn uses(self, category: u16) -> bool {
+        self.0 & category == category
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -87,6 +116,14 @@ pub struct Container {
 }
 
 impl Fields<'_> {
+    pub(super) fn template_flags(&self) -> R<TemplateFlags> {
+        let Some(b) = self.get(b"ACBS") else {
+            return Ok(TemplateFlags::default());
+        };
+        size(b"ACBS", b, &[24])?;
+        Ok(TemplateFlags(word(b, 18)))
+    }
+
     // wbDefinitionsTES5.pas: CONT and NPC_ use wbCNTOs and wbCNTOsNoReach.
     pub(super) fn inventory(&self) -> R<Vec<InventoryEntry>> {
         let mut entries = Vec::new();

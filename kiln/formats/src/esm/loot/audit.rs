@@ -56,6 +56,7 @@ fn consumed(k: &Tag, t: &Tag) -> Option<Cardinality> {
         (b"CONT" | b"NPC_", b"CNTO") => Many,
         (b"CONT" | b"NPC_", b"COED") => Per(*b"CNTO"),
         (b"CONT" | b"NPC_", b"COCT") | (b"CONT", b"DATA" | b"SNAM" | b"QNAM") => One,
+        (b"NPC_", b"ACBS" | b"TPLT") => One,
         (b"NPC_", b"SNAM") | (b"FLST", b"LNAM") | (b"FACT", b"XNAM" | b"RNAM") => Many,
         (b"FACT", b"MNAM" | b"FNAM" | b"INAM") => Per(*b"RNAM"),
         (
@@ -101,10 +102,8 @@ fn ignored(k: &Tag, t: &Tag) -> Option<Cardinality> {
         | (b"WEAP", b"MOD3" | b"MO3T" | b"NNAM" | b"VNAM") => One,
         // Display descriptions and short names; the book reader consumes its text.
         (b"ARMO" | b"WEAP" | b"AMMO" | b"SCRL" | b"ALCH", b"DESC") | (b"AMMO", b"ONAM") => One,
-        // Body template, faction crime and actor inheritance.
-        (b"ARMO", b"BODT" | b"BOD2" | b"EAMT")
-        | (b"FACT", b"CRVA")
-        | (b"NPC_", b"ACBS" | b"TPLT") => One,
+        // Body template and faction crime.
+        (b"ARMO", b"BODT" | b"BOD2" | b"EAMT") | (b"FACT", b"CRVA") => One,
         // Actor appearance, packages, combat, spells, sounds, death items and outfits.
         (
             b"NPC_",

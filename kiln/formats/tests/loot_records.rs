@@ -539,6 +539,46 @@ fn weapon_dnam_keeps_both_flag_words_and_the_signed_skill() {
 }
 
 #[test]
+fn actor_template_categories_and_links_survive_a_cyclic_nested_list() {
+    let mut acbs = [0; 24];
+    acbs[18..20]
+        .copy_from_slice(&(TemplateFlags::INVENTORY | TemplateFlags::FACTIONS).to_le_bytes());
+    let actor = record(
+        b"NPC_",
+        0,
+        RAW,
+        &[
+            field(b"ACBS", &acbs),
+            field(b"TPLT", &(RAW + 1).to_le_bytes()),
+        ]
+        .concat(),
+    );
+    let nested = record(
+        b"LVLN",
+        0,
+        RAW + 1,
+        &[lvlo(RAW, 1, 1), lvlo(RAW + 2, 1, 1)].concat(),
+    );
+    let ix = index(
+        b"LVLN",
+        &lvlo(RAW, 1, 1),
+        &[actor, nested, record(b"NPC_", 0, RAW + 2, &[])].concat(),
+    );
+    let LootKind::Actor {
+        template_flags,
+        template,
+        ..
+    } = read(&ix, GLOBAL).unwrap().kind
+    else {
+        panic!()
+    };
+    assert!(template_flags.uses(TemplateFlags::FACTIONS | TemplateFlags::INVENTORY));
+    assert!(!template_flags.uses(TemplateFlags::TRAITS));
+    assert_eq!(template, Some(GLOBAL + 1));
+    assert_eq!(outcomes(&ix, 0x900).unwrap(), [GLOBAL + 2]);
+}
+
+#[test]
 fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
     let fields = [
         field(b"RNAM", &[0; 4]),
