@@ -2,6 +2,14 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Name a reference by its records, never by when it loaded
+
+One `RefId` names a character, container, door or marker for a session. A placed reference takes the session FormID the load order gives it. One made while playing takes a serial from a counter that is saved simulation state and advances only on a tick. Sorting, tie-breaks and each reference's random seed follow the id, so the order cells stream in can't change a result, and two machines agree when they run the same load order. A save writes the source game, owning plugin and local number, as it already does for places and items. The id covers every reference because quests name doors and markers and create items: of the Golden Claw's seventeen aliases ten are forced references, three are unique actors, two are made inside Arvel's inventory, one is found by type in a location and one is the location. The installed order has no record for reference 000014, the player, so the actor store adds the player itself. Not chosen: a slot handed out as actors load, which would tie results to load timing, and a hash of plugin name and number, where a collision would be a failure built into the design.
+
+## 2026-11-27 — A compiled script is the unit a reader keeps or refuses
+
+A Papyrus instruction's width isn't stored, so an unknown opcode or value type can't be skipped. The reader reports the function, instruction and byte position, and the probe goes on to the next script. Trailing bytes and debug rows are kept as written. Debug state labels aren't trusted: 733 function bodies in named states have their line table filed under the empty state, so lines are never reassigned by a length match. Jumps count instructions from the jump itself, and a jump to the end of a function is a return (11,109 of the install's 39,570 jumps). Names resolve through the parent chain: 1,144 operands name an ancestor's property variable. A Fable review rebuilt all 14,302 installed scripts byte for byte from the reader's types, so nothing is dropped.
+
 ## 2026-11-27 — Keep the clock when the resident’s schedule changes
 
 The save’s tick drives both the time of day and Embry’s position. Cold load and F9 retain it and sample the current schedule if the actor or package changed. A missing resident row starts at the configured hour.
