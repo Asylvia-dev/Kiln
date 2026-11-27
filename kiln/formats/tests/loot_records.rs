@@ -426,6 +426,38 @@ fn item_layouts_read_named_fields_and_resolve_only_form_unions() {
     ));
 }
 #[test]
+fn outcome_walk_terminates_on_self_and_mutual_cycles_and_keeps_distinct_leaves() {
+    let leaf1 = RAW + 1;
+    let leaf2 = RAW + 2;
+    let nested = record(
+        b"LVLI",
+        0,
+        RAW,
+        &[lvlo(0x900, 1, 1), lvlo(leaf1, 50, 2), lvlo(leaf2, 99, 1)].concat(),
+    );
+    let tree = [
+        nested,
+        record(b"MISC", 0, leaf1, &[]),
+        record(b"BOOK", 0, leaf2, &[]),
+    ]
+    .concat();
+    let entries = [
+        lvlo(0x900, 1, 1),
+        lvlo(0, 1, 1),
+        lvlo(RAW, 99, 1),
+        lvlo(leaf1, 1, 3),
+        lvlo(RAW, 7, 1),
+    ]
+    .concat();
+    let ix = index(b"LVLI", &entries, &tree);
+    assert_eq!(outcomes(&ix, 0x900).unwrap(), [GLOBAL + 1, GLOBAL + 2]);
+    assert!(outcomes(&ix, GLOBAL + 1).is_err());
+    assert!(outcomes(&index(b"LVLN", &lvlo(RAW, 1, 1), &[]), 0x900).is_err());
+    assert!(outcomes(&index(b"LVLN", &lvlo(0x900, 1, 1), &[]), 0x900)
+        .unwrap()
+        .is_empty());
+}
+#[test]
 fn short_fields_inconsistent_counts_and_partial_tails_fail() {
     for b in [
         field(b"LVLO", &[0; 11]),

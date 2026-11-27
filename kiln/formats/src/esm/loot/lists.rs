@@ -1,4 +1,43 @@
 use super::*;
+use std::collections::HashSet;
+
+/// Each distinct concrete form reachable from an LVLI/LVLN, in first-entry DFS
+/// order. Lists, shared sublists and leaves are visited at most once. A null entry
+/// yields nothing. Levels, counts and chance remain available on the source list.
+pub fn outcomes(ix: &MergedIndex, root: u32) -> R<Vec<u32>> {
+    let mut stack = vec![root];
+    let mut visited = HashSet::new();
+    let mut leaves = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let rec = ix
+            .get(id)
+            .filter(|r| r.header.flags & REC_DELETED == 0)
+            .ok_or_else(|| {
+                EsmError(format!(
+                    "list {root:08X} reaches missing or deleted form {id:08X}"
+                ))
+            })?;
+        if matches!(&rec.header.tag, b"LVLI" | b"LVLN") {
+            let LootKind::Leveled(list) = read(ix, id)?.kind else {
+                unreachable!()
+            };
+            stack.extend(
+                list.entries
+                    .into_iter()
+                    .rev()
+                    .filter_map(|entry| entry.form),
+            );
+        } else if id == root {
+            return Err(EsmError(format!("{root:08X} is not a leveled list")));
+        } else {
+            leaves.push(id);
+        }
+    }
+    Ok(leaves)
+}
 
 #[derive(Debug, PartialEq)]
 pub enum OwnerRequirement {
