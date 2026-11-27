@@ -17,7 +17,7 @@ enum Row {
     Entry(u16, u32, u16),
     Container,
     Stack(u32, i32),
-    Lock(u8, u32, u8),
+    Lock(loot::LockLevel, u32, u8),
 }
 
 fn form(name: &str) -> R<u32> {
@@ -69,7 +69,7 @@ fn survey(path: &str) -> R<BTreeMap<u32, Vec<Row>>> {
             ["LOCK", _, id, lv, k, fl] => (
                 form(id)?,
                 Row::Lock(
-                    value(lv, "level=")?.parse()?,
+                    value(lv, "level=")?.parse::<u8>()?.into(),
                     form(&value(k, "key=")?)?,
                     value(fl, "flags=")?.parse()?,
                 ),
@@ -95,7 +95,7 @@ fn rows(tag: [u8; 4], kind: &LootKind) -> Vec<Row> {
         LootKind::Leveled(l) => std::iter::once(Row::List(
             tag,
             l.chance_none,
-            l.flags,
+            l.flags.0,
             l.global.unwrap_or(0),
         ))
         .chain(
@@ -114,7 +114,7 @@ fn rows(tag: [u8; 4], kind: &LootKind) -> Vec<Row> {
         LootKind::Placed(p) => p
             .lock
             .iter()
-            .map(|l| Row::Lock(l.level, l.key.unwrap_or(0), l.flags))
+            .map(|l| Row::Lock(l.level, l.key.unwrap_or(0), l.flags.0))
             .collect(),
         _ => Vec::new(),
     }

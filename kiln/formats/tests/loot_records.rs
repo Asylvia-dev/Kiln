@@ -62,7 +62,7 @@ fn leveled_entries_keep_order_nulls_and_owner_dependent_extra() {
             panic!()
         };
         assert_eq!(
-            (list.chance_none, list.flags, list.global),
+            (list.chance_none, list.flags.0, list.global),
             (18, 3, Some(GLOBAL))
         );
         assert_eq!(
@@ -196,6 +196,7 @@ fn groupings_keep_forms_separate_from_numbers_and_text_ids() {
         f.ranks[0].male_title,
         Some(Text::Localized {
             contributor: 1,
+            table: Table::Strings,
             id: RAW
         })
     );
@@ -220,9 +221,9 @@ fn locks_keep_absence_distinct_from_a_keyless_lock() {
         assert_eq!(
             p.lock,
             Some(Lock {
-                level: 255,
+                level: LockLevel::NeedsKey,
                 key: Some(GLOBAL),
-                flags: 4
+                flags: LockFlags(4)
             })
         );
     }
@@ -382,13 +383,14 @@ fn item_layouts_read_named_fields_and_resolve_only_form_unions() {
             panic!()
         };
         assert_eq!(
-            (t, kind, flags, text),
+            (t, kind, flags.0, text),
             (
                 teaches,
                 255,
                 flag,
                 Some(Text::Localized {
                     contributor: 1,
+                    table: Table::DlStrings,
                     id: RAW
                 })
             )
@@ -706,6 +708,71 @@ fn reference_owner_overrides_the_winning_cells_owner_and_rank() {
             }
         );
     }
+}
+
+#[test]
+fn lock_levels_flags_and_book_string_tables_remain_distinguishable() {
+    for (raw, level) in [
+        (1, LockLevel::Novice),
+        (25, LockLevel::Apprentice),
+        (50, LockLevel::Adept),
+        (75, LockLevel::Expert),
+        (100, LockLevel::Master),
+        (255, LockLevel::NeedsKey),
+        (42, LockLevel::Other(42)),
+    ] {
+        assert_eq!(LockLevel::from(raw), level);
+    }
+    for b in [0, 1, 2, 4, 8, 0xf0, 0xff] {
+        assert_eq!(LockFlags(b).leveled(), b & 4 != 0);
+        let f = LeveledFlags(b);
+        assert_eq!(
+            [
+                f.all_levels_at_or_below_player(),
+                f.calculate_for_each_item(),
+                f.use_all(),
+                f.special_loot()
+            ],
+            [1, 2, 4, 8].map(|bit| b & bit != 0)
+        );
+        let f = BookFlags(b);
+        assert_eq!(
+            [
+                f.teaches_skill(),
+                f.cannot_be_taken(),
+                f.teaches_spell(),
+                f.has_been_read()
+            ],
+            [1, 2, 4, 8].map(|bit| b & bit != 0)
+        );
+    }
+    let fields = [
+        field(b"FULL", &RAW.to_le_bytes()),
+        field(b"DESC", &RAW.to_le_bytes()),
+        field(b"CNAM", &RAW.to_le_bytes()),
+        field(b"DATA", &[0; 16]),
+    ]
+    .concat();
+    let r = read(&index(b"BOOK", &fields, &[]), 0x900).unwrap();
+    let localized = |table| {
+        Some(Text::Localized {
+            contributor: 1,
+            id: RAW,
+            table,
+        })
+    };
+    assert_eq!(r.name, localized(Table::Strings));
+    let LootKind::Item(Item {
+        details: ItemDetails::Book {
+            text, description, ..
+        },
+        ..
+    }) = r.kind
+    else {
+        panic!()
+    };
+    assert_eq!(text, localized(Table::DlStrings));
+    assert_eq!(text, description);
 }
 
 #[test]

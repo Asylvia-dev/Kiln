@@ -20,9 +20,21 @@ use std::cell::RefCell;
 pub type Link = Option<u32>;
 type R<T> = Result<T, EsmError>;
 
+/// Supplier-local table containing a localized field's string ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Table {
+    Strings,
+    DlStrings,
+    IlStrings,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Text {
-    Localized { contributor: usize, id: u32 },
+    Localized {
+        contributor: usize,
+        table: Table,
+        id: u32,
+    },
     Inline(Vec<u8>),
 }
 
@@ -36,6 +48,9 @@ pub struct RawField {
 
 /// A model, destruction, art, impact or sound link. The subrecord index and byte
 /// offset distinguish repeated textures and the two links in a destruction stage.
+/// Alternate textures target TXST. DSTD offsets 8/12 target EXPL/DEBR.
+/// BIDS and WEAP INAM target IPDS, BAMT targets MATT, EFSD targets EFSH,
+/// WEAP WNAM targets STAT and its sound fields target SNDR. SCRL MDOB carries a menu display object.
 #[derive(Debug, PartialEq)]
 pub struct SupportingLink {
     pub tag: [u8; 4],
@@ -51,6 +66,7 @@ pub struct LootRecord {
     pub supporting_links: Vec<SupportingLink>,
     pub editor_id: Option<String>,
     pub name: Option<Text>,
+    /// KWDA entries target KYWD.
     pub keywords: Vec<Link>,
     /// In file order, so the quest readers can recover script and condition groups.
     pub raw: Vec<RawField>,
@@ -144,10 +160,11 @@ impl Fields<'_> {
             .map(|b| exact(tag, b).map(|[v]| v))
             .transpose()
     }
-    fn text(&self, tag: &[u8; 4], b: &[u8]) -> R<Text> {
+    fn text(&self, tag: &[u8; 4], b: &[u8], table: Table) -> R<Text> {
         if self.ix.order().plugins()[self.rec.contributor].header.flags & 0x80 != 0 {
             Ok(Text::Localized {
                 contributor: self.rec.contributor,
+                table,
                 id: u32::from_le_bytes(exact(tag, b)?),
             })
         } else {
@@ -287,7 +304,7 @@ impl Fields<'_> {
             supporting_links: self.supporting_links()?,
             name: self
                 .get(b"FULL")
-                .map(|b| self.text(b"FULL", b))
+                .map(|b| self.text(b"FULL", b, Table::Strings))
                 .transpose()?,
             raw,
             kind,

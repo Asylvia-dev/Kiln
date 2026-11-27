@@ -81,6 +81,7 @@ impl TemplateFlags {
 
 #[derive(Debug, PartialEq)]
 pub enum OwnerRequirement {
+    /// GLOB requirement for an NPC_ owner.
     Global(Link),
     Rank(i32),
     /// The union is unused when the owner is null.
@@ -91,6 +92,7 @@ pub enum OwnerRequirement {
 
 #[derive(Debug, PartialEq)]
 pub struct EntryExtra {
+    /// Normally NPC_ or FACT. Unexpected owner types are reported.
     pub owner: Link,
     pub requirement: OwnerRequirement,
     pub condition: f32,
@@ -99,15 +101,35 @@ pub struct EntryExtra {
 #[derive(Debug, PartialEq)]
 pub struct LeveledEntry {
     pub level: u16,
+    /// LVLN entries reference NPC_ or LVLN. LVLI entries reference items or another LVLI.
     pub form: Link,
     pub count: u16,
     pub extra: Option<EntryExtra>,
 }
 
+/// LVLF flags. The use-all and special-loot bits are defined for LVLI.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct LeveledFlags(pub u8);
+impl LeveledFlags {
+    pub fn all_levels_at_or_below_player(self) -> bool {
+        self.0 & 1 != 0
+    }
+    pub fn calculate_for_each_item(self) -> bool {
+        self.0 & 2 != 0
+    }
+    pub fn use_all(self) -> bool {
+        self.0 & 4 != 0
+    }
+    pub fn special_loot(self) -> bool {
+        self.0 & 8 != 0
+    }
+}
+
 #[derive(Debug)]
 pub struct LeveledList {
     pub chance_none: u8,
-    pub flags: u8,
+    pub flags: LeveledFlags,
+    /// GLOB.
     pub global: Link,
     pub entries: Vec<LeveledEntry>,
 }
@@ -123,7 +145,9 @@ pub struct InventoryEntry {
 pub struct Container {
     pub flags: u8,
     pub weight: f32,
+    /// SNDR.
     pub open_sound: Link,
+    /// SNDR.
     pub close_sound: Link,
     pub inventory: Vec<InventoryEntry>,
 }
@@ -272,7 +296,7 @@ impl Fields<'_> {
         })?;
         Ok(LeveledList {
             chance_none: self.byte(b"LVLD")?.unwrap_or(0),
-            flags: self.byte(b"LVLF")?.unwrap_or(0),
+            flags: LeveledFlags(self.byte(b"LVLF")?.unwrap_or(0)),
             global: self.form(b"LVLG")?,
             entries,
         })

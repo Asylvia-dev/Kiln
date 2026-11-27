@@ -5,12 +5,34 @@ pub struct Item {
     /// Stored value, before any game-side valuation or enchantment calculation.
     pub value: i64,
     pub weight: Option<f32>,
+    /// SNDR.
     pub pickup_sound: Link,
+    /// SNDR.
     pub drop_sound: Link,
+    /// ENCH.
     pub enchantment: Link,
+    /// EQUP.
     pub equip_type: Link,
     pub effects: Vec<ItemEffect>,
     pub details: ItemDetails,
+}
+
+/// BOOK DATA flags. Keep the original byte, including unknown bits.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct BookFlags(pub u8);
+impl BookFlags {
+    pub fn teaches_skill(self) -> bool {
+        self.0 & 1 != 0
+    }
+    pub fn cannot_be_taken(self) -> bool {
+        self.0 & 2 != 0
+    }
+    pub fn teaches_spell(self) -> bool {
+        self.0 & 4 != 0
+    }
+    pub fn has_been_read(self) -> bool {
+        self.0 & 8 != 0
+    }
 }
 
 #[derive(Debug)]
@@ -22,17 +44,22 @@ pub enum ItemDetails {
         damage: u16,
         enchantment_capacity: Option<u16>,
         critical: Option<Critical>,
+        /// WEAP.
         template: Link,
     },
     Armor {
         body: Option<ArmorBody>,
         enchantment_capacity: Option<u16>,
         rating_hundredths: i32,
+        /// ARMA entries.
         armature: Vec<Link>,
+        /// RACE.
         race: Link,
+        /// ARMO.
         template: Link,
     },
     Ammo {
+        /// PROJ.
         projectile: Link,
         flags: u32,
         damage: f32,
@@ -41,6 +68,7 @@ pub enum ItemDetails {
         flags: u32,
         addiction: Link,
         addiction_chance: f32,
+        /// SNDR.
         consume_sound: Link,
     },
     Ingredient {
@@ -48,11 +76,12 @@ pub enum ItemDetails {
         flags: u32,
     },
     Book {
-        flags: u8,
+        flags: BookFlags,
         kind: u8,
         teaches: Teaches,
         text: Option<Text>,
         description: Option<Text>,
+        /// STAT.
         inventory_art: Link,
     },
     Scroll {
@@ -64,11 +93,13 @@ pub enum ItemDetails {
         delivery: u32,
         cast_duration: f32,
         range: f32,
+        /// PERK.
         half_cost_perk: Link,
     },
     SoulGem {
         soul: u8,
         capacity: u8,
+        /// SLGM.
         linked_gem: Link,
         can_hold_npc_soul: bool,
     },
@@ -108,6 +139,7 @@ pub struct Critical {
     pub damage: u16,
     pub multiplier: f32,
     pub on_death: bool,
+    /// SPEL.
     pub effect: Link,
 }
 
@@ -115,6 +147,7 @@ pub struct Critical {
 pub enum Teaches {
     Nothing,
     Skill(i32),
+    /// SPEL.
     Spell(Link),
 }
 
@@ -122,6 +155,7 @@ pub enum Teaches {
 pub struct ItemEffect {
     /// EFID's index in the subrecord stream locates this effect's raw CTDA/CIS fields.
     pub subrecord: usize,
+    /// MGEF.
     pub effect: Link,
     pub magnitude: f32,
     pub area: u32,
@@ -254,19 +288,25 @@ impl Fields<'_> {
             }
             b"BOOK" => {
                 size(b"DATA", b, &[16])?;
-                let teaches = if b[0] & 1 != 0 {
+                let flags = BookFlags(b[0]);
+                let teaches = if flags.teaches_skill() {
                     Teaches::Skill(num(b, 4) as i32)
-                } else if b[0] & 4 != 0 {
+                } else if flags.teaches_spell() {
                     Teaches::Spell(self.link(num(b, 4))?)
                 } else {
                     Teaches::Nothing
                 };
-                let text = |tag| self.get(tag).map(|v| self.text(tag, v)).transpose();
+                // Mutagen Skyrim Book.xml assigns both DESC and CNAM to DLSTRINGS.
+                let text = |tag| {
+                    self.get(tag)
+                        .map(|v| self.text(tag, v, Table::DlStrings))
+                        .transpose()
+                };
                 (
                     i64::from(num(b, 8)),
                     Some(float(b, 12)),
                     ItemDetails::Book {
-                        flags: b[0],
+                        flags,
                         kind: b[1],
                         teaches,
                         text: text(b"DESC")?,

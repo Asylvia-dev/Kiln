@@ -5,11 +5,13 @@ use super::*;
 
 #[derive(Debug, PartialEq)]
 pub struct Membership {
+    /// FACT.
     pub faction: Link,
     pub rank: i8,
 }
 #[derive(Debug, PartialEq)]
 pub struct Relation {
+    /// FACT or RACE.
     pub faction_or_race: Link,
     pub modifier: i32,
     pub reaction: u32,
@@ -32,6 +34,7 @@ pub struct VendorHours {
 }
 #[derive(Debug, PartialEq)]
 pub enum LocationValue {
+    /// PLVD kind 1 targets CELL, kind 6 targets KYWD. Kinds 0 and 4 accept multiple types.
     Form(Link),
     Number(i32),
 }
@@ -47,15 +50,23 @@ pub struct Faction {
     pub crime: Option<CrimeValues>,
     pub ranks: Vec<Rank>,
     pub relations: Vec<Relation>,
+    /// FLST.
     pub buy_sell_list: Link,
+    /// REFR.
     pub merchant_container: Link,
     pub vendor_hours: Option<VendorHours>,
     pub vendor_location: Option<VendorLocation>,
+    /// REFR.
     pub jail: Link,
+    /// REFR.
     pub follower_wait: Link,
+    /// REFR.
     pub stolen_goods: Link,
+    /// REFR.
     pub player_inventory: Link,
+    /// FLST.
     pub crime_factions: Link,
+    /// OTFT.
     pub jail_outfit: Link,
 }
 /// FACT CRVA. Historical records may end after the base fines or any complete suffix field.
@@ -79,11 +90,45 @@ pub struct Global {
     pub value: f32,
     pub constant: bool,
 }
+/// Named XLOC levels in wbDefinitionsTES5.pas. Other authored values remain lossless.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum LockLevel {
+    Novice,
+    Apprentice,
+    Adept,
+    Expert,
+    Master,
+    NeedsKey,
+    Other(u8),
+}
+impl From<u8> for LockLevel {
+    fn from(raw: u8) -> Self {
+        match raw {
+            1 => Self::Novice,
+            25 => Self::Apprentice,
+            50 => Self::Adept,
+            75 => Self::Expert,
+            100 => Self::Master,
+            255 => Self::NeedsKey,
+            n => Self::Other(n),
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct LockFlags(pub u8);
+impl LockFlags {
+    pub fn leveled(self) -> bool {
+        self.0 & 4 != 0
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Lock {
-    pub level: u8,
+    pub level: LockLevel,
+    /// KEYM.
     pub key: Link,
-    pub flags: u8,
+    pub flags: LockFlags,
 }
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
@@ -98,6 +143,7 @@ pub struct Placed {
     /// Enclosing winning placement's CELL, from its contributor's group labels.
     pub cell: Link,
     pub lock: Option<Lock>,
+    /// Direct XOWN (NPC_ or FACT).
     pub owner: Link,
     pub faction_rank: Option<i32>,
 }
@@ -193,9 +239,9 @@ impl Fields<'_> {
             .map(|b| -> R<Lock> {
                 size(b"XLOC", b, &[9, 12, 20])?;
                 Ok(Lock {
-                    level: b[0],
+                    level: b[0].into(),
                     key: self.link(num(b, 4))?,
-                    flags: b[8],
+                    flags: LockFlags(b[8]),
                 })
             })
             .transpose()?;
@@ -261,8 +307,8 @@ impl Fields<'_> {
                         .last_mut()
                         .ok_or_else(|| EsmError(format!("{} before RNAM", latin1(tag))))?;
                     match tag {
-                        b"MNAM" => rank.male_title = Some(self.text(tag, b)?),
-                        b"FNAM" => rank.female_title = Some(self.text(tag, b)?),
+                        b"MNAM" => rank.male_title = Some(self.text(tag, b, Table::Strings)?),
+                        b"FNAM" => rank.female_title = Some(self.text(tag, b, Table::Strings)?),
                         _ => rank.insignia = Some(latin1(b)),
                     }
                 }
