@@ -1,7 +1,7 @@
 //! Exercise ordinary Trader activation and saves, with simulation time advanced in batches.
 use super::*;
 use crate::gpu::Camera;
-use crate::App;
+use crate::{App, Game, Gpu};
 use glam::{Vec2, Vec3};
 use kiln_core::rng::Rng;
 use kiln_core::player::Ground;
@@ -49,34 +49,27 @@ fn replay(life: &Life) -> Result<u64> {
 }
 
 impl App {
-    fn npc_wait(&mut self, hour: u8, minute: u8) {
-        let r = self.resident.as_mut().unwrap();
-        let target = tick_at(hour, minute).unwrap();
-        let delta = (target + DAILY_TICKS - r.tick % DAILY_TICKS) % DAILY_TICKS;
-        r.advance(delta, self.visits.as_ref().unwrap().save.place, self.body.feet(1.0), None);
-    }
-
     fn leave_trader_charged(&mut self) -> Result<()> {
         use crate::KeyCode;
         use winit::event::{ElementState, MouseButton};
 
-        let clock = self.resident.as_ref().unwrap().snapshot();
-        check(self.spell_key(KeyCode::KeyM) && self.magic.as_ref().unwrap().book.open, "spellmaker did not open")?;
+        let clock = self.game.resident.as_ref().unwrap().snapshot();
+        check(self.spell_key(KeyCode::KeyM) && self.game.magic.as_ref().unwrap().book.open, "spellmaker did not open")?;
         self.update(3.0 * crate::DT);
-        check(self.resident.as_ref().unwrap().snapshot() == clock, "spellmaker advanced the resident clock")?;
+        check(self.game.resident.as_ref().unwrap().snapshot() == clock, "spellmaker advanced the resident clock")?;
         self.spell_key(KeyCode::KeyM);
         self.spell_key(KeyCode::Digit2);
-        let magic = self.magic.as_ref().unwrap();
+        let magic = self.game.magic.as_ref().unwrap();
         let mana = magic.cast.caster.magicka;
         let ticks = magic.book.composed.charge_ticks();
         self.hand_button(MouseButton::Right, ElementState::Pressed);
         for _ in 0..ticks { self.update(crate::DT); }
-        check(self.magic.as_ref().unwrap().cast.caster.hands[0].charge() == Some(ticks), "spell did not charge in the Trader")?;
+        check(self.game.magic.as_ref().unwrap().cast.caster.hands[0].charge() == Some(ticks), "spell did not charge in the Trader")?;
 
         self.walk_and_use(0x133e9, false)?;
         self.hand_button(MouseButton::Right, ElementState::Released);
         self.update(crate::DT);
-        let cast = &self.magic.as_ref().unwrap().cast;
+        let cast = &self.game.magic.as_ref().unwrap().cast;
         check(cast.caster.hands[0].charge().is_none() && cast.bolts.is_empty() && cast.bursts.is_empty()
             && cast.caster.magicka == mana, "releasing a charge from the Trader fired or spent magicka in Riverwood")?;
         println!("PASS spellmaker paused the resident clock and the Trader exit cancelled the held charge without spending magicka");
@@ -84,8 +77,8 @@ impl App {
     }
 
     pub(crate) fn npc_day(&mut self) -> Result<()> {
-        let r = self.resident.as_mut().ok_or("missing scheduled resident")?;
-        let rebuilt = Life::read(self.files.as_ref().unwrap(), self.visits.as_ref().unwrap())?;
+        let r = self.game.resident.as_mut().ok_or("missing scheduled resident")?;
+        let rebuilt = Life::read(self.game.files.as_ref().unwrap(), self.game.visits.as_ref().unwrap())?;
         let seed = 0x3550c;
         let hash = replay(&r.life)?;
         check(hash == replay(&rebuilt)?, "rebuilt daily trace differs bitwise")?;
@@ -105,7 +98,7 @@ impl App {
             }
         }
         println!("PASS two independent installed days, 259200 surface samples each, seed {seed:08x}, hash {hash:016x}");
-        let inn = self.files.as_ref().unwrap().load_interior(INN, &Default::default())?;
+        let inn = self.game.files.as_ref().unwrap().load_interior(INN, &Default::default())?;
         let inn_collision = crate::Collision::build(&inn);
         drop(inn);
         // Independent Skyrim.esm/NIF survey, in native Z-up units. The two seat
@@ -149,30 +142,30 @@ impl App {
             println!("PASS {h:02}:{min:02} {} at {:06x}, marker error {error:.3} m", rebuilt.package(id).editor_id, m.form);
         }
 
-        self.npc_wait(6, 30);
+        self.game.npc_wait(6, 30);
         self.walk_waypoint(Vec2::new(312.8, 640.2), "around the bandit toward the Trader")?;
         self.walk_and_use(0x1341f, true)?;
-        check(self.snapshot().place == Place::interior(TRADER), "Trader entry failed")?;
-        self.npc_wait(8, 0);
+        check(self.game.snapshot().place == Place::interior(TRADER), "Trader entry failed")?;
+        self.game.npc_wait(8, 0);
         // Save during the morning walk. Reload through the F9 path after he has arrived.
-        let r = self.resident.as_mut().unwrap();
-        r.advance(20, Place::interior(TRADER), self.body.feet(1.0), None);
-        let saved = self.snapshot();
+        let r = self.game.resident.as_mut().unwrap();
+        r.advance(20, Place::interior(TRADER), self.game.body.feet(1.0), None);
+        let saved = self.game.snapshot();
         let tick = saved.resident.unwrap().tick;
         let expected = rebuilt.schedule.sample(tick);
-        check(expected.travelling && !self.resident.as_ref().unwrap().active, "resident should be walking off-screen")?;
+        check(expected.travelling && !self.game.resident.as_ref().unwrap().active, "resident should be walking off-screen")?;
         let slot = saved.write_trip()?;
         let result = (|| -> Result<()> {
-            self.npc_wait(13, 0);
+            self.game.npc_wait(13, 0);
             self.visit_slot(crate::KeyCode::F9, &slot)?;
-            let r = self.resident.as_ref().unwrap();
+            let r = self.game.resident.as_ref().unwrap();
             check(r.snapshot() == saved.resident.unwrap() && r.life.schedule.sample(r.tick) == expected && !r.active, "F9 lost mid-walk state")?;
-            self.npc_wait(12, 0);
-            check(!self.resident.as_ref().unwrap().active, "physical actor active in Trader")?;
+            self.game.npc_wait(12, 0);
+            check(!self.game.resident.as_ref().unwrap().active, "physical actor active in Trader")?;
             self.leave_trader_charged()?;
-            let r = self.resident.as_ref().unwrap();
+            let r = self.game.resident.as_ref().unwrap();
             let p = r.life.schedule.sample(r.tick);
-            check(self.snapshot().place == Place::world(WORLD) && r.active && p == rebuilt.schedule.sample(r.tick)
+            check(self.game.snapshot().place == Place::world(WORLD) && r.active && p == rebuilt.schedule.sample(r.tick)
                 && p.package == 0x8b827 && !p.travelling, "resident failed to materialize on schedule after Trader exit")?;
             println!("PASS Trader E entry, off-screen morning walk, F9 mid-leg, four game hours indoors and E exit to daytime marker");
             Ok(())
@@ -181,27 +174,27 @@ impl App {
         result?;
 
         // Physical capsule must be at the actual actor's location after materialization.
-        let r = self.resident.as_mut().unwrap();
+        let r = self.game.resident.as_mut().unwrap();
         let feet = nav::from_nav(r.life.schedule.sample(r.tick).waypoint.pos);
         check(r.ray(feet + Vec3::Y * 1.08 + Vec3::Z * 1.5, Vec3::NEG_Z, 2.0).is_some(), "daytime actor has no torso at marker")?;
         r.advance(1800, Place::world(WORLD), feet + Vec3::X * 200.0, None);
         check(!r.active && r.ray(feet + Vec3::Y, Vec3::Z, 2.0).is_none(), "far exterior actor remained physical")?;
-        r.advance(1, Place::world(WORLD), self.body.feet(1.0), Some((&self.ground, &self.tune.value)));
+        r.advance(1, Place::world(WORLD), self.game.body.feet(1.0), Some((&self.game.ground, &self.game.tune.value)));
         check(r.active && r.life.schedule.sample(r.tick) == rebuilt.schedule.sample(r.tick), "return from distant exterior lost the route")?;
         println!("PASS same-world distance disables physical occupancy and return restores it on schedule");
         if let Some(path) = self.shot_path.clone() {
-            for _ in 0..72 { self.resident_tick(); }
-            self.resident_shot(Path::new(&path))?;
+            for _ in 0..72 { self.game.resident_tick(); }
+            self.game.resident_shot(&mut self.state.as_mut().unwrap().gpu, Path::new(&path))?;
         }
-        let visits = self.visits.as_ref().unwrap();
-        let (mut inn, _) = visits.use_target(0x13424, self.body.feet(1.0), self.cam.yaw)?;
-        inn.resident = self.snapshot().resident;
+        let visits = self.game.visits.as_ref().unwrap();
+        let (mut inn, _) = visits.use_target(0x13424, self.game.body.feet(1.0), self.game.cam.yaw)?;
+        inn.resident = self.game.snapshot().resident;
         self.restore(inn)?;
-        check(self.snapshot().place == Place::interior(INN), "wrong inn for breakfast")?;
-        self.npc_wait(7, 30);
+        check(self.game.snapshot().place == Place::interior(INN), "wrong inn for breakfast")?;
+        self.game.npc_wait(7, 30);
         let bite = (0..900).find(|_| {
-            self.resident_tick();
-            let r = self.resident.as_ref().unwrap();
+            self.game.resident_tick();
+            let r = self.game.resident.as_ref().unwrap();
             r.life.pose(r.life.schedule.sample(r.tick)).2.at_bite()
         });
         check(bite.is_some(), "seated meal never reached its bite event")?;
@@ -209,12 +202,21 @@ impl App {
         if let Some(path) = &self.shot_path {
             let path = Path::new(path);
             let second = path.with_file_name(format!("{}-breakfast.png", path.file_stem().ok_or("invalid shot path")?.to_string_lossy()));
-            self.resident_shot(&second)?;
+            self.game.resident_shot(&mut self.state.as_mut().unwrap().gpu, &second)?;
         }
         Ok(())
     }
+}
 
-    fn resident_shot(&self, out: &Path) -> Result<()> {
+impl Game {
+    fn npc_wait(&mut self, hour: u8, minute: u8) {
+        let r = self.resident.as_mut().unwrap();
+        let target = tick_at(hour, minute).unwrap();
+        let delta = (target + DAILY_TICKS - r.tick % DAILY_TICKS) % DAILY_TICKS;
+        r.advance(delta, self.visits.as_ref().unwrap().save.place, self.body.feet(1.0), None);
+    }
+
+    fn resident_shot(&self, gpu: &mut Gpu, out: &Path) -> Result<()> {
         let r = self.resident.as_ref().unwrap();
         check(r.active, "cannot photograph an absent resident")?;
         let (feet, yaw, activity) = r.life.pose(r.life.schedule.sample(r.tick));
@@ -232,7 +234,7 @@ impl App {
             }
             if distance >= 3.0 { break; }
         }
-        let gpu = &self.state.as_ref().unwrap().gpu;
+
         // The detached proof camera has no first-person arms. The resident uses
         // the same GPU parts and draw call used in ordinary play.
         let visibility = gpu.dynamic_visibility();

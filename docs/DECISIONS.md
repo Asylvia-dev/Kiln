@@ -10,6 +10,10 @@ A plugin's HEDR and master list determine how to read its self-slot object numbe
 
 The merged index owns the small plugin naming and master tables. Keeping them with the winning headers lets a worker resolve links after discovery returns and lets saves recover the owning plugin from a full or light slot. The snapshot also retains immutable plugin bytes and shares each plugin by filename through an Arc so the game can reuse its 250 MiB Skyrim master. A file lock per plugin made sixteen-thread placement reads take 24.65 ms across 1,000 populated cells. Shared bytes reduced that to 0.66 ms on the same records.
 
+## 2026-11-26 — The session owns the commands consumed by simulation
+
+Game owns queued jumps, shoves and resets alongside the bodies they affect. App turns raw keyboard and timed mouse gestures into those commands, owns the sound variation seed, and selects static preload during window setup. Scripted trips use the same session as play.
+
 ## 2026-11-26 — First spine wave: four changes a player can't see
 
 Each lane had to leave every result line of the gate unchanged, so the wave could land before anyone played the work under it.
