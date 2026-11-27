@@ -32,9 +32,17 @@ const DEFAULT_ARCHIVES: &[&str] = &[
     "Skyrim - Patch.bsa",
 ];
 
+/// The winning loose file or open archive, in the same view used by the reader.
+pub enum AssetSource<'a> {
+    Loose(PathBuf),
+    Archive(&'a Bsa),
+}
+
 /// Loose Data files over the archive list for one active plugin profile.
 pub struct Assets {
     data: PathBuf,
+    loose: HashSet<String>,
+    blocked_dirs: Vec<String>,
     pub archives: Archives,
     /// Archive candidates that could not be read, with the name and underlying error.
     pub issues: Vec<String>,
@@ -68,8 +76,11 @@ impl Archives {
             add(&format!("{stem}.bsa"));
             add(&format!("{stem} - Textures.bsa"));
         }
+        let mut loose = HashSet::new();
+        let mut blocked_dirs = Vec::new();
+        index_directory(&data, &data, &mut vec![data.clone()], &mut loose, &mut blocked_dirs)?;
         Ok(Assets {
-            data,
+            data, loose, blocked_dirs,
             archives: Archives { list },
             issues,
         })
@@ -87,9 +98,7 @@ fn windows_device(part: &str) -> bool {
         .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
 }
 
-/// Resolve a game-relative name on the host. Check components before passing them to
-/// the OS, and check the canonical target to contain junctions and symbolic links.
-fn data_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+fn loose_parts(name: &str) -> io::Result<Option<Vec<&str>>> {
     let mut parts = Vec::new();
     for part in name.split(['/', '\\']) {
         match part {
@@ -110,6 +119,12 @@ fn data_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     })) {
         return Ok(None);
     }
+    Ok(Some(parts))
+}
+
+/// Check the canonical target of every component, including junctions and symbolic links.
+fn data_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    let Some(parts) = loose_parts(name)? else { return Ok(None) };
     let mut path = root.to_owned();
     for part in parts {
         #[cfg(windows)]
@@ -145,26 +160,72 @@ fn data_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     Ok(fs::metadata(&path)?.is_file().then_some(path))
 }
 
+// Follow links inside Data, but never enumerate outside it or recurse into a cycle.
+fn index_directory(root: &Path, dir: &Path, ancestors: &mut Vec<PathBuf>,
+    loose: &mut HashSet<String>, blocked_dirs: &mut Vec<String>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let key = path.strip_prefix(root).unwrap().to_string_lossy().replace('/', "\\").to_lowercase();
+        if path.is_dir() {
+            let real = path.canonicalize()?;
+            if !real.starts_with(root) || ancestors.contains(&real) {
+                blocked_dirs.push(format!("{key}\\"));
+                continue;
+            }
+            ancestors.push(real);
+            index_directory(root, &path, ancestors, loose, blocked_dirs)?;
+            ancestors.pop();
+        } else {
+            loose.insert(key);
+        }
+    }
+    Ok(())
+}
+
 impl Assets {
-    pub fn contains(&self, path: &str) -> io::Result<bool> {
+    pub fn loose_names(&self) -> impl Iterator<Item = &String> {
+        self.loose.iter()
+    }
+
+    pub fn source(&self, path: &str) -> io::Result<Option<AssetSource<'_>>> {
         let key = crate::norm_path(path);
-        Ok(data_file(&self.data, &key)?.is_some() || self.archives.contains(&key))
+        if let Some(parts) = loose_parts(&key)? {
+            let loose_key = parts.join("\\").to_lowercase();
+            if self.blocked_dirs.iter().any(|dir| loose_key.starts_with(dir)) {
+                return Err(bad("asset path crosses an external or cyclic directory link"));
+            }
+            if self.loose.contains(&loose_key) {
+                if let Some(path) = data_file(&self.data, &key)? {
+                    return Ok(Some(AssetSource::Loose(path)));
+                }
+            }
+        }
+        Ok(self.archives.list.iter().rev().find(|b| b.entries.contains_key(&key)).map(AssetSource::Archive))
+    }
+
+    pub fn contains(&self, path: &str) -> io::Result<bool> {
+        Ok(self.source(path)?.is_some())
     }
 
     pub fn read(&self, path: &str) -> io::Result<Option<Vec<u8>>> {
-        let key = crate::norm_path(path);
-        if let Some(loose) = data_file(&self.data, &key)? {
-            let file = File::open(loose)?;
-            if file.metadata()?.len() > MAX_ASSET {
-                return Err(bad("loose file exceeds reader limit"));
-            }
-            let mut bytes = Vec::new();
-            file.take(MAX_ASSET + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_ASSET {
-                return Err(bad("loose file exceeds reader limit"));
-            }
-            return Ok(Some(bytes));
+        match self.source(path)? {
+            Some(AssetSource::Archive(bsa)) => bsa.read(path),
+            None => Ok(None),
+            Some(AssetSource::Loose(loose)) => read_loose(loose).map(Some),
         }
-        self.archives.read(&key)
     }
+}
+
+fn read_loose(loose: PathBuf) -> io::Result<Vec<u8>> {
+    let file = File::open(loose)?;
+    if file.metadata()?.len() > MAX_ASSET {
+        return Err(bad("loose file exceeds reader limit"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ASSET + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ASSET {
+        return Err(bad("loose file exceeds reader limit"));
+    }
+    Ok(bytes)
 }

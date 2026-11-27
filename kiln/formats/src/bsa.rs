@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod assets;
-pub use assets::Assets;
+pub use assets::{AssetSource, Assets};
 
 const F_FOLDER_NAMES: u32 = 0x1;
 const F_FILE_NAMES: u32 = 0x2;

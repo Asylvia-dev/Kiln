@@ -181,6 +181,7 @@ impl Entry {
 pub struct LoadOrder {
     data: PathBuf,
     plugins: Vec<Entry>,
+    absent: Vec<String>,
 }
 
 fn extension(name: &str) -> String {
@@ -256,13 +257,22 @@ impl LoadOrder {
             }
         }
         let mut headers = Vec::new();
-        for (name, early) in active_names(&ccc, &list) {
+        let mut absent = Vec::new();
+        let mut seen = HashSet::new();
+        for (pos, (name, early)) in active_names(&ccc, &list).enumerate() {
             // Taking each installed file once preserves the first implicit position even if explicitly listed.
-            if let Some(path) = disk.remove(&name.to_lowercase()) {
-                headers.push((Header::read(&path)?, early));
+            let key = name.to_lowercase();
+            if let Some(path) = disk.get(&key) {
+                if seen.insert(key) {
+                    headers.push((Header::read(path)?, early));
+                }
+            } else if pos >= IMPLICIT.len() && seen.insert(key) {
+                absent.push(name.to_owned());
             }
         }
-        Self::assemble(data, headers)
+        let mut order = Self::assemble(data, headers)?;
+        order.absent = absent;
+        Ok(order)
     }
 
     fn assemble(data: &Path, mut headers: Vec<(Header, bool)>) -> Result<Self, EsmError> {
@@ -370,12 +380,17 @@ impl LoadOrder {
         }
         Ok(Self {
             data: data.into(),
-            plugins,
+            plugins, absent: Vec::new(),
         })
     }
 
     pub fn plugins(&self) -> &[Entry] {
         &self.plugins
+    }
+
+    /// Active names explicitly listed in Skyrim.ccc or plugins.txt but missing from Data.
+    pub fn absent_plugins(&self) -> &[String] {
+        &self.absent
     }
 
     pub fn data_dir(&self) -> &Path {
