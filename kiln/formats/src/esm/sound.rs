@@ -6,6 +6,8 @@ use crate::bin::latin1;
 
 mod descriptor;
 pub use descriptor::*;
+mod music;
+pub use music::*;
 
 type Result<T> = std::result::Result<T, EsmError>;
 
@@ -22,6 +24,8 @@ pub enum SoundData {
     Marker(Marker),
     Output(OutputModel),
     Category(Category),
+    Music(MusicType),
+    Track(MusicTrack),
 }
 
 #[derive(Debug)]
@@ -36,6 +40,8 @@ impl SoundRecord {
         let record = index.get(id).filter(|r| r.header.flags & REC_DELETED == 0)
             .ok_or_else(|| EsmError(format!("missing live sound record {id:08X}")))?;
         let mut data = match &record.header.tag {
+            b"MUSC" => SoundData::Music(MusicType::default()),
+            b"MUST" => SoundData::Track(MusicTrack::default()),
             b"SNDR" => SoundData::Descriptor(Descriptor::default()),
             b"SOUN" => SoundData::Marker(Marker::default()),
             b"SOPM" => SoundData::Output(OutputModel::default()),
@@ -51,6 +57,8 @@ impl SoundRecord {
                 continue;
             }
             let result = match &mut data {
+                SoundData::Music(v) => v.field(&f),
+                SoundData::Track(v) => v.field(&f),
                 SoundData::Descriptor(v) => v.field(&f),
                 SoundData::Marker(v) => v.field(&f),
                 SoundData::Output(v) => v.field(&f),
@@ -76,6 +84,17 @@ impl Field<'_> {
     fn word(&self) -> Result<u16> { Ok(u16::from_le_bytes(*self.fixed()?)) }
     fn uint(&self) -> Result<u32> { Ok(u32::from_le_bytes(*self.fixed()?)) }
     fn link(&self) -> Result<u32> { self.index.link(self.record, self.uint()?) }
+    fn entries<const N: usize>(&self) -> Result<&[[u8; N]]> {
+        let (entries, tail) = self.bytes.as_chunks::<N>();
+        if tail.is_empty() { Ok(entries) } else { Err(EsmError(format!("partial {N}-byte entry"))) }
+    }
+    fn links(&self, ids: &mut Vec<u32>) -> Result<()> {
+        for &raw in self.entries()? {
+            ids.push(self.index.link(self.record, u32::from_le_bytes(raw))?);
+        }
+        Ok(())
+    }
+    fn float(&self) -> Result<f32> { Ok(f32::from_le_bytes(*self.fixed()?)) }
     fn text(&self) -> Result<String> {
         let s = self.bytes.strip_suffix(&[0]).ok_or_else(|| EsmError("unterminated string".into()))?;
         if s.contains(&0) { return Err(EsmError("embedded NUL in string".into())); }

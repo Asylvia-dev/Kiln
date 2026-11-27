@@ -80,3 +80,31 @@ fn errors_on_local_id_out_of_range_incomplete_field_or_trailing_byte() {
     let ix = MergedIndex::build(&p.order("*Small.esl")).unwrap();
     for id in [0x810, 0x811, 0x812] { assert!(SoundRecord::read(&ix, id).is_err()); }
 }
+
+#[test]
+fn music_keeps_palette_repetitions_cues_loop_and_condition_bytes() {
+    let tracks = [0x850u32, 0, 0x850].map(u32::to_le_bytes).concat();
+    let loop_data = [1.5f32.to_le_bytes(), 8.25f32.to_le_bytes(), 3u32.to_le_bytes()].concat();
+    let ix = index(&[
+        record(b"MUSC", 0, 0x821, &[field(b"TNAM", &tracks), field(b"PNAM", &[10,0,44,1]),
+            field(b"WNAM", &2.5f32.to_le_bytes())].concat()),
+        record(b"MUST", 0, 0x850, &[field(b"LNAM", &loop_data), field(b"FNAM", &[1.5f32,8.25].map(f32::to_le_bytes).concat()),
+            field(b"FLTV", &10.0f32.to_le_bytes()), field(b"SNAM", &tracks),
+            field(b"ANAM", b"a.wav\0"), field(b"BNAM", b"b.wav\0"),
+            field(b"CTDA", &[0xab;32]), field(b"CIS1", b"value\0")].concat()),
+        record(b"MUST", 0, 0x851, &field(b"FNAM", &[0;5])),
+    ].concat());
+    let SoundData::Music(m) = sound(&ix, 0x821) else { panic!() };
+    assert_eq!((m.priority, m.ducking_hundredths_db, m.fade_seconds), (Some(10), Some(300), Some(2.5)));
+    assert_eq!(m.tracks, [0x850,0,0x850]);
+    let SoundData::Track(t) = sound(&ix, m.tracks[0]) else { panic!() };
+    assert_eq!(t.palette, m.tracks);
+    let l = t.loop_data.unwrap();
+    assert_eq!((l.begins,l.ends,l.count), (1.5,8.25,3));
+    assert_eq!(t.duration_seconds, Some(10.0));
+    assert_eq!(t.cue_points, [1.5,8.25]);
+    assert_eq!((t.file.as_deref(),t.finale.as_deref()), (Some("a.wav"),Some("b.wav")));
+    assert_eq!(t.conditions[0].bytes,[0xab;32]);
+    assert_eq!((t.conditions[1].tag, t.conditions[1].bytes.as_slice()), (*b"CIS1", &b"value\0"[..]));
+    assert!(SoundRecord::read(&ix,0x851).is_err());
+}
