@@ -3,13 +3,13 @@ mod support;
 use std::{fs, process::Command};
 use support::{group, record, Profile};
 
-fn launch(profile: &Profile, active: &str) -> (Option<i32>, String) {
+fn launch(profile: &Profile, active: &str, args: &[&str]) -> (Option<i32>, String) {
     let local = profile.0.join("Skyrim Special Edition");
     fs::create_dir_all(&local).unwrap();
     fs::write(local.join("plugins.txt"), active).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_kiln-app"))
         .env("LOCALAPPDATA", &profile.0)
-        .arg("--data").arg(profile.0.join("Data")).output().unwrap();
+        .arg("--data").arg(profile.0.join("Data")).args(args).output().unwrap();
     (output.status.code(), String::from_utf8(output.stderr).unwrap())
 }
 
@@ -25,10 +25,27 @@ fn unusable_plugin_orders_exit_cleanly_with_a_remedy() {
         ("*Needs.esp\n*Master.esp", "Needs.esp", "later plugin Master.esp"),
         ("*Short.esp", "Short.esp", "invalid TES4"),
     ] {
-        let (status, error) = launch(&install, list);
+        let (status, error) = launch(&install, list, &[]);
         assert_eq!(status, Some(1), "{error}");
         assert!(error.contains(plugin) && error.contains(cause) && error.contains("disable"), "{error}");
         assert!(!error.contains("panicked"), "{error}");
+    }
+}
+
+#[test]
+fn bad_install_exits_with_repair_instructions_in_early_and_static_modes() {
+    let p = Profile::new();
+    p.plugin("Skyrim.esm", 1, &[], &[]);
+    p.plugin("Broken.esp", 0, &["Gone.esm"], &[]);
+    for args in [["--road-trip-views"].as_slice(), &["--sound"], &["--whiterun-view"]] {
+        let (status, error) = launch(&p, "*Broken.esp", args);
+        assert_eq!(status, Some(1), "{error}");
+        assert!(error.contains("Gone.esm") && error.contains("repair"), "{error}");
+    }
+    for args in [vec![], vec!["--walk"]] {
+        let (status, error) = launch(&p, "", &args);
+        assert_eq!(status, Some(1), "{error}");
+        assert!(error.contains("no Tamriel") && error.contains("repair"), "{error}");
     }
 }
 
@@ -39,7 +56,7 @@ fn startup_reports_the_number_and_source_of_index_issues() {
     let records: Vec<_> = (0x800..0x806).flat_map(|id| record(b"STAT", 0, 0x01000000 | id, b"?")).collect();
     install.plugin("Broken.esp", 0, &["Skyrim.esm"], &group(u32::from_le_bytes(*b"STAT"), 0, &records));
     let index = kiln_formats::esm::MergedIndex::build(&install.order("*Broken.esp")).unwrap();
-    let (status, error) = launch(&install, "*Broken.esp");
+    let (status, error) = launch(&install, "*Broken.esp", &[]);
     assert_eq!(status, Some(1), "{error}"); // The miniature profile has no Tamriel.
     let total = index.issues.len();
     assert!(total > 3 && error.contains(&format!("{total} record issues")), "{error}");

@@ -220,14 +220,12 @@ fn main() {
     }
     let data = modes::data_dir(&a);
     // Keep the profile open across static scenes and their subsequent checks.
-    let session = a.world.is_none().then(|| world::SkyrimFiles::open(&data).unwrap_or_else(|e| {
-        eprintln!("kiln: could not index Skyrim: {e}\nEnable the required masters and load them first, or repair or disable the affected plugin.");
-        std::process::exit(1)
-    }));
+    let session = a.world.is_none().then(|| world::SkyrimFiles::open(&data)
+        .unwrap_or_else(|e| modes::install_error("index Skyrim", e)));
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
     let play_shot = a.trip.is_some() || a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.magic || a.cast || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
-    let files = (a.world.is_none() && (live || region_play || a.load.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).unwrap_or_else(|e| interiors::start_error("open Skyrim world", e))));
+    let files = (a.world.is_none() && (live || region_play || a.load.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).unwrap_or_else(|e| modes::install_error("open Skyrim world", e))));
     let loaded = a.load.as_deref().map(|path| {
         let f = files.as_ref().expect("Skyrim save needs its load order");
         save::Save::read(path, f.index().order())
@@ -266,11 +264,11 @@ fn main() {
             a.radius = 1;
             replay
         } else if a.whiterun_bench {
-            road_crossing::RoadReplay::whiterun(index).expect("record Whiterun gate approach")
+            road_crossing::RoadReplay::whiterun(index).unwrap_or_else(|e| modes::install_error("record Whiterun gate approach", e))
         } else if a.road_trip {
-            road_crossing::RoadReplay::trip(index, stream::Tile { centre: a.cell, radius: a.radius }).expect("record the whole road")
+            road_crossing::RoadReplay::trip(index, stream::Tile { centre: a.cell, radius: a.radius }).unwrap_or_else(|e| modes::install_error("record the whole road", e))
         } else {
-            road_crossing::RoadReplay::new(index).expect("record reference walk")
+            road_crossing::RoadReplay::new(index).unwrap_or_else(|e| modes::install_error("record reference walk", e))
         })
     } else { None };
     let mut province_start = None;
@@ -285,9 +283,9 @@ fn main() {
         a.cell = w.centre;
         w
     } else if live {
-        files.as_ref().unwrap().load_start(a.cell.0, a.cell.1, a.radius).expect("load world")
+        files.as_ref().unwrap().load_start(a.cell.0, a.cell.1, a.radius).unwrap_or_else(|e| modes::install_error("load world", e))
     } else {
-        world::load(&data, a.cell.0, a.cell.1, a.radius).expect("load world")
+        world::load(&data, a.cell.0, a.cell.1, a.radius).unwrap_or_else(|e| modes::install_error("load world", e))
     };
     println!("kiln: {}", w.stats);
     let t = std::time::Instant::now();
@@ -298,7 +296,7 @@ fn main() {
         let wp = &road_trip::ROUTE[0];
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
     } else if a.trip == Some(interior_trip::Phase::CityEnter) { Some(whiterun_trip::player_start(&ground)) }
-    else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
+    else if a.whiterun_play { Some(whiterun::player_start(&ground).unwrap_or_else(|e| modes::install_error("start on the Whiterun road", e))) } else { regional_start };
     let mut body = if let Some(saved) = loaded {
         interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
@@ -317,7 +315,7 @@ fn main() {
 
     if a.cast {
         let shots = a.shot.as_deref().map(|p| (std::path::Path::new(p), a.size.unwrap_or((1600, 900))));
-        cast_check::run(&data, &w, &ground, body.feet(1.0), shots).expect("playable casting check");
+        cast_check::run(&data, &w, &ground, body.feet(1.0), shots).unwrap_or_else(|e| modes::install_error("playable casting check", e));
         return;
     }
     if a.check_textures {
@@ -327,7 +325,7 @@ fn main() {
         return;
     }
     if a.magic {
-        magic_check::run(&data, &w, &ground, body.feet(1.0)).expect("Riverwood magic check");
+        magic_check::run(&data, &w, &ground, body.feet(1.0)).unwrap_or_else(|e| modes::install_error("Riverwood magic check", e));
         return;
     }
     if a.body || a.player { body_check::run(a, data, w, ground, body); }
@@ -711,7 +709,7 @@ impl ApplicationHandler for App {
             let mut loaded = vec![self.game.initial.centre];
             for tile in self.game.initial.along(replay.path(), stream::spawn_velocity(self.game.cam.yaw)) {
                 let (x, y) = tile.centre;
-                if let Some((scene, collision)) = files.load_chunk(x, y, tile.radius).expect("load reference") {
+                if let Some((scene, collision)) = files.load_chunk(x, y, tile.radius).unwrap_or_else(|e| modes::install_error("load reference", e)) {
                     gpu.set_chunk(tile.centre, uploader.prepare(&scene));
                     self.game.ground.add_chunk(tile.centre, collision);
                     loaded.push(tile.centre);

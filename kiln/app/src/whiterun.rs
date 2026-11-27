@@ -20,26 +20,26 @@ const GATE: Vec2 = Vec2::new(245.0, 122.0);
 const W: u32 = 640;
 const H: u32 = 360;
 
-fn feet(ground: &Collision, road: Vec2) -> Vec3 {
+fn feet(ground: &Collision, road: Vec2) -> Result<Vec3, Box<dyn Error>> {
     let land = ground
         .terrain(road.x, road.y)
-        .expect("installed Whiterun road LAND");
-    Vec3::new(road.x, ground.floor(road.x, land + 0.5, road.y), road.y)
+        .ok_or_else(|| format!("missing Whiterun road LAND at {road}"))?;
+    Ok(Vec3::new(road.x, ground.floor(road.x, land + 0.5, road.y), road.y))
 }
 
-pub(crate) fn player_start(ground: &Collision) -> (Vec3, f32) {
+pub(crate) fn player_start(ground: &Collision) -> Result<(Vec3, f32), Box<dyn Error>> {
     let d = START - CASTLE;
-    (feet(ground, START), d.x.atan2(d.y))
+    Ok((feet(ground, START)?, d.x.atan2(d.y)))
 }
 
-fn camera(ground: &Collision, road: Vec2, target: Vec2) -> Camera {
+fn camera(ground: &Collision, road: Vec2, target: Vec2) -> Result<Camera, Box<dyn Error>> {
     let d = road - target;
-    Camera {
-        pos: feet(ground, road) + crate::EYE * Vec3::Y,
+    Ok(Camera {
+        pos: feet(ground, road)? + crate::EYE * Vec3::Y,
         yaw: d.x.atan2(d.y),
         pitch: 0.03,
         fov_y: 70f32.to_radians(),
-    }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -161,7 +161,7 @@ fn travel(files: WorldFiles, gpu: &mut Gpu, out: &Path) -> Result<(), Box<dyn Er
             return Err("gate travel timed out waiting for ground".into());
         }
         if ground.terrain(at.x, at.y).is_some() {
-            let cam = camera(&ground, at, GATE);
+            let cam = camera(&ground, at, GATE)?;
             let pixels = gpu.frames(&cam, W, H, 1);
             if sample.contains(&tick) {
                 strip.push(pixels);
@@ -239,7 +239,7 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
         }
         offset += 1.0;
         gpu.set_transition_time(start.elapsed().as_secs_f32() + offset);
-        let mut cam = camera(&ground, pos, target);
+        let mut cam = camera(&ground, pos, target)?;
         cam.pitch = pitch;
         if let Some(f) = fixed {
             (cam.pos, cam.yaw, cam.pitch) = (Vec3::new(pos.x, f.x, pos.y), f.y, f.z);
@@ -285,7 +285,7 @@ pub(crate) fn run(data: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
             Vec3::new(278.89, -48.0, 107.90),
         ),
     ] {
-        let cam = camera(&ground, road, target);
+        let cam = camera(&ground, road, target)?;
         let landmark = Region::landmark(&cam, reference);
         let (scene, _) = files
             .load_chunk(key.0, key.1, 1)?
