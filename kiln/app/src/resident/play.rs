@@ -90,8 +90,8 @@ impl ResidentPlay {
 
 impl App {
     pub(crate) fn resident_tick(&mut self) {
-        if let Some((r, v)) = self.resident.as_mut().zip(self.visits.as_ref()) {
-            r.advance(1, v.save.place, self.body.feet(1.0), Some((&self.ground, &self.tune.value)));
+        if let Some((r, v)) = self.game.resident.as_mut().zip(self.game.visits.as_ref()) {
+            r.advance(1, v.save.place, self.game.body.feet(1.0), Some((&self.game.ground, &self.game.tune.value)));
         }
     }
 }

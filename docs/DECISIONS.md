@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — The session owns the commands consumed by simulation
+
+Game owns queued jumps, shoves and resets alongside the bodies they affect. App turns raw keyboard and timed mouse gestures into those commands, owns the sound variation seed, and selects static preload during window setup. Scripted trips use the same session as play.
+
 ## 2026-11-26 — First spine wave: four changes a player can't see
 
 Each lane had to leave every result line of the gate unchanged, so the wave could land before anyone played the work under it.

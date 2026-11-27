@@ -14,7 +14,8 @@ kiln/
     examples/  probe (format checks vs the install), nifinfo, water
   core/      shared simulation at one TICK_HZ (60): movement (generic over any Ground), physics, combat, AI, magic, schedules
   app/       the game: world loading, collision, renderer (wgpu), window (winit), controller
-             main.rs holds startup and the App; args.rs the flags, modes.rs the modes that finish before the world loads,
+             main.rs holds startup and the window App, game.rs the playable session,
+             args.rs the flags, modes.rs the modes that finish before the world loads,
              movement.rs the fixed-step player body, capture.rs shots and film strips, walk_check.rs and body_check.rs those suites
   build.sh   short build dir, GNU tools on PATH, locked dependencies
 play.ps1     checks the incremental release build, then runs it from the project root

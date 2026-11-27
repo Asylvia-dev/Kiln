@@ -94,7 +94,7 @@ fn pose_bits(save: &Save) -> String {
 
 impl App {
     pub(super) fn enter_whiterun_trip(&mut self) -> Result<()> {
-        let start = self.body.feet(1.);
+        let start = self.game.body.feet(1.);
         self.walk_and_use(GATE, true)?;
         self.check_marker(Place::world(CITY), ENTRY)?;
         check(
@@ -104,11 +104,11 @@ impl App {
         self.settle_whiterun_stream()?;
         self.check_city_source()?;
         self.check_city_seams()?;
-        let launch = self.initial;
+        let launch = self.game.initial;
         for &waypoint in &STREET[1..] {
             self.city_walk(waypoint)?;
         }
-        let p = self.body.cur;
+        let p = self.game.body.cur;
         let (cx, cy) = world::terrain_cell(p.x, p.z);
         check(
             (cx - launch.centre.0).abs() > launch.radius || (cy - launch.centre.1).abs() > launch.radius,
@@ -134,7 +134,7 @@ impl App {
 
     pub(super) fn resume_whiterun_trip(&mut self) -> Result<()> {
         let save = self.snapshot();
-        let full_mana = self.magic.as_ref().ok_or("missing city caster")?.cast.caster.magicka;
+        let full_mana = self.game.magic.as_ref().ok_or("missing city caster")?.cast.caster.magicka;
         check(
             save.place == Place::world(CITY) && pose_bits(&save) == std::env::var(EXPECTED)?,
             "cold --load disagrees with the Whiterun pose observed before F5",
@@ -145,11 +145,11 @@ impl App {
         let feet = Vec3::from(save.position);
         for _ in 0..36 {
             self.update(crate::DT);
-            let p = self.body.cur;
+            let p = self.game.body.cur;
             check(
                 p.on_ground > 0.5
-                    && self.body.feet(1.).distance(feet) < 0.025
-                    && (p.y - self.ground.floor(p.x, p.y, p.z)).abs() < 0.025,
+                    && self.game.body.feet(1.).distance(feet) < 0.025
+                    && (p.y - self.game.ground.floor(p.x, p.y, p.z)).abs() < 0.025,
                 "cold city pose lost support while idle",
             )?;
         }
@@ -180,31 +180,31 @@ impl App {
             "F9 from Whiterun did not restore the exterior pose",
         )?;
         self.check_outside()?;
-        let magic = self.magic.as_ref().unwrap();
+        let magic = self.game.magic.as_ref().unwrap();
         let spent = magic.cast.caster.magicka;
         let spell = magic.book.composed.clone();
         check(spent < full_mana, "missing magicka cost before fallen reload")?;
         // Replay the same fallen state for both destinations, including when the fight is parked.
         for slot in [outside_slot.as_path(), Path::new(&city_slot)] {
             use kiln_core::magic::Equipped;
-            let fight = self.bandit.as_mut().and_then(|b| b.fight.as_mut()).ok_or("no fight outside the gate")?;
+            let fight = self.game.bandit.as_mut().and_then(|b| b.fight.as_mut()).ok_or("no fight outside the gate")?;
             let next_round = fight.round + 1;
             fight.you.strike(fight.you.max);
             fight.over = Some((0., true));
-            self.magic.as_mut().unwrap().cast.caster.magicka = spent;
+            self.game.magic.as_mut().unwrap().cast.caster.magicka = spent;
             self.visit_slot(KeyCode::F9, slot)?;
-            let bandit = self.bandit.as_ref().or_else(|| self.parked.as_ref().map(|(b, _)| b)).unwrap();
+            let bandit = self.game.bandit.as_ref().or_else(|| self.game.parked.as_ref().map(|(b, _)| b)).unwrap();
             let fight = bandit.fight.as_ref().unwrap();
-            let caster = &self.magic.as_ref().unwrap().cast.caster;
+            let caster = &self.game.magic.as_ref().unwrap().cast.caster;
             check(fight.round == next_round && fight.you.hp == fight.you.max && caster.magicka == full_mana
                 && matches!(caster.hands[1].equipped(), Equipped::Sword)
                 && matches!(caster.hands[0].equipped(), Equipped::Spell(s) if std::sync::Arc::ptr_eq(s, &spell)),
                 "fallen F9 failed to restore round resources and keep the equipped hands")?;
         }
         // A subsequent live return must carry the current pool without starting the round again.
-        self.magic.as_mut().unwrap().cast.caster.magicka = spent;
+        self.game.magic.as_mut().unwrap().cast.caster.magicka = spent;
         self.visit_slot(KeyCode::F9, &outside_slot)?;
-        check(self.magic.as_ref().unwrap().cast.caster.magicka == spent, "return from a fallen city reload refilled magicka twice")?;
+        check(self.game.magic.as_ref().unwrap().cast.caster.magicka == spent, "return from a fallen city reload refilled magicka twice")?;
         println!("PASS fallen F9 to Tamriel or Whiterun starts one fresh round and keeps both equipped hands");
         std::fs::remove_file(outside_slot)?;
         println!("PASS F9 restored the city and exterior slots across a live worldspace change");
@@ -215,16 +215,16 @@ impl App {
         let (working, private, peak) =
             crate::road_trip::process_memory().ok_or("process memory counters unavailable")?;
         let gpu = &self.state.as_ref().ok_or("no live renderer")?.gpu;
-        let tiles = self.stream.as_ref().ok_or("no live exterior stream")?.resident().len();
+        let tiles = self.game.stream.as_ref().ok_or("no live exterior stream")?.resident().len();
         println!("kiln: {place}, {tiles} resident tiles, {} collision triangles, {} MiB working set, {} MiB private, {} MiB peak working set, {} MiB tracked GPU",
-            self.ground.triangle_count(), working >> 20, private >> 20, peak >> 20, gpu.resident_bytes() >> 20);
+            self.game.ground.triangle_count(), working >> 20, private >> 20, peak >> 20, gpu.resident_bytes() >> 20);
         Ok(())
     }
 
     // An independent ray against WRMarketStand02's selected mesh must hit at
     // the same depth as the live world's first solid face. Tamriel has no stall here.
     fn check_market_stall(&self) -> Result<()> {
-        let files = self.files.as_ref().ok_or("no Whiterun source")?;
+        let files = self.game.files.as_ref().ok_or("no Whiterun source")?;
         let id = 0x5b2e4;
         let stand = files
             .references_at((6, -2), 0)?
@@ -233,13 +233,13 @@ impl App {
             .ok_or("market stall missing")?;
         let target = files.activation_meshes(&[stand])?;
         let top = target.centre(id).ok_or("market stall mesh missing")? + Vec3::Y * 10.;
-        let depth = self
+        let depth = self.game
             .ground
             .raycast_distance(top, Vec3::NEG_Y, 18.)
             .ok_or("market stall missing from collision")?;
         check(
-            target.pick(top, Vec3::NEG_Y, depth + 0.002, &self.ground) == Some(id)
-                && target.pick(top, Vec3::NEG_Y, depth - 0.002, &self.ground).is_none(),
+            target.pick(top, Vec3::NEG_Y, depth + 0.002, &self.game.ground) == Some(id)
+                && target.pick(top, Vec3::NEG_Y, depth - 0.002, &self.game.ground).is_none(),
             format!("live surface does not match market stall 05B2E4 under {top:.3} at {depth:.3} m"),
         )?;
         println!("PASS cold city collision hit WRMarketStand02 (05B2E4) at its authored mesh depth");
@@ -247,12 +247,12 @@ impl App {
     }
 
     fn settle_whiterun_stream(&mut self) -> Result<()> {
-        let stream = self.stream.as_mut().ok_or("exterior stream missing")?;
+        let stream = self.game.stream.as_mut().ok_or("exterior stream missing")?;
         let gpu = &mut self.state.as_mut().ok_or("live renderer missing")?.gpu;
         let start = Instant::now();
-        let pos = Vec2::new(self.body.cur.x, self.body.cur.z);
+        let pos = Vec2::new(self.game.body.cur.x, self.game.body.cur.z);
         loop {
-            stream.update(gpu, &mut self.ground, pos, Vec2::ZERO)?;
+            stream.update(gpu, &mut self.game.ground, pos, Vec2::ZERO)?;
             if stream.settled() {
                 break;
             }
@@ -269,19 +269,19 @@ impl App {
 
     fn check_city_seams(&self) -> Result<()> {
         check(
-            self.avatar.is_some() && self.bandit.is_none() && self.body.streaming && !self.body.interior,
+            self.game.avatar.is_some() && self.game.bandit.is_none() && self.game.body.streaming && !self.game.body.interior,
             "city lacks the player or has the wrong scene mode",
         )?;
-        let stream = self.stream.as_ref().ok_or("no city stream")?;
+        let stream = self.game.stream.as_ref().ok_or("no city stream")?;
         let mut edges = 0;
         for tile in stream.resident() {
             let (x0, y0) = tile.centre;
             for y in y0 - tile.radius..=y0 + tile.radius {
                 for x in x0 - tile.radius..=x0 + tile.radius {
-                    let Some(h) = self.ground.land_heights((x, y)) else {
+                    let Some(h) = self.game.ground.land_heights((x, y)) else {
                         continue;
                     };
-                    let files = self.files.as_ref().ok_or("no active city source")?;
+                    let files = self.game.files.as_ref().ok_or("no active city source")?;
                     let land = files.source_land((x, y))?.ok_or("resident LAND has no source")?;
                     check(
                         h.len() == land.heights.len()
@@ -291,7 +291,7 @@ impl App {
                         format!("resident city LAND differs from worldspace source at ({x},{y})"),
                     )?;
                     for (dx, dy) in [(1, 0), (0, 1)] {
-                        let Some(n) = self.ground.land_heights((x + dx, y + dy)) else {
+                        let Some(n) = self.game.ground.land_heights((x + dx, y + dy)) else {
                             continue;
                         };
                         check_edge((x, y), (dx, dy), h, n)?;
@@ -306,7 +306,7 @@ impl App {
     }
 
     fn check_city_source(&self) -> Result<()> {
-        let files = self.files.as_ref().ok_or("no city cell source")?;
+        let files = self.game.files.as_ref().ok_or("no city cell source")?;
         check(files.world_id() == CITY, "stream is reading the wrong worldspace")?;
         let mut terrain = BTreeMap::new();
         for &(w, x, y) in files.index().cells.keys() {
@@ -336,10 +336,10 @@ impl App {
 
     fn city_grounded_step(&mut self) -> Result<()> {
         self.trip_step()?;
-        let p = self.body.cur;
-        let floor = self.ground.floor(p.x, p.y, p.z);
+        let p = self.game.body.cur;
+        let floor = self.game.ground.floor(p.x, p.y, p.z);
         check(
-            p.on_ground > 0.5 && (floor - p.y).abs() < 0.025 && self.ground.terrain(p.x, p.z).is_some(),
+            p.on_ground > 0.5 && (floor - p.y).abs() < 0.025 && self.game.ground.terrain(p.x, p.z).is_some(),
             format!(
                 "city walk lost foot support at ({:.3},{:.3},{:.3}), floor {floor:.3}",
                 p.x, p.y, p.z
@@ -349,39 +349,39 @@ impl App {
 
     fn city_walk(&mut self, waypoint: [f32; 2]) -> Result<()> {
         let target = Vec2::from(waypoint);
-        let start = self.body.feet(1.);
+        let start = self.game.body.feet(1.);
         for _ in 0..600 {
-            let delta = target - Vec2::new(self.body.cur.x, self.body.cur.z);
+            let delta = target - Vec2::new(self.game.body.cur.x, self.game.body.cur.z);
             if delta.length() < 0.15 {
                 return Ok(());
             }
-            self.cam.yaw = (-delta.x).atan2(-delta.y);
+            self.game.cam.yaw = (-delta.x).atan2(-delta.y);
             self.city_grounded_step()?;
         }
         Err(format!(
             "Whiterun street blocked from {start:.3} toward {target:.3} at {:.3}",
-            self.body.feet(1.)
+            self.game.body.feet(1.)
         )
         .into())
     }
 
     fn check_closed_gate(&mut self) -> Result<()> {
-        let start = self.body.feet(1.);
+        let start = self.game.body.feet(1.);
         let target = self.trip_centre(RETURN_GATE)?;
         let direction = Vec3::new(target.x - start.x, 0., target.z - start.z).normalize();
-        let wall = self
+        let wall = self.game
             .ground
             .raycast_distance(start + Vec3::Y, direction, 12.)
             .ok_or("could not find closed gate face")?;
-        self.cam.yaw = (-direction.x).atan2(-direction.z);
+        self.game.cam.yaw = (-direction.x).atan2(-direction.z);
         for _ in 0..180 {
             self.city_grounded_step()?;
             check(
-                (self.body.feet(1.) - start).dot(direction) < wall,
+                (self.game.body.feet(1.) - start).dot(direction) < wall,
                 "player crossed the closed city gate",
             )?;
         }
-        let clearance = wall - (self.body.feet(1.) - start).dot(direction);
+        let clearance = wall - (self.game.body.feet(1.) - start).dot(direction);
         check(
             (0.05..RADIUS + 0.4).contains(&clearance),
             format!("closed gate did not stop player at its face: {clearance:.3} m"),
@@ -396,18 +396,18 @@ impl App {
         use winit::event::{ElementState, MouseButton};
 
         // From the closed gate, fire along the street we just walked.
-        self.cam.yaw += std::f32::consts::PI;
-        self.cam.pitch = 0.;
-        let magic = self.magic.as_ref().ok_or("no live casting in Whiterun")?;
+        self.game.cam.yaw += std::f32::consts::PI;
+        self.game.cam.pitch = 0.;
+        let magic = self.game.magic.as_ref().ok_or("no live casting in Whiterun")?;
         let spell = magic.book.composed.clone();
         let full = magic.cast.caster.magicka;
-        let clock = |app: &App| app.resident.as_ref().map(|r| r.snapshot().tick);
+        let clock = |app: &App| app.game.resident.as_ref().map(|r| r.snapshot().tick);
         let start_tick = clock(self).ok_or("missing resident clock in Whiterun")?;
         check(self.spell_key(KeyCode::Digit2), "left-hand spell key was ignored in Whiterun")?;
         self.hand_button(MouseButton::Right, ElementState::Pressed);
         for tick in 1..=spell.charge_ticks() {
             self.update(crate::DT);
-            let cast = &self.magic.as_ref().unwrap().cast;
+            let cast = &self.game.magic.as_ref().unwrap().cast;
             check(
                 cast.caster.hands[0].charge() == Some(tick) && cast.caster.magicka == full
                     && clock(self) == Some(start_tick + u64::from(tick)),
@@ -417,15 +417,15 @@ impl App {
         if let Some(path) = self.shot_path.as_deref().map(Path::new) {
             let stem = path.file_stem().and_then(|s| s.to_str()).ok_or("invalid city screenshot name")?;
             let gpu = &self.state.as_ref().unwrap().gpu;
-            let cast = &self.magic.as_ref().unwrap().cast;
-            self.avatar.as_ref().ok_or("missing city avatar")?.draw_with_cast(
-                gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, 1., Some(cast),
+            let cast = &self.game.magic.as_ref().unwrap().cast;
+            self.game.avatar.as_ref().ok_or("missing city avatar")?.draw_with_cast(
+                gpu, &self.game.ground, &self.game.body, &mut self.game.cam, &self.game.cut_aim, 1., Some(cast),
             );
-            gpu.screenshot(&self.cam, 960, 540, &path.with_file_name(format!("{stem}-charge.png")))?;
+            gpu.screenshot(&self.game.cam, 960, 540, &path.with_file_name(format!("{stem}-charge.png")))?;
         }
         self.hand_button(MouseButton::Right, ElementState::Released);
         self.update(crate::DT);
-        let cast = &self.magic.as_ref().unwrap().cast;
+        let cast = &self.game.magic.as_ref().unwrap().cast;
         let mana = cast.caster.magicka;
         let release_tick = start_tick + u64::from(spell.charge_ticks()) + 1;
         check(clock(self) == Some(release_tick), "Whiterun release advanced the resident clock incorrectly")?;
@@ -434,7 +434,7 @@ impl App {
             format!("Whiterun release left {} bolts and {mana} magicka", cast.bolts.len()),
         )?;
         self.walk_and_use(RETURN_GATE, false)?;
-        let cast = &self.magic.as_ref().ok_or("casting lost on the return to Tamriel")?.cast;
+        let cast = &self.game.magic.as_ref().ok_or("casting lost on the return to Tamriel")?.cast;
         check(
             clock(self) == Some(release_tick) && cast.bolts.is_empty() && cast.bursts.is_empty()
                 && cast.caster.magicka == mana && matches!(cast.caster.hands[1].equipped(), Equipped::Sword)
@@ -454,7 +454,7 @@ impl App {
             .and_then(|s| s.to_str())
             .ok_or("invalid screenshot filename")?;
         let gpu = &self.state.as_ref().ok_or("no city renderer")?.gpu;
-        let avatar = self.avatar.as_ref().ok_or("no equipped player")?;
+        let avatar = self.game.avatar.as_ref().ok_or("no equipped player")?;
         // Fixed player-height cameras over the street. Both processes photograph
         // the same foreground, including when their original stream tiles differ.
         avatar.hide(gpu);
@@ -472,7 +472,7 @@ impl App {
                 70.,
             ),
         ] {
-            let floor = self.ground.floor(street.x, street.y, street.z);
+            let floor = self.game.ground.floor(street.x, street.y, street.z);
             check(
                 (floor - street.y).abs() < 2.,
                 format!("missing street for camera at {street:.3} (floor {floor:.3})"),
