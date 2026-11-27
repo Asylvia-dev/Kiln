@@ -4,6 +4,7 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- Parts of a heavily instanced modded mesh stay visible when they share a name with an earlier part.
 - Modded objects can keep their geometry and textures when an exporter leaves an incorrect size or an incomplete texture list.
 
 - Candlelight and hearthlight flicker across the Riverwood Trader counter and the Sleeping Giant Inn, casting shadows from furniture and people.

@@ -22,6 +22,8 @@ play.ps1     checks the incremental release build, then runs it from the project
 tools/tripwires.sh
 ```
 
+The NIF mesh reader keeps drawable shapes with an empty name when a repeated label exceeds the file's copy allowance. It records refused shared references in `Mesh::size_mismatches` and identifies omitted texture sets and effect sources by block. A skeleton file fails as a whole if the allowance cannot cover a required bone name in `nif::skeleton` or a rigid body in `nif::ragdoll`.
+
 ## Skyrim SE plugin resolution
 
 `quest_survey <Data> <quest EDID>` inventories installed quest stages, dialogue, scripts and native calls, placed content and audio. MS13 also traces exterior navmesh routes between the Trader and Bleak Falls Barrow.

@@ -478,7 +478,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             let ntri = c.u16()? as usize;
             let nvert = c.u16()? as usize;
             let data_size = c.u32()? as usize;
-            let Some(name) = copies.name(&strings, av.name) else { continue };
+            let name = copies.name(&strings, av.name).unwrap_or_default();
             let mut shape = Shape { name, billboard, ..Default::default() };
             if data_size > 0 {
                 let stride = ((desc & 0xf) * 4) as usize;
@@ -572,7 +572,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             c.u8()?; // material needs update
             let shader = c.i32()?;
             let alpha = c.i32()?;
-            let Some(name) = copies.name(&strings, av.name) else { continue };
+            let name = copies.name(&strings, av.name).unwrap_or_default();
             let mut shape = Shape { name, billboard, ..Default::default() };
             if !tri_shape_data(&blocks, data, &xf, &mut shape, &mut copies)? {
                 bump(&mut mesh.skipped, "NiTriShape without data");
@@ -924,7 +924,10 @@ fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape, copie
 
 fn texture_set(blocks: &[Block], index: i32, mesh: &mut Mesh, copies: &mut Copies) -> Vec<String> {
     let Some(b) = blocks.get(index as usize).filter(|b| b.kind.as_ref() == "BSShaderTextureSet") else { return Vec::new() };
-    if !copies.allow(index as usize, b.data.len()) { return Vec::new(); }
+    if !copies.allow(index as usize, b.data.len()) {
+        mesh.size_mismatches.push(format!("copy budget omitted texture set in block {index}"));
+        return Vec::new();
+    }
     let mut c = Cur::new(b.data);
     let count = c.u32();
     let n = count.as_ref().copied().unwrap_or(0) as usize;
@@ -997,6 +1000,8 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, mesh: 
             if copies.allow(shader as usize, len) {
                 let source = latin1(bytes);
                 shape.diffuse = (!source.is_empty()).then_some(source);
+            } else {
+                mesh.size_mismatches.push(format!("copy budget omitted effect source in block {shader}"));
             }
             sc.skip(4 + 16)?; // clamp, lighting influence, angle and opacity falloff
             shape.mat.emissive = sc.vec3()?;
