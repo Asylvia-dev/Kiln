@@ -5,6 +5,11 @@
 //! bloom, then AgX tonemapping into the caller's sRGB target. Shaders live in `gpu/`.
 
 mod spell;
+mod interior_light_probe;
+mod point_lights;
+mod point_shadows;
+use point_lights::PointLights;
+use point_shadows::{PointShadows, ShadowEmitter};
 pub use spell::{SpellFrame, IMPACT_LIFETIME};
 
 use crate::world::{surf, Pbr, Surface, TexData, Vertex, WorldData, LAND_SLOTS};
@@ -53,11 +58,11 @@ const PARALLAX: f32 = 0.03;
 const GRASS_TILE: f32 = 16.0;
 pub const GRASS_FAR: f32 = GRASS_REACH;
 /// Timestamp marks per frame and frames profiled per bench.
-const PROF_MARKS: usize = 9;
+const PROF_MARKS: usize = 10;
 const PROF_FRAMES: usize = 64;
 /// Queries per profiled frame: resolves must start on 256-byte boundaries.
 const PROF_STRIDE: usize = 32;
-const PROF_NAMES: [&str; PROF_MARKS - 1] = ["sky + grass cull", "shadows", "g-buffer", "ao + lighting", "water", "spells", "taa", "bloom + tonemap"];
+const PROF_NAMES: [&str; PROF_MARKS - 1] = ["sky + grass cull", "shadows", "g-buffer", "ao", "lighting", "water", "spells", "taa", "bloom + tonemap"];
 
 struct Prof {
     set: wgpu::QuerySet,
@@ -575,6 +580,9 @@ pub struct Gpu {
     pub bc: bool,
     pub look: Look,
     interior_light: Option<kiln_formats::esm::interior::Lighting>,
+    point_shadows: PointShadows,
+    points: PointLights,
+    light_tick: Cell<u64>,
     globals: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
     mat_layout: wgpu::BindGroupLayout,
@@ -883,7 +891,7 @@ impl Gpu {
         });
         let water_g0 = bind(d, &water.get_bind_group_layout(0), &[(0, globals.as_entire_binding()), (1, wgpu::BindingResource::Sampler(&lin))]);
 
-        let lsh = shader(d, "light", include_str!("gpu/light.wgsl"));
+        let lsh = shader(d, "light", concat!(include_str!("gpu/light.wgsl"), "\n", include_str!("gpu/point_lights.wgsl"), "\n", include_str!("gpu/point_shadows.wgsl")));
         let light = compute(d, &lsh, "main");
         let ash = shader(d, "gtao", include_str!("gpu/gtao.wgsl"));
         let gtao = compute(d, &ash, "gtao");
@@ -916,6 +924,8 @@ impl Gpu {
         let flat_orm = orm.create_view(&Default::default());
 
         let spells = spell::Renderer::new(d, &globals);
+        let mut point_shadows = PointShadows::new(d, &shadow_layout);
+        let points = PointLights::new(d, &light.get_bind_group_layout(1), &mut point_shadows, &[]);
         let atmos = Atmos::new(d, &queue, &globals, &lin);
         let prof = device.features().contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS).then(|| {
             let n = (PROF_STRIDE * PROF_FRAMES) as u32;
@@ -937,6 +947,7 @@ impl Gpu {
             bc,
             look: Look::default(),
             interior_light: None,
+            points, point_shadows, light_tick: Cell::new(0),
             globals,
             globals_bind,
             mat_layout,
@@ -1015,12 +1026,19 @@ impl Gpu {
         }
     }
 
+    pub(crate) fn set_light_tick(&self, tick: u64) { self.light_tick.set(tick); }
+
+    fn set_point_lights(&mut self, lights: &[crate::world::PlacedLight]) {
+        self.points = PointLights::new(&self.device, &self.light.get_bind_group_layout(1), &mut self.point_shadows, lights);
+    }
+
     pub fn upload(&mut self, w: &WorldData) {
         self.clear_static_scene();
         let chunk = self.stream_uploader().prepare(w);
         self.set_chunk((0, 0), chunk);
         self.stream_mask = false; // Static scenes do not publish streaming tiles.
         self.interior_light = w.interior_light;
+        if !w.point_lights.is_empty() { self.set_point_lights(&w.point_lights); }
     }
 
     pub(crate) fn interior_only(&self) -> bool {
@@ -1030,6 +1048,8 @@ impl Gpu {
     }
 
     pub(crate) fn refresh_interior_instances(&mut self, world: &WorldData, changed: &[usize]) {
+        if self.points.len() != world.point_lights.len() { self.set_point_lights(&world.point_lights); }
+        if !changed.is_empty() { self.point_shadows.invalidate(); }
         let chunk = self.chunks.get_mut(&(0, 0)).expect("resident interior");
         for part in &mut chunk.parts {
             let Some(i) = part.interior_part.filter(|i| changed.contains(i)) else { continue };
@@ -1045,6 +1065,7 @@ impl Gpu {
     /// Crossing a load door retires all near and far static resources together.
     pub(crate) fn clear_static_scene(&mut self) {
         self.interior_light = None;
+        if self.points.len() != 0 { self.set_point_lights(&[]); }
         self.clouds = Default::default();
         self.snow_maps = [self.flat_orm.clone(), self.flat_normal.clone(), self.flat_orm.clone(), self.flat_normal.clone()];
         self.targets.get_mut().take();
@@ -2362,7 +2383,9 @@ impl Gpu {
         }
 
         mark(&mut enc, 1);
-        for (c, layer) in self.shadow_layers.iter().enumerate() {
+        let emitters = self.points.update(&self.queue, self.light_tick.get());
+        self.draw_point_shadows(&mut enc, &emitters);
+        for (c, layer) in self.shadow_layers.iter().enumerate().filter(|_| self.interior_light.is_none()) {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
@@ -2469,12 +2492,17 @@ impl Gpu {
             pass.set_pipeline(&self.blur);
             pass.set_bind_group(0, &t.blur_bg, &[]);
             pass.dispatch_workgroups(hw.div_ceil(8), hh.div_ceil(8), 1);
+        }
+        mark(&mut enc, 4);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.light);
             pass.set_bind_group(0, &t.light_bg, &[]);
+            pass.set_bind_group(1, &self.points.bind, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
 
-        mark(&mut enc, 4);
+        mark(&mut enc, 5);
         if debug_bits() & 64 == 0 && (self.far_water.is_some() || self.chunks.values().any(|ch| ch.parts.iter().any(|p| p.water))) {
             enc.copy_texture_to_texture(t.hdr_tex.as_image_copy(), t.hdr_copy_tex.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2501,9 +2529,9 @@ impl Gpu {
             }
         }
 
-        mark(&mut enc, 5);
-        self.spells.draw(&mut enc, t);
         mark(&mut enc, 6);
+        self.spells.draw(&mut enc, t);
+        mark(&mut enc, 7);
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.taa);
@@ -2523,7 +2551,7 @@ impl Gpu {
             pass.set_bind_group(0, bg, &[]);
             pass.draw(0..3, 0..1);
         };
-        mark(&mut enc, 7);
+        mark(&mut enc, 8);
         for i in 0..BLOOM_LEVELS {
             full_pass(&mut enc, &t.bloom_mips[i], wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.down, &t.down_bg[cur][i]);
         }
@@ -2531,7 +2559,7 @@ impl Gpu {
             full_pass(&mut enc, &t.bloom_mips[i - 1], wgpu::LoadOp::Load, &self.up, &t.up_bg[i]);
         }
         full_pass(&mut enc, target, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.tonemap, &t.tone_bg[cur]);
-        mark(&mut enc, 8);
+        mark(&mut enc, 9);
         if let Some((p, base)) = prof {
             enc.resolve_query_set(&p.set, base as u32..(base + PROF_MARKS) as u32, &p.resolve, base as u64 * 8);
         }
@@ -2617,14 +2645,17 @@ impl Gpu {
         let tex = tex2d(&self.device, "bench", w, h, self.color_format, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let view = tex.create_view(&Default::default());
         let depth = self.depth_view(w, h);
-        for _ in 0..10 {
+        let start_tick = self.light_tick.get();
+        let frame = || {
+            self.set_light_tick(self.light_tick.get().wrapping_add(1));
             self.render(&view, &depth, cam, w as f32 / h as f32);
+        };
+        for _ in 0..10 {
+            frame();
         }
         self.device.poll(wgpu::Maintain::Wait);
         let t = std::time::Instant::now();
-        for _ in 0..n {
-            self.render(&view, &depth, cam, w as f32 / h as f32);
-        }
+        for _ in 0..n { frame(); }
         self.device.poll(wgpu::Maintain::Wait);
         let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
         println!("kiln: bench {w}x{h}: {ms:.2} ms per frame ({:.0} fps) over {n} frames", 1000.0 / ms);
@@ -2632,13 +2663,17 @@ impl Gpu {
         if let Some(p) = &self.prof {
             for f in 0..PROF_FRAMES {
                 p.slot.set(Some(f));
-                self.render(&view, &depth, cam, w as f32 / h as f32);
+                frame();
             }
             p.slot.set(None);
             let rows = p.timings(&self.device, &self.queue);
             let means = std::array::from_fn(|k| rows.iter().map(|r| r[k]).sum::<f64>() / rows.len() as f64);
-            println!("kiln: gpu {:.2} ms per frame: {}", means.iter().sum::<f64>(), pass_times(&means));
+            let mut totals: Vec<_> = rows.iter().map(|r| r.iter().sum::<f64>()).collect();
+            totals.sort_by(f64::total_cmp);
+            let p95 = totals[(totals.len() * 95).div_ceil(100) - 1];
+            println!("kiln: gpu {:.2} ms per frame (p95 {p95:.2}, max {:.2}): {}", means.iter().sum::<f64>(), totals.last().unwrap(), pass_times(&means));
         }
+        self.set_light_tick(start_tick);
         if let Some(gr) = self.chunks.values().find_map(|ch| ch.grass.as_ref()) {
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
             let mut e = self.device.create_command_encoder(&Default::default());

@@ -34,6 +34,8 @@ MORROWIND_DATA="$MW" OBLIVION_DATA="$OB" bash kiln/build.sh test --release -p ki
 echo "== Riverwood Trader and Sleeping Giant Inn door and lighting survey"
 bash kiln/build.sh run --release -p kiln-formats --example interior_survey -- "$DATA"
 SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app interiors::avatar:: -- --ignored --test-threads=1
+echo "== installed interior lights, GPU radius, shadow and repeatability checks"
+"$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --interior-lights
 echo "== enter the Trader, take an item, return and reload in a fresh process"
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --interior-trip
 echo "== Riverwood resident packages, civilian body and full scheduled day"

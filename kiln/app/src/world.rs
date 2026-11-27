@@ -694,7 +694,24 @@ pub struct Placed {
     pub hi: Vec3,
 }
 
+/// A placed light in render coordinates. Distances are metres, colour is authored RGB.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlacedLight {
+    pub form: u32,
+    pub pos: Vec3,
+    pub radius: f32,
+    pub color: [u8; 3],
+    pub fade: f32,
+    pub flags: u32,
+    pub period: f32,
+    pub intensity_amplitude: f32,
+    pub movement_amplitude: f32,
+    pub near_clip: f32,
+    pub shadow_bias: f32,
+}
+
 pub struct WorldData {
+    pub point_lights: Vec<PlacedLight>,
     pub interior_light: Option<esm::interior::Lighting>,
     /// Local reference IDs aligned with the indoor mesh instances. Empty outside.
     pub(crate) interior_instances: Vec<Vec<u32>>,
@@ -1537,7 +1554,7 @@ fn load_scene(files: &WorldFiles, cx: i32, cy: i32, radius: i32, backdrop: Backd
         (2 * radius + 1).pow(2), ld.meshes.len(), ld.parts.len(), ld.textures.len(), ld.missing_tex, water.len(), land_textures.len(), t0.elapsed()
     );
     let snow_maps = ["projecteddiffuse", "projectednormal", "projectednoise", "projectednormaldetail"].map(|t| Some(ld.texture(Some(&format!(r"textures\effects\{t}.dds")))).filter(|&i| i != 0));
-    Ok(WorldData { interior_light: None, interior_instances: vec![], centre: (cx, cy), texture_keys: ld.texture_keys, water, placed: placed_list, parts: ld.parts, textures: ld.textures, land_textures, water_look, terrain, snow_maps, cloud_maps, stats })
+    Ok(WorldData { point_lights: vec![], interior_light: None, interior_instances: vec![], centre: (cx, cy), texture_keys: ld.texture_keys, water, placed: placed_list, parts: ld.parts, textures: ld.textures, land_textures, water_look, terrain, snow_maps, cloud_maps, stats })
 }
 
 fn finish_materials(ld: &mut Loader, land_textures: &mut [LandTexture]) -> String {

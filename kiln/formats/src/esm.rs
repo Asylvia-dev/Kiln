@@ -3,6 +3,7 @@
 //! references, terrain.
 
 pub mod interior;
+pub mod lights;
 pub mod resident;
 
 use crate::bin::{latin1, Cur};
@@ -273,6 +274,7 @@ pub struct Index {
     pub interiors: HashMap<u32, CellLoc>,
     pub interior_by_edid: HashMap<String, u32>,
     lighting_templates: HashMap<u32, RecHeader>,
+    lights: HashMap<u32, lights::PointLight>,
     item_records: HashMap<u32, RecHeader>,
     /// Default water height of each worldspace (WRLD DNAM), game units.
     pub world_water: HashMap<u32, f32>,
@@ -388,6 +390,12 @@ impl Index {
                         _ => {
                             if let Some(m) = sub(&subs, b"MODL") { ix.models.insert(h.form, latin1(m)); }
                             ix.base_tag.insert(h.form, tag);
+                            if &tag == b"LIGH" && h.flags & (REC_DELETED | REC_IGNORED) == 0 {
+                                match lights::PointLight::read(&subs) {
+                                    Ok(light) => { ix.lights.insert(h.form, light); }
+                                    Err(e) => failures.push(format!("LIGH {:08x}: {e}", h.form)),
+                                }
+                            }
                             if interior::takeable(&tag) && h.flags & (REC_DELETED | REC_IGNORED) == 0 && sub(&subs, b"FULL").is_some() {
                                 ix.item_records.insert(h.form, h);
                             }
@@ -419,6 +427,13 @@ impl Index {
 
     /// References of a cell-children group, skipping deleted and ignored ones.
     pub fn references(p: &Plugin, group: (usize, usize)) -> Result<Vec<Reference>, EsmError> {
+        Self::read_references(p, group, |_, _| Ok(()))
+    }
+
+    fn read_references(
+        p: &Plugin, group: (usize, usize),
+        mut extra: impl FnMut(&Reference, &[([u8; 4], &[u8])]) -> Result<(), EsmError>,
+    ) -> Result<Vec<Reference>, EsmError> {
         let mut out = Vec::new();
         let mut fail = None;
         p.walk(group.0 + 24, group.1, &mut |it| {
@@ -436,12 +451,16 @@ impl Index {
                                 Err(e) => { fail = Some(EsmError(format!("REFR {:08x}: {e}", h.form))); return false; }
                             };
                             let count = sub(&subs, b"XCNT").and_then(u32_of).map(|n| (n as i32).max(1) as u32).unwrap_or(1);
-                            out.push(Reference {
+                            let reference = Reference {
                                 form: h.form, base, flags: h.flags,
                                 pos: [f32_of(dt, 0), f32_of(dt, 1), f32_of(dt, 2)],
                                 rot: [f32_of(dt, 3), f32_of(dt, 4), f32_of(dt, 5)],
                                 scale, enable_parent, parent_inverted, teleport, count,
-                            });
+                            };
+                            if let Err(e) = extra(&reference, &subs) {
+                                fail = Some(EsmError(format!("REFR {:08x}: {e}", h.form)));
+                            }
+                            out.push(reference);
                         }
                         Err(e) => fail = Some(e),
                     }

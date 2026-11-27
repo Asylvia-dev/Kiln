@@ -194,6 +194,7 @@ pub(crate) fn build(region: Region) -> Result<WorldData> {
         unit, 0., 0., 0., 0., 0., -unit, 0., 0., unit, 0., 0., 0., 0., 0., 1.,
     ]);
     let mut world = WorldData {
+        point_lights: Vec::new(),
         interior_light: None,
         interior_instances: Vec::new(),
         centre: region.centre,
