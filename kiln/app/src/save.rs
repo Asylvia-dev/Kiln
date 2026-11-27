@@ -334,6 +334,31 @@ mod tests {
     }
 
     #[test]
+    fn complete_v1_and_v2_saves_encode_byte_for_byte() {
+        let p = profile();
+        p.plugin("Room.esp", 0, &["Skyrim.esm"], &[]);
+        let order = p.order("*Room.esp");
+        let shared = concat!(
+            "KILN-SAVE\t1\n",
+            "player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0\n",
+            "resident\tSkyrim.esm\t03550c\t08b827\t23\n",
+            "taken\tSkyrimSE\tcell\tSkyrim.esm\t000042\tSkyrim.esm\t000043\tSkyrim.esm\t000044\t2\n",
+            "end\taaa192a9\n",
+        );
+        let split = concat!(
+            "KILN-SAVE\t2\n",
+            "player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0\n",
+            "resident\tSkyrim.esm\t03550c\tRoom.esp\t08b827\t23\n",
+            "taken\tSkyrimSE\tcell\tSkyrim.esm\t000042\tSkyrim.esm\t000043\tSkyrim.esm\t000044\t2\n",
+            "end\tffe6c722\n",
+        );
+        for fixture in [shared, split] {
+            let save = Save::decode(fixture, &order).unwrap();
+            assert_eq!(save.encode(&order).unwrap(), fixture);
+        }
+    }
+
+    #[test]
     fn one_placed_stack_stays_taken_after_a_save() {
         let order = profile().order("");
         let world = Place::world(0x3c);
