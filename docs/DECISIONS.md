@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Loot traces each actor template category independently
+
+ACBS controls which fields an NPC inherits. A listed actor keeps its identity even when a leveled template supplies its traits. A broken template branch reports the problem and returns the closest readable actor so callers can still use its data.
+
 ## 2026-11-27 — Readers keep what they can't interpret, and probes separate our errors from the data's
 
 Three reader families landed for quests and dialogue, loot, and sound. A Fable review of each found no misread field, and the same gap in all three: an unknown condition function, script property, subrecord or dangling entry failed the whole record. A player's modded install has all of those.

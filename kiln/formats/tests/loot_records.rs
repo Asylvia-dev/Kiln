@@ -582,7 +582,73 @@ fn actor_template_categories_and_links_survive_a_cyclic_nested_list() {
     assert!(template_flags.uses(TemplateFlags::FACTIONS | TemplateFlags::INVENTORY));
     assert!(!template_flags.uses(TemplateFlags::TRAITS));
     assert_eq!(template, Some(GLOBAL + 1));
-    assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL + 2]);
+    assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL]);
+}
+
+#[test]
+fn category_sources_follow_the_selected_bit_and_keep_the_nearest_readable_actor() {
+    fn actor(id: u32, flags: u16, target: u32) -> Vec<u8> {
+        let mut acbs = [0; 24];
+        acbs[18..20].copy_from_slice(&flags.to_le_bytes());
+        record(
+            b"NPC_",
+            0,
+            id,
+            &[field(b"ACBS", &acbs), field(b"TPLT", &target.to_le_bytes())].concat(),
+        )
+    }
+    let inventory = TemplateFlags::INVENTORY;
+    let traits = TemplateFlags::TRAITS;
+    let a = RAW;
+    let b = RAW + 1;
+    let c = RAW + 2;
+    let list = RAW + 3;
+    let ix = index(
+        b"LVLN",
+        &lvlo(a, 1, 1),
+        &[
+            actor(a, traits, list),
+            record(b"LVLN", 0, list, &lvlo(b, 1, 1)),
+            actor(b, inventory, c),
+            record(b"NPC_", 0, c, &[]),
+        ]
+        .concat(),
+    );
+    assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL, GLOBAL + 1]);
+    for (id, category, expected) in [
+        (GLOBAL, inventory, GLOBAL),
+        (GLOBAL, traits, GLOBAL + 1),
+        (GLOBAL + 1, inventory, GLOBAL + 2),
+        (GLOBAL + 1, traits, GLOBAL + 1),
+    ] {
+        let sources = actor_sources(&ix, id, category).unwrap();
+        assert_eq!(sources.values, [expected]);
+        assert!(sources.issues.is_empty(), "{:?}", sources.issues);
+    }
+    for (target, tail, expected, issue) in [
+        (c, record(b"NPC_", 0, c, &[]), GLOBAL + 2, None),
+        (a, vec![], GLOBAL + 1, Some("cycle")),
+        (c, vec![], GLOBAL + 1, Some("FE000903")),
+        (
+            c,
+            record(b"NPC_", 0, c, &field(b"ACBS", &[0])),
+            GLOBAL + 1,
+            Some("ACBS"),
+        ),
+    ] {
+        let ix = index(
+            b"LVLN",
+            &lvlo(a, 1, 1),
+            &[actor(a, traits, b), actor(b, traits, target), tail].concat(),
+        );
+        let sources = actor_sources(&ix, GLOBAL, traits).unwrap();
+        assert_eq!(sources.values, [expected]);
+        assert_eq!(sources.issues.len(), usize::from(issue.is_some()));
+        if let Some(issue) = issue {
+            assert!(sources.issues[0].contains(issue));
+        }
+        assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL]);
+    }
 }
 
 #[test]

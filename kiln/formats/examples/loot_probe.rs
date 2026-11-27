@@ -15,6 +15,7 @@ type R<T> = Result<T, Box<dyn Error>>;
 enum Row {
     List([u8; 4], u8, u8, u32),
     Entry(u16, u32, u16),
+    Traits(Vec<u32>),
     Container,
     Stack(u32, i32),
     Lock(loot::LockLevel, u32, u8),
@@ -62,6 +63,21 @@ fn survey(path: &str) -> R<BTreeMap<u32, Vec<Row>>> {
                     value(n, "x")?.parse()?,
                 ),
             ),
+            ["ACTOR-TRAITS", id, count, ..] => {
+                let (_, choices) = line.split_once(" [").ok_or("missing trait sources")?;
+                let choices = choices
+                    .strip_suffix(']')
+                    .ok_or("unterminated trait sources")?;
+                let sources = choices
+                    .split(", ")
+                    .filter(|s| !s.is_empty())
+                    .map(|s| form(s.split_once(" (").ok_or("missing trait source race")?.0))
+                    .collect::<R<Vec<_>>>()?;
+                if sources.len() != count.parse::<usize>()? {
+                    return Err(format!("trait source count mismatch: {line}").into());
+                }
+                (form(id)?, Row::Traits(sources))
+            }
             ["CONTAINER", id] => (form(id)?, Row::Container),
             ["INVENTORY", id, item, n] if id.starts_with("CONT:") => {
                 (form(id)?, Row::Stack(form(item)?, value(n, "x")?.parse()?))
@@ -74,7 +90,7 @@ fn survey(path: &str) -> R<BTreeMap<u32, Vec<Row>>> {
                     value(fl, "flags=")?.parse()?,
                 ),
             ),
-            ["LEVEL-LIST" | "LEVEL-ENTRY" | "CONTAINER" | "LOCK", ..] => {
+            ["LEVEL-LIST" | "LEVEL-ENTRY" | "CONTAINER" | "LOCK" | "ACTOR-TRAITS", ..] => {
                 return Err(format!("malformed survey row {line}").into())
             }
             ["INVENTORY", id, ..] if id.starts_with("CONT:") => {
@@ -191,7 +207,20 @@ fn main() -> R<()> {
                     failures += 1;
                 }
                 if let Some(want) = expected.remove(&id) {
-                    let actual = rows(tag, &record.kind);
+                    let actual = if matches!(record.kind, LootKind::Actor { .. }) {
+                        let mut sources =
+                            loot::actor_sources(&ix, id, loot::TemplateFlags::TRAITS)?;
+                        if !sources.issues.is_empty() {
+                            return Err(
+                                format!("survey actor {id:08X}: {:?}", sources.issues).into()
+                            );
+                        }
+                        // quest_survey emits its BTreeSet in ascending global FormID order.
+                        sources.values.sort_unstable();
+                        vec![Row::Traits(sources.values)]
+                    } else {
+                        rows(tag, &record.kind)
+                    };
                     if actual != want {
                         failures += 1;
                         eprintln!(

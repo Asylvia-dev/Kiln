@@ -10,6 +10,8 @@ mod items;
 pub use items::*;
 mod lists;
 pub use lists::*;
+mod walk;
+pub use walk::{actor_sources, outcomes};
 
 use super::{
     merged_records::checked_subrecords, sub, EsmError, MergedIndex, MergedRecord, REC_DELETED,
