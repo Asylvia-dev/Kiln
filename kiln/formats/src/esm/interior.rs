@@ -4,7 +4,7 @@ use super::{sub, subrecords, u32_of, EsmError, Index, Item, Plugin};
 use crate::{bin::Cur, bsa::Archives};
 use std::{collections::HashMap, error::Error, fs, io, path::Path};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Teleport {
     pub door: u32,
     /// Arrival marker in destination cell coordinates. Rotation is in radians.
@@ -26,7 +26,7 @@ impl Teleport {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lighting {
     pub ambient: [u8; 3],
     pub directional: [u8; 3],
@@ -57,6 +57,23 @@ impl Lighting {
         if mask & 0x20 != 0 { self.rotation = parent.rotation; }
         if mask & 0x40 != 0 { self.directional_fade = parent.directional_fade; }
     }
+
+    pub(super) fn template(id: u32, fields: &[([u8; 4], &[u8])]) -> Result<Self, EsmError> {
+        Self::read(sub(fields, b"DATA").ok_or_else(|| EsmError(format!("LGTM {id:08x} has no DATA")))?)
+    }
+
+    pub(super) fn cell(cell: u32, local: Option<&[u8]>, template: Option<u32>, parent: Option<Self>) -> Result<Self, EsmError> {
+        let mut light = match local {
+            Some(b) => Self::read(b)?,
+            None => parent.ok_or_else(|| EsmError(format!("CELL {cell:08x} has neither XCLL nor LTMP")))?,
+        };
+        if let (Some(b), Some(parent)) = (local, parent) {
+            // Skyrim XCLL has a per-field inheritance mask after light-fade end.
+            light.inherit(parent, b.get(88..92).and_then(u32_of).unwrap_or(0));
+        }
+        light.template = template;
+        Ok(light)
+    }
 }
 
 impl Index {
@@ -71,19 +88,9 @@ impl Index {
             let h = self.lighting_templates.get(&id).ok_or_else(|| EsmError(format!("missing LGTM {id:08x}")))?;
             let bytes = p.record_data(h)?;
             let fields = subrecords(&bytes);
-            Lighting::read(sub(&fields, b"DATA").ok_or_else(|| EsmError(format!("LGTM {id:08x} has no DATA")))?)
+            Lighting::template(id, &fields)
         }).transpose()?;
-        let mut light = match local {
-            Some(b) => Lighting::read(b)?,
-            None => template_light.ok_or_else(|| EsmError(format!("CELL {cell:08x} has neither XCLL nor LTMP")))?,
-        };
-        if let (Some(b), Some(parent)) = (local, template_light) {
-            // Skyrim XCLL has a per-field inheritance mask after light-fade end.
-            let inherit = b.get(88..92).and_then(u32_of).unwrap_or(0);
-            light.inherit(parent, inherit);
-        }
-        light.template = template;
-        Ok(light)
+        Lighting::cell(cell, local, template, template_light)
     }
 
     /// Player-facing names by base form. English FULLs in Skyrim.esm are string IDs.
@@ -93,8 +100,7 @@ impl Index {
         let mut strings = HashMap::new();
         let localized = header.flags & 0x80 != 0;
         if localized {
-            let stem = Path::new(&p.name).file_stem().and_then(|s| s.to_str()).ok_or("invalid plugin filename")?;
-            let name = format!("{stem}_English.STRINGS");
+            let name = english_strings(&p.name)?;
             let bytes = match fs::read(data.join("Strings").join(&name)) {
                 Ok(b) => b,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => arch.read(&format!(r"Strings\{name}"))?
@@ -108,21 +114,30 @@ impl Index {
             let data = p.record_data(h)?;
             let fields = subrecords(&data);
             let Some(full) = sub(&fields, b"FULL") else { continue };
-            let name = if localized {
-                let key = u32_of(full).ok_or_else(|| format!("short FULL on {id:08x}"))?;
-                if key == 0 { continue; }
-                let Some(name) = strings.get(&key) else {
-                    eprintln!("kiln: missing STRINGS ID {key} for item {id:08x}");
-                    continue;
-                };
-                name.clone()
-            } else {
-                display_text(full.split(|&v| v == 0).next().unwrap_or_default())
-            };
-            if !name.is_empty() { result.insert(id, name); }
+            if let Some(name) = item_name(id, full, localized.then_some(&strings))? { result.insert(id, name); }
         }
         Ok(result)
     }
+}
+
+pub(super) fn english_strings(plugin: &str) -> Result<String, Box<dyn Error>> {
+    let stem = Path::new(plugin).file_stem().and_then(|s| s.to_str()).ok_or("invalid plugin filename")?;
+    Ok(format!("{stem}_English.STRINGS"))
+}
+
+pub(super) fn item_name(id: u32, full: &[u8], strings: Option<&HashMap<u32, String>>) -> Result<Option<String>, Box<dyn Error>> {
+    let name = if let Some(strings) = strings {
+        let key = u32_of(full).ok_or_else(|| format!("short FULL on {id:08x}"))?;
+        if key == 0 { return Ok(None); }
+        let Some(name) = strings.get(&key) else {
+            eprintln!("kiln: missing STRINGS ID {key} for item {id:08x}");
+            return Ok(None);
+        };
+        name.clone()
+    } else {
+        display_text(full.split(|&v| v == 0).next().unwrap_or_default())
+    };
+    Ok((!name.is_empty()).then_some(name))
 }
 
 pub fn takeable(tag: &[u8; 4]) -> bool {
@@ -148,7 +163,7 @@ mod tests {
     }
 }
 
-fn string_table(bytes: &[u8]) -> Result<HashMap<u32, String>, Box<dyn Error>> {
+pub(super) fn string_table(bytes: &[u8]) -> Result<HashMap<u32, String>, Box<dyn Error>> {
     let mut c = Cur::new(bytes);
     let count = c.u32()? as usize;
     let size = c.u32()? as usize;

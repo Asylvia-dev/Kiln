@@ -61,20 +61,28 @@ impl PointLight {
         })
     }
 
-    fn placed(mut self, fields: &Fields, scale: f32) -> Result<Self, EsmError> {
+    pub(super) fn placed(mut self, fields: &Fields, scale: f32) -> Result<Self, EsmError> {
         // xEdit's wbREFRRadiusToStr adds the signed on-disk XRDS to the base radius.
-        if let Some(b) = sub(fields, b"XRDS") { self.radius += finite(&mut Cur::new(b))?; }
-        self.radius *= scale;
-        if let Some(b) = sub(fields, b"XLIG") {
-            let mut c = Cur::new(b);
-            self.fov += finite(&mut c)?;
-            self.fade += finite(&mut c)?;
-            self.end_distance_cap = finite(&mut c)?;
-            self.shadow_bias = finite(&mut c)?;
-            // Some records carry a fifth, undocumented word.
+        let (radius, light) = placement_fields(fields)?;
+        self.radius = (self.radius + radius) * scale;
+        if let Some([fov, fade, cap, bias]) = light {
+            self.fov += fov;
+            self.fade += fade;
+            self.end_distance_cap = cap;
+            self.shadow_bias = bias;
         }
         Ok(self)
     }
+}
+
+pub(super) fn placement_fields(fields: &Fields) -> Result<(f32, Option<[f32; 4]>), EsmError> {
+    let radius = sub(fields, b"XRDS").map(|b| finite(&mut Cur::new(b))).transpose()?.unwrap_or(0.0);
+    let light = sub(fields, b"XLIG").map(|b| {
+        // Some records carry a fifth, undocumented word.
+        let mut c = Cur::new(b);
+        Ok([finite(&mut c)?, finite(&mut c)?, finite(&mut c)?, finite(&mut c)?])
+    }).transpose()?;
+    Ok((radius, light))
 }
 
 impl Index {
