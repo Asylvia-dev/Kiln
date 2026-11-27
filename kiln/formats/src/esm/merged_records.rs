@@ -5,9 +5,6 @@ use super::{
 use crate::loadorder::{Form, Header, LoadOrder};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::sync::Mutex;
 
 /// Bounds a single record allocation, independently of how many records a plugin contains.
 const MAX_RECORD: usize = 256 * 1024 * 1024;
@@ -34,53 +31,16 @@ struct Scope {
     exterior_block: bool,
 }
 
-struct Source {
-    file: BufReader<File>,
-    /// Logical read position, so adjacent small record reads can reuse the same buffer.
-    position: Option<u64>,
-    len: u64,
-}
-
-impl Source {
-    fn plugin(&mut self, name: &str) -> io::Result<Plugin> {
-        self.position = None;
-        self.file.rewind()?;
-        let mut data = Vec::new();
-        self.file.read_to_end(&mut data)?;
-        self.position = Some(data.len() as u64);
-        Ok(Plugin {
-            name: name.to_owned(),
-            data,
-        })
-    }
-
-    fn payload(&mut self, h: &RecHeader) -> io::Result<Vec<u8>> {
-        let start = (h.offset as u64).saturating_add(24);
-        if start.saturating_add(u64::from(h.size)) > self.len || h.size as usize > MAX_RECORD {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "record outside file or too large",
-            ));
-        }
-        if let Some(current) = self.position.take() {
-            self.file.seek_relative(start as i64 - current as i64)?;
-        } else {
-            self.file.seek(SeekFrom::Start(start))?;
-        }
-        let mut raw = vec![0; h.size as usize];
-        self.file.read_exact(&mut raw)?;
-        self.position = Some(start + u64::from(h.size));
-        Ok(raw)
-    }
-}
-
-fn check_size(h: &RecHeader, raw: &[u8]) -> Result<(), EsmError> {
+fn payload<'a>(file: &'a Plugin, h: &RecHeader) -> Result<Cow<'a, [u8]>, EsmError> {
+    let start = h.offset.checked_add(24).ok_or_else(|| EsmError("record offset overflow".into()))?;
+    let raw = file.data.get(start..).and_then(|tail| tail.get(..h.size as usize))
+        .ok_or_else(|| EsmError("record outside file".into()))?;
     if raw.len() > MAX_RECORD
         || (h.flags & REC_COMPRESSED != 0 && super::u32_of(raw).is_some_and(|size| size as usize > MAX_RECORD))
     {
         return Err(EsmError("record exceeds 256 MiB".into()));
     }
-    Ok(())
+    decode_record(h, raw)
 }
 
 pub(super) fn checked_subrecords(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, EsmError> {
@@ -92,7 +52,7 @@ pub(super) fn checked_subrecords(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, E
 }
 
 /// A read-only snapshot of the active order. Record and child keys are session-global IDs.
-/// Only one plugin's bytes are staged during construction. Queries seek in the winning file.
+/// The winning header addresses immutable plugin bytes, also shared by streaming workers.
 ///
 /// ```compile_fail,E0616
 /// use kiln_formats::esm::{Index, MergedIndex};
@@ -102,7 +62,7 @@ pub(super) fn checked_subrecords(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, E
 /// ```
 pub struct MergedIndex {
     pub(super) order: LoadOrder,
-    files: Vec<Mutex<Source>>,
+    files: Vec<Plugin>,
     winners: HashMap<u32, MergedRecord>,
     children: HashMap<u32, Vec<u32>>,
     world_cells: HashMap<u32, Vec<u32>>,
@@ -124,22 +84,15 @@ impl MergedIndex {
             index: Index::default(),
             issues: Vec::new(),
         };
+        let mut files = Vec::with_capacity(order.plugins().len());
         for (i, entry) in order.plugins().iter().enumerate() {
             let name = &entry.header.name;
-            let io_error = |e| EsmError(format!("{name}: {e}"));
-            let file = File::open(order.data_dir().join(name)).map_err(io_error)?;
-            let len = file.metadata().map_err(io_error)?.len();
-            let mut source = Source {
-                file: BufReader::new(file),
-                len,
-                position: None,
-            };
-            let plugin = source.plugin(name).map_err(io_error)?;
+            let plugin = Plugin::open(&order.data_dir().join(name)).map_err(|e| EsmError(format!("{name}: {e}")))?;
             if Header::parse(&plugin)? != entry.header {
                 return Err(EsmError(format!("{name}: header changed since discovery")));
             }
             merged.survey(i, &plugin);
-            merged.files.push(Mutex::new(source));
+            files.push(plugin);
         }
 
         // Apply winners in file order. This also makes EDID conflicts and child enumeration
@@ -156,14 +109,10 @@ impl MergedIndex {
             }
             records.sort_unstable();
             let name = &order.plugins()[i].header.name;
-            let plugin = merged.files[i]
-                .get_mut()
-                .unwrap()
-                .plugin(name)
-                .map_err(|e| EsmError(format!("{name}: {e}")))?;
+            let plugin = &files[i];
             for (_, id) in records {
                 let rec = merged.winners[&id];
-                match merged.apply(id, rec, &plugin) {
+                match merged.apply(id, rec, plugin) {
                     Ok(()) => {
                         if let Some(cell) = rec.cell {
                             merged.children.entry(cell).or_default().push(id);
@@ -180,17 +129,12 @@ impl MergedIndex {
                 }
             }
         }
+        merged.files = files;
         Ok(merged)
     }
 
     fn apply(&mut self, id: u32, rec: MergedRecord, p: &Plugin) -> Result<(), EsmError> {
-        let h = &rec.header;
-        let raw = p
-            .data
-            .get(h.data_start()..h.end())
-            .ok_or_else(|| EsmError("short record".into()))?;
-        check_size(h, raw)?;
-        let data = decode_record(h, raw)?;
+        let data = payload(p, &rec.header)?;
         let fields = checked_subrecords(&data)?;
         self.index_winner(id, rec, &fields)
     }
@@ -312,12 +256,7 @@ impl MergedIndex {
             .files
             .get(rec.contributor)
             .ok_or_else(|| EsmError("unknown contributor".into()))?;
-        let raw = file.lock().unwrap().payload(h).map_err(|e| EsmError(e.to_string()))?;
-        check_size(h, &raw)?;
-        if h.flags & REC_COMPRESSED == 0 {
-            return Ok(Cow::Owned(raw));
-        }
-        Ok(Cow::Owned(decode_record(h, &raw)?.into_owned()))
+        payload(file, h)
     }
 
     /// Live records directly associated with this CELL, including placed actors, LAND and NAVM.

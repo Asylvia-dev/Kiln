@@ -207,3 +207,18 @@ fn embry_follows_each_winning_record_and_uses_the_active_seat_asset() {
     let assets = Archives::from_load_order(index.order()).unwrap();
     assert_eq!(chair.seat_merged(&assets, &index).unwrap().unwrap().pos, [0., 0., 2.]);
 }
+
+#[test]
+fn retained_payload_is_bounded_and_survives_replacing_the_source() {
+    let profile = Profile::new();
+    let original = field(b"EDID", b"original");
+    profile.plugin("Skyrim.esm", 1, &[], &record(b"GLOB", 0, 0x801, &original));
+    let index = MergedIndex::build(&profile.order("")).unwrap();
+    profile.plugin("Skyrim.esm", 1, &[], &[]);
+    let mut rec = *index.get(0x801).unwrap();
+    assert_eq!(index.data(&rec).unwrap().as_ref(), original);
+    rec.header.size = u32::MAX;
+    assert!(index.data(&rec).is_err());
+    rec.header.offset = usize::MAX;
+    assert!(index.data(&rec).is_err());
+}

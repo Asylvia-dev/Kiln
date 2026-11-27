@@ -404,16 +404,80 @@ fn readers(merged: &MergedIndex) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct BenchCell {
+    form: u32,
+    group: (usize, usize),
+}
+
+fn cell_time(cells: &[BenchCell], threads: usize, read: &(dyn Fn(BenchCell) + Sync)) -> std::time::Duration {
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        for chunk in cells.chunks(cells.len().div_ceil(threads)) {
+            scope.spawn(move || {
+                for &cell in chunk { read(cell); }
+            });
+        }
+    });
+    start.elapsed()
+}
+
+fn bench_cells(merged: &MergedIndex) -> Result<()> {
+    use kiln_formats::esm::{Index, Plugin};
+    let file = Plugin::open(&merged.order().data_dir().join(GAME))?;
+    let old = Index::build(&file)?;
+    let mut candidates: Vec<_> = old.cells.iter().filter_map(|(&(world, x, y), c)| {
+        (world == TAMRIEL && merged.cell_at(world, x, y)?.form == c.form).then_some(BenchCell {
+            form: c.form, group: c.children?,
+        })
+    }).collect();
+    // A stable sample spread over Tamriel. Require identical decoded work, including placements.
+    candidates.sort_unstable_by_key(|c| c.form.wrapping_mul(2654435761));
+    let mut cells = Vec::new();
+    let mut placements = 0;
+    for cell in candidates {
+        let refs = Index::references(&file, cell.group)?;
+        if refs.is_empty() { continue; }
+        let land = Index::land(&file, cell.group)?;
+        if land.is_some() && land == merged.land(cell.form)? && refs == merged.placements(cell.form)? {
+            placements += refs.len();
+            cells.push(cell);
+            if cells.len() == 1000 { break; }
+        }
+    }
+    assert_eq!(cells.len(), 1000, "not enough comparable Tamriel cells");
+    println!("Benchmark sample: 1000 matching LAND records and {placements} matching placements");
+    for threads in [1, 16] {
+        let measure = |name, single: &(dyn Fn(BenchCell) + Sync), merged: &(dyn Fn(BenchCell) + Sync)| {
+            let mut times = [Vec::new(), Vec::new()];
+            for round in 0..7 {
+                for side in [round % 2, 1 - round % 2] {
+                    let read = [single, merged][side];
+                    times[side].push(cell_time(&cells, threads, read));
+                }
+            }
+            let [single, merged] = times.map(|mut t| { t.sort_unstable(); t[3].as_secs_f64() * 1000. });
+            println!("{name} 1000 cells, {threads} thread(s), median of 7: single {single:.2} ms, merged {merged:.2} ms ({:.2}x)", merged / single);
+        };
+        measure("land", &|c| { std::hint::black_box(Index::land(&file, c.group).unwrap()); },
+            &|c| { std::hint::black_box(merged.land(c.form).unwrap()); });
+        measure("placements", &|c| { std::hint::black_box(Index::references(&file, c.group).unwrap()); },
+            &|c| { std::hint::black_box(merged.placements(c.form).unwrap()); });
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: loadorder_probe <Skyrim Data> [--measure]";
+    let usage = "usage: loadorder_probe <Skyrim Data> [--measure|--bench-cells]";
     let data = args.next().map(PathBuf::from).ok_or(usage)?;
     let mode = args.next();
-    if mode.as_ref().is_some_and(|v| v != "--measure") || args.next().is_some() {
+    if mode.as_ref().is_some_and(|v| v != "--measure" && v != "--bench-cells") || args.next().is_some() {
         return Err(usage.into());
     }
     let order = LoadOrder::open(&data)?;
     let merged = build(&order)?;
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--bench-cells")) { return bench_cells(&merged); }
     if mode.is_some() {
         return Ok(());
     }
