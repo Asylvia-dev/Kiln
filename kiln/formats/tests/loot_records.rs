@@ -458,6 +458,56 @@ fn outcome_walk_terminates_on_self_and_mutual_cycles_and_keeps_distinct_leaves()
         .is_empty());
 }
 #[test]
+fn audit_sees_the_suppliers_links_including_explicit_nulls_and_embedded_textures() {
+    let texture = [
+        &1u32.to_le_bytes()[..],
+        &3u32.to_le_bytes(),
+        b"arm",
+        &RAW.to_le_bytes(),
+        &42u32.to_le_bytes(),
+    ]
+    .concat();
+    let fields = [
+        field(b"DATA", &[0; 8]),
+        field(b"MODS", &texture),
+        field(b"KWDA", &[0; 4]),
+    ]
+    .concat();
+    let ix = index(b"MISC", &fields, &record(b"TXST", 0, RAW, &[]));
+    let seen = std::cell::RefCell::new(Vec::new());
+    let r = read_with_links(&ix, 0x900, |link| {
+        if let Some(id) = link {
+            assert_eq!(ix.get(id).unwrap().header.tag, *b"TXST");
+        }
+        seen.borrow_mut().push(link);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        r.supporting_links,
+        [SupportingLink {
+            tag: *b"MODS",
+            subrecord: 1,
+            offset: 11,
+            form: Some(GLOBAL)
+        }]
+    );
+    assert_eq!(*seen.borrow(), [None, Some(GLOBAL)]);
+    assert!(
+        read_with_links(&ix, 0x900, |_| Err(kiln_formats::esm::EsmError(
+            "rejected link".into()
+        )))
+        .is_err()
+    );
+    for invalid in [
+        &texture[..texture.len() - 1],
+        &[texture.clone(), vec![0]].concat()[..],
+    ] {
+        let fields = [field(b"DATA", &[0; 8]), field(b"MODS", invalid)].concat();
+        assert!(read(&index(b"MISC", &fields, &[]), 0x900).is_err());
+    }
+}
+#[test]
 fn short_fields_inconsistent_counts_and_partial_tails_fail() {
     for b in [
         field(b"LVLO", &[0; 11]),

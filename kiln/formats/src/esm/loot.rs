@@ -3,6 +3,7 @@
 //! Layouts: [xEdit Skyrim definitions](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas).
 mod groups;
 pub use groups::*;
+mod item_links;
 mod items;
 pub use items::*;
 mod lists;
@@ -30,8 +31,19 @@ pub struct RawField {
     pub bytes: Vec<u8>,
 }
 
+/// A model, destruction, art, impact or sound link. The subrecord index and byte
+/// offset distinguish repeated textures and the two links in a destruction stage.
+#[derive(Debug, PartialEq)]
+pub struct SupportingLink {
+    pub tag: [u8; 4],
+    pub subrecord: usize,
+    pub offset: usize,
+    pub form: Link,
+}
+
 #[derive(Debug)]
 pub struct LootRecord {
+    pub supporting_links: Vec<SupportingLink>,
     pub editor_id: Option<String>,
     pub name: Option<Text>,
     pub keywords: Vec<Link>,
@@ -88,6 +100,7 @@ struct Fields<'a> {
     ix: &'a MergedIndex,
     rec: &'a MergedRecord,
     all: &'a [([u8; 4], &'a [u8])],
+    visit: &'a dyn Fn(Link) -> R<()>,
 }
 
 impl Fields<'_> {
@@ -95,7 +108,9 @@ impl Fields<'_> {
         sub(self.all, tag)
     }
     fn link(&self, raw: u32) -> R<Link> {
-        Ok(self.ix.resolve(self.rec, raw)?.map(|f| f.global))
+        let form = self.ix.resolve(self.rec, raw)?.map(|f| f.global);
+        (self.visit)(form)?;
+        Ok(form)
     }
     fn form(&self, tag: &[u8; 4]) -> R<Link> {
         match self.get(tag) {
@@ -156,11 +171,10 @@ fn float(b: &[u8], at: usize) -> f32 {
 }
 
 fn check_count(tag: &[u8; 4], declared: Option<usize>, actual: usize) -> R<()> {
-    if declared.is_some_and(|n| n != actual) {
+    if let Some(n) = declared.filter(|n| *n != actual) {
         return Err(EsmError(format!(
-            "{} declares {} entries, found {actual}",
-            latin1(tag),
-            declared.unwrap()
+            "{} declares {n} entries, found {actual}",
+            latin1(tag)
         )));
     }
     Ok(())
@@ -169,46 +183,76 @@ fn check_count(tag: &[u8; 4], declared: Option<usize>, actual: usize) -> R<()> {
 /// Decode one live winning record. Validate subrecord framing through the last byte,
 /// including subrecords whose contents belong to another reader.
 pub fn read(ix: &MergedIndex, id: u32) -> R<LootRecord> {
+    read_with_links(ix, id, |_| Ok(()))
+}
+
+/// As read(), also visiting each on-disk form link in the decoded fields, including
+/// explicit nulls. An audit can check winner existence independently of translation.
+pub fn read_with_links(ix: &MergedIndex, id: u32, visit: impl Fn(Link) -> R<()>) -> R<LootRecord> {
+    with_fields(ix, id, &visit, |f| f.decode())
+}
+
+fn with_fields<T>(
+    ix: &MergedIndex,
+    id: u32,
+    visit: &dyn Fn(Link) -> R<()>,
+    decode: impl FnOnce(&Fields<'_>) -> R<T>,
+) -> R<T> {
     let rec = ix
         .get(id)
         .filter(|r| r.header.flags & REC_DELETED == 0)
         .ok_or_else(|| EsmError(format!("no live record {id:08X}")))?;
     let data = ix.data(rec)?;
     let all = checked_subrecords(&data)?;
-    let f = Fields { ix, rec, all: &all };
-    let kind = match &rec.header.tag {
-        b"LVLI" | b"LVLN" => LootKind::Leveled(f.leveled()?),
-        b"CONT" => LootKind::Container(f.container()?),
-        b"NPC_" => LootKind::Actor {
-            inventory: f.inventory()?,
-            factions: f.memberships()?,
-        },
-        b"FLST" => LootKind::FormList(f.forms(b"LNAM")?),
-        b"KYWD" => LootKind::Keyword {
-            color: f.get(b"CNAM").map(|b| exact(b"CNAM", b)).transpose()?,
-        },
-        b"FACT" => LootKind::Faction(f.faction()?),
-        b"GLOB" => LootKind::Global(f.global()?),
-        b"REFR" | b"ACHR" => LootKind::Placed(f.placed()?),
-        b"KEYM" | b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"INGR" | b"BOOK" | b"SCRL"
-        | b"SLGM" => LootKind::Item(f.item()?),
-        tag => return Err(EsmError(format!("unsupported loot record {}", latin1(tag)))),
-    };
-    let raw = all
-        .iter()
-        .enumerate()
-        .filter(|(_, (tag, _))| matches!(tag, b"VMAD" | b"CTDA" | b"CIS1" | b"CIS2"))
-        .map(|(index, (tag, b))| RawField {
-            index,
-            tag: *tag,
-            bytes: b.to_vec(),
-        })
-        .collect();
-    Ok(LootRecord {
-        editor_id: f.get(b"EDID").map(latin1),
-        keywords: f.keywords()?,
-        name: f.get(b"FULL").map(|b| f.text(b"FULL", b)).transpose()?,
-        raw,
-        kind,
+    decode(&Fields {
+        ix,
+        rec,
+        all: &all,
+        visit,
     })
+}
+
+impl Fields<'_> {
+    fn decode(&self) -> R<LootRecord> {
+        let kind = match &self.rec.header.tag {
+            b"LVLI" | b"LVLN" => LootKind::Leveled(self.leveled()?),
+            b"CONT" => LootKind::Container(self.container()?),
+            b"NPC_" => LootKind::Actor {
+                inventory: self.inventory()?,
+                factions: self.memberships()?,
+            },
+            b"FLST" => LootKind::FormList(self.forms(b"LNAM")?),
+            b"KYWD" => LootKind::Keyword {
+                color: self.get(b"CNAM").map(|b| exact(b"CNAM", b)).transpose()?,
+            },
+            b"FACT" => LootKind::Faction(self.faction()?),
+            b"GLOB" => LootKind::Global(self.global()?),
+            b"REFR" | b"ACHR" => LootKind::Placed(self.placed()?),
+            b"KEYM" | b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"INGR" | b"BOOK"
+            | b"SCRL" | b"SLGM" => LootKind::Item(self.item()?),
+            tag => return Err(EsmError(format!("unsupported loot record {}", latin1(tag)))),
+        };
+        let raw = self
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, (tag, _))| matches!(tag, b"VMAD" | b"CTDA" | b"CIS1" | b"CIS2"))
+            .map(|(index, (tag, b))| RawField {
+                index,
+                tag: *tag,
+                bytes: b.to_vec(),
+            })
+            .collect();
+        Ok(LootRecord {
+            editor_id: self.get(b"EDID").map(latin1),
+            keywords: self.keywords()?,
+            supporting_links: self.supporting_links()?,
+            name: self
+                .get(b"FULL")
+                .map(|b| self.text(b"FULL", b))
+                .transpose()?,
+            raw,
+            kind,
+        })
+    }
 }

@@ -79,13 +79,7 @@ pub struct Placed {
 
 /// Read KSIZ/KWDA on any winning record, including types outside the loot module.
 pub fn keywords(ix: &MergedIndex, id: u32) -> R<Vec<Link>> {
-    let rec = ix
-        .get(id)
-        .filter(|r| r.header.flags & REC_DELETED == 0)
-        .ok_or_else(|| EsmError(format!("no live record {id:08X}")))?;
-    let data = ix.data(rec)?;
-    let all = checked_subrecords(&data)?;
-    Fields { ix, rec, all: &all }.keywords()
+    with_fields(ix, id, &|_| Ok(()), |f| f.keywords())
 }
 
 impl Fields<'_> {
