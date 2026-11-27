@@ -3,7 +3,7 @@ mod fixture;
 
 use fixture::{group, record};
 use kiln_formats::esm::{
-    MergedIndex, G_CELL_CHILDREN, G_EXT_BLOCK, G_TOP, G_WORLD_CHILDREN, REC_COMPRESSED, REC_DELETED, REC_IGNORED,
+    MergedIndex, G_CELL_CHILDREN, G_EXT_BLOCK, G_EXT_SUBBLOCK, G_TOP, G_WORLD_CHILDREN, REC_COMPRESSED, REC_DELETED, REC_IGNORED,
 };
 #[path = "support/order_profile.rs"]
 mod profile;
@@ -14,6 +14,43 @@ fn placed(tag: &[u8; 4], id: u32, base: u32, x: f32) -> Vec<u8> {
     transform[..4].copy_from_slice(&x.to_le_bytes());
     let fields = [field(b"NAME", &base.to_le_bytes()), field(b"DATA", &transform)].concat();
     record(tag, 0, id, &fields)
+}
+
+fn world_with_children(world: u32, children: &[u8]) -> Vec<u8> {
+    let records = [record(b"WRLD", 0, world, &[]), group(world, G_WORLD_CHILDREN, children)].concat();
+    group(u32::from_le_bytes(*b"WRLD"), G_TOP, &records)
+}
+
+#[test]
+fn overriding_cell_water_preserves_every_master_placement() {
+    const WORLD: u32 = 0x3c;
+    const CELL: u32 = 0x900;
+    let exterior = |water: f32, children: &[u8]| {
+        let fields = [field(b"XCLC", &[0; 8]), field(b"DATA", &[2]), field(b"XCLW", &water.to_le_bytes())].concat();
+        let mut records = record(b"CELL", 0, CELL, &fields);
+        records.extend(children);
+        world_with_children(WORLD, &group(0, G_EXT_BLOCK, &group(0, G_EXT_SUBBLOCK, &records)))
+    };
+    let profile = Profile::new();
+    let refs = [placed(b"REFR", 0xaaa, 0x910, 1.), placed(b"REFR", 0xaab, 0x911, 2.)].concat();
+    let children = group(CELL, G_CELL_CHILDREN, &group(CELL, 9, &refs)); // temporary children
+    profile.plugin("Skyrim.esm", 1, &[], &exterior(12., &children));
+    profile.plugin("Water.esp", 0, &["Skyrim.esm"], &exterior(24., &[]));
+    let master_order = profile.order("");
+    let master = MergedIndex::build(&master_order).unwrap();
+    let order = profile.order("*Water.esp");
+    let merged = MergedIndex::build(&order).unwrap();
+
+    assert!(merged.issues.is_empty(), "{:?}", merged.issues);
+    assert_eq!(master.cell_at(WORLD, 0, 0).unwrap().water, Some(12.));
+    assert_eq!(merged.cell_at(WORLD, 0, 0).unwrap().water, Some(24.));
+    assert_eq!(merged.world_cells(WORLD), &[CELL]);
+    assert_eq!(merged.get(CELL).unwrap().contributor, 1);
+    assert_eq!(merged.children(CELL), &[0xaaa, 0xaab]);
+    assert_eq!(merged.placements(CELL).unwrap(), master.placements(CELL).unwrap());
+    for id in merged.children(CELL) {
+        assert_eq!(merged.get(*id).unwrap().contributor, 0);
+    }
 }
 
 #[test]
