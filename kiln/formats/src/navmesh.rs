@@ -20,7 +20,7 @@
 //! ```
 
 use crate::bin::Cur;
-use crate::esm::{subrecords, EsmError, Item, Plugin, REC_DELETED, REC_IGNORED};
+use crate::esm::{subrecords, EsmError, Item, MergedIndex, MergedRecord, Plugin, REC_DELETED, REC_IGNORED};
 
 pub const VERSION: u32 = 12;
 pub const MAGIC: u32 = 0xA5E9_A03C;
@@ -33,7 +33,7 @@ pub enum Parent {
     Cell(u32),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tri {
     pub v: [u16; 3],
     pub edge: [i16; 3],
@@ -48,7 +48,7 @@ impl Tri {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Link {
     /// 0 for an edge that meets the other mesh's edge; 1 and 2 come in pairs well apart (jumps).
     pub kind: u32,
@@ -56,14 +56,14 @@ pub struct Link {
     pub tri: u16,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Door {
     pub tri: u16,
     pub crc: u32,
     pub door: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Navmesh {
     pub form: u32,
     pub parent: Parent,
@@ -197,6 +197,40 @@ impl Navmesh {
         Ok(Navmesh { form, parent, verts, tris, links, doors, cover, divisor, bounds, cells, broken })
     }
 
+    fn from_record(form: u32, data: &[u8]) -> Result<Self, String> {
+        let subs = subrecords(data);
+        let nvnm = subs.iter().find(|(t, _)| t == b"NVNM").map(|(_, b)| *b).ok_or("no NVNM")?;
+        Self::read(form, nvnm)
+    }
+
+    fn merged_record(index: &MergedIndex, id: u32, rec: &MergedRecord) -> Result<Self, EsmError> {
+        let mut mesh = Self::from_record(id, &index.data(rec)?).map_err(|e| EsmError(format!("NAVM {id:08x}: {e}")))?;
+        let parent = match &mut mesh.parent {
+            Parent::Grid { world, .. } => world,
+            Parent::Cell(cell) => cell,
+        };
+        *parent = index.link(rec, *parent)?;
+        for link in &mut mesh.links { link.mesh = index.link(rec, link.mesh)?; }
+        for door in &mut mesh.doors { door.door = index.link(rec, door.door)?; }
+        Ok(mesh)
+    }
+
+    /// Live winners within a range of global FormIDs. Use `..` for the whole active order.
+    pub fn in_merged_range(index: &MergedIndex, range: impl std::ops::RangeBounds<u32>) -> Result<Vec<Self>, EsmError> {
+        let mut records: Vec<_> = index.records().filter(|(id, r)| &r.header.tag == b"NAVM"
+            && r.header.flags & REC_DELETED == 0 && range.contains(id)).collect();
+        records.sort_unstable_by_key(|(_, r)| (r.contributor, r.header.offset));
+        records.into_iter().map(|(id, rec)| Self::merged_record(index, id, rec)).collect()
+    }
+
+    /// NAVMs in the winning cell-children group, including additions from later plugins.
+    pub fn in_merged_cell(index: &MergedIndex, cell: u32) -> Result<Vec<Self>, EsmError> {
+        index.children(cell).iter().filter_map(|&id| {
+            let rec = index.get(id)?;
+            (&rec.header.tag == b"NAVM").then(|| Self::merged_record(index, id, rec))
+        }).collect()
+    }
+
     /// The live NAVM records between `start` and `end` (a cell's children group, or the whole
     /// file), each read exactly.
     pub fn in_range(p: &Plugin, start: usize, end: usize) -> Result<Vec<Navmesh>, EsmError> {
@@ -206,11 +240,7 @@ impl Navmesh {
             if fail.is_some() { return false; }
             if let Item::Record(h) = it {
                 if &h.tag == b"NAVM" && h.flags & (REC_DELETED | REC_IGNORED) == 0 {
-                    let read = p.record_data(h).map_err(|e| e.to_string()).and_then(|d| {
-                        let subs = subrecords(&d);
-                        let nvnm = subs.iter().find(|(t, _)| t == b"NVNM").map(|(_, b)| *b).ok_or("no NVNM")?;
-                        Navmesh::read(h.form, nvnm)
-                    });
+                    let read = p.record_data(h).map_err(|e| e.to_string()).and_then(|d| Self::from_record(h.form, &d));
                     match read {
                         Ok(m) => out.push(m),
                         Err(e) => fail = Some(EsmError(format!("NAVM {:08x}: {e}", h.form))),

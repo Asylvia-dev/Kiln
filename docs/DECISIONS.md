@@ -10,6 +10,14 @@ For NIFs, the first use of each linked block or name is covered by its stored by
 
 The install has 524 nonempty SSE particle arrays in 350 mesh files. Each stores six 16-bit words per vertex and three per triangle. A nonzero field enables the arrays, so their schema counts locate the next field even when an exporter misstates the size. [niftools BSTriShape definition](https://github.com/niftools/nifxml/blob/develop/nif.xml#L7497-L7516)
 
+## 2026-11-26 — Preserve the owning slot of injected forms
+
+A plugin's HEDR and master list determine how to read its self-slot object numbers. A save records the resolved owner. Restoring that owner's prefix directly preserves low IDs that a newer plugin injects into an older master's slot.
+
+## 2026-11-26 — Share a load-order snapshot with streaming
+
+The merged index owns the small plugin naming and master tables. Keeping them with the winning headers lets a worker resolve links after discovery returns and lets saves recover the owning plugin from a full or light slot. The snapshot also retains immutable plugin bytes and shares each plugin by filename through an Arc so the game can reuse its 250 MiB Skyrim master. A file lock per plugin made sixteen-thread placement reads take 24.65 ms across 1,000 populated cells. Shared bytes reduced that to 0.66 ms on the same records.
+
 ## 2026-11-26 — The session owns the commands consumed by simulation
 
 Game owns queued jumps, shoves and resets alongside the bodies they affect. App turns raw keyboard and timed mouse gestures into those commands, owns the sound variation seed, and selects static preload during window setup. Scripted trips use the same session as play.
