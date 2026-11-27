@@ -1,7 +1,6 @@
 //! Installed quest census. Layouts: xEdit, Core/wbDefinitionsTES5.pas (QUST,
 //! CTDA, VMAD, INFO, SCEN, CELL, placed references and their base records).
 //! https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.x/Core/wbDefinitionsTES5.pas
-//! PEX: https://github.com/Orvid/Champollion/tree/main/Pex (FileReader and Instruction).
 use kiln_formats::bin::{latin1, Cur};
 use kiln_formats::bsa::{Archives, Assets};
 use kiln_formats::esm::{
@@ -12,6 +11,7 @@ use kiln_formats::esm::{
 };
 use kiln_formats::esm::{subrecords, MergedIndex, MergedRecord, REC_DELETED};
 use kiln_formats::loadorder::LoadOrder;
+use kiln_formats::pex::{self, flags, FunctionKey, FunctionKind, Instruction, OperandRole, Pex, PropertyBody};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::path::Path;
@@ -1205,7 +1205,7 @@ fn places(db: &Db, s: &mut Slice) -> R<()> {
     Ok(())
 }
 
-// Skyrim PEX is big-endian. Only a call instruction creates a call edge. A
+// Only a call instruction or property access creates a call edge. A
 // matching string in the string table (or a function with the same name in an
 // unrelated class) is not evidence of a native call.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1213,8 +1213,8 @@ struct Call {
     class: String,
     method: String,
 }
-#[derive(Clone, Default)]
-struct Function {
+#[derive(Default)]
+struct TraceFunction {
     name: String,
     state: String,
     native: bool,
@@ -1222,214 +1222,152 @@ struct Function {
     sites: Vec<String>,
 }
 #[derive(Default)]
-struct Pex {
+struct SurveyClass {
     size: usize,
     name: String,
     parent: String,
-    functions: Vec<Function>,
+    functions: Vec<TraceFunction>,
     auto: Set<String>,
     properties: Vec<String>,
     vars: HashMap<String, String>,
 }
-struct Bytecode<'a> {
-    c: Cur<'a>,
-    strings: Vec<String>,
+fn value_text(p: &Pex, value: pex::Value) -> R<String> {
+    Ok(match value {
+        pex::Value::None => "None".into(),
+        pex::Value::Identifier(id) => p.string(id)?.to_owned(),
+        pex::Value::String(id) => format!("{:?}", p.string(id)?),
+        pex::Value::Integer(n) => n.to_string(),
+        pex::Value::Float(n) => n.to_string(),
+        pex::Value::Bool(n) => (n != 0).to_string(),
+    })
 }
-impl Bytecode<'_> {
-    fn u16(&mut self) -> R<u16> {
-        Ok(u16::from_be_bytes(self.c.bytes(2)?.try_into()?))
-    }
-    fn u32(&mut self) -> R<u32> {
-        Ok(u32::from_be_bytes(self.c.bytes(4)?.try_into()?))
-    }
-    fn string(&mut self) -> R<String> {
-        let n = self.u16()?;
-        Ok(latin1(self.c.bytes(n as usize)?))
-    }
-    fn symbol(&mut self) -> R<String> {
-        let i = self.u16()?;
-        self.strings
-            .get(i as usize)
-            .cloned()
-            .ok_or_else(|| format!("invalid PEX string index {i}").into())
-    }
-    fn value(&mut self) -> R<String> {
-        Ok(match self.c.u8()? {
-            0 => "None".into(),
-            1 => self.symbol()?,
-            2 => format!("{:?}", self.symbol()?),
-            3 => (self.u32()? as i32).to_string(),
-            4 => f32::from_bits(self.u32()?).to_string(),
-            5 => (self.c.u8()? != 0).to_string(),
-            t => return Err(format!("unknown PEX value {t}").into()),
-        })
-    }
-    fn function(&mut self, name: String, state: &str, vars: &HashMap<String, String>) -> R<Function> {
-        self.c.skip(8)?;
-        let native = self.c.u8()? & 2 != 0;
+
+impl TraceFunction {
+    fn from_pex(p: &Pex, key: FunctionKey, f: &pex::Function, vars: &HashMap<String, String>) -> R<Self> {
         let mut types = vars.clone();
-        for _ in 0..2 {
-            for _ in 0..self.u16()? {
-                let var = self.symbol()?.to_lowercase();
-                types.insert(var, self.symbol()?);
-            }
+        for var in f.params.iter().chain(&f.locals) {
+            types.insert(p.string(var.name)?.to_lowercase(), p.string(var.ty)?.to_owned());
         }
-        let mut f = Function {
-            name,
-            state: state.into(),
-            native,
+        let receiver_class = |receiver| -> R<String> {
+            let name = value_text(p, receiver)?;
+            Ok(if name.eq_ignore_ascii_case("self") {
+                "@self".into()
+            } else {
+                types.get(&name.to_lowercase()).cloned().unwrap_or_else(|| format!("?{name}"))
+            })
+        };
+        let name = p.string(key.name)?;
+        let mut function = Self {
+            name: match key.kind {
+                FunctionKind::Method => name.to_owned(),
+                FunctionKind::Getter => format!("{name}.get"),
+                FunctionKind::Setter => format!("{name}.set"),
+                FunctionKind::Unknown(kind) => return Err(format!("unknown PEX function kind {kind}").into()),
+            },
+            state: key.state.map(|id| p.string(id)).transpose()?.unwrap_or_default().to_owned(),
+            native: f.flags & flags::NATIVE != 0,
             ..Default::default()
         };
-        const WIDTH: [u8; 36] = [
-            0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 1, 2, 2, 3, 2, 3, 1, 3, 3, 3, 2, 2, 3, 3, 4, 4,
-        ];
-        for _ in 0..self.u16()? {
-            let op = self.c.u8()?;
-            let width = *WIDTH
-                .get(op as usize)
-                .ok_or_else(|| format!("unknown Skyrim opcode {op}"))?;
-            let mut a = Vec::new();
-            for _ in 0..width {
-                a.push(self.value()?);
-            }
-            if (23..=25).contains(&op) {
-                if self.c.u8()? != 3 {
-                    return Err("call arity is not integer".into());
-                }
-                let n = self.u32()?;
-                for _ in 0..n {
-                    a.push(self.value()?);
-                }
-            }
-            let receiver = |v: &str| {
-                if v.eq_ignore_ascii_case("self") {
-                    "@self".into()
-                } else {
-                    types.get(&v.to_lowercase()).cloned().unwrap_or_else(|| format!("?{v}"))
-                }
-            };
-            let (class, method) = match op {
-                13 | 14 => {
-                    f.sites.push(format!(
+        for inst in &f.instructions {
+            let (class, method) = match inst {
+                Instruction::Assign { dest, source } | Instruction::Cast { dest, source } => {
+                    function.sites.push(format!(
                         "{} {} <- {}",
-                        if op == 13 { "assign" } else { "cast" },
-                        a[0],
-                        a[1]
+                        inst.mnemonic(),
+                        value_text(p, *dest)?,
+                        value_text(p, *source)?
                     ));
                     continue;
                 }
-                23 => (receiver(&a[1]), a[0].clone()),
-                24 => ("@parent".to_owned(), a[0].clone()),
-                25 => (a[0].clone(), a[1].clone()),
-                28 | 29 => (
-                    receiver(&a[1]),
-                    format!("{}.{}", a[0], if op == 28 { "get" } else { "set" }),
-                ),
+                Instruction::CallMethod { method, receiver, .. } => {
+                    (receiver_class(*receiver)?, p.string(*method)?.to_owned())
+                }
+                Instruction::CallParent { method, .. } => ("@parent".into(), p.string(*method)?.to_owned()),
+                Instruction::CallStatic { class, method, .. } => {
+                    (p.string(*class)?.to_owned(), p.string(*method)?.to_owned())
+                }
+                Instruction::PropGet { property, receiver, .. } => {
+                    (receiver_class(*receiver)?, format!("{}.get", p.string(*property)?))
+                }
+                Instruction::PropSet { property, receiver, .. } => {
+                    (receiver_class(*receiver)?, format!("{}.set", p.string(*property)?))
+                }
                 _ => continue,
             };
-            f.sites.push(format!("{class}.{method}({})", a.join(",")));
-            f.calls.insert(Call {
+            let mut operands = Vec::new();
+            inst.visit_operands(|role, value| {
+                if role != OperandRole::ArgumentCount {
+                    operands.push(value_text(p, value));
+                }
+            });
+            let operands = operands.into_iter().collect::<R<Vec<_>>>()?.join(",");
+            function.sites.push(format!("{class}.{method}({operands})"));
+            function.calls.insert(Call {
                 class: class.to_lowercase(),
                 method: method.to_lowercase(),
             });
         }
-        Ok(f)
+        Ok(function)
     }
-    fn parse(bytes: &[u8]) -> R<Pex> {
-        let mut r = Bytecode {
-            c: Cur::new(bytes),
-            strings: Vec::new(),
-        };
-        if r.u32()? != 0xFA57C0DE || r.c.u8()? != 3 || r.c.u8()? != 2 || r.u16()? != 1 {
-            return Err("expected Skyrim PEX 3.2".into());
+}
+
+impl SurveyClass {
+    fn from_pex(script: &str, bytes: &[u8]) -> R<Self> {
+        let p = Pex::parse(bytes)?;
+        let object = p
+            .objects
+            .iter()
+            .find(|o| p.string(o.name).is_ok_and(|name| name.eq_ignore_ascii_case(script)))
+            .ok_or_else(|| format!("no PEX object named {script}"))?;
+        if !p.trailing.is_empty() {
+            eprintln!("NOTE {script}.pex trailing bytes {}", p.trailing.len());
         }
-        r.c.skip(8)?;
-        for _ in 0..3 {
-            r.string()?;
-        }
-        for _ in 0..r.u16()? {
-            let s = r.string()?;
-            r.strings.push(s);
-        }
-        if r.c.u8()? != 0 {
-            r.c.skip(8)?;
-            for _ in 0..r.u16()? {
-                r.c.skip(7)?;
-                let n = r.u16()?;
-                r.c.skip(2 * n as usize)?;
-            }
-        }
-        let flags = r.u16()?;
-        r.c.skip(3 * flags as usize)?;
-        if r.u16()? != 1 {
-            return Err("expected one Skyrim PEX object".into());
-        }
-        let name = r.symbol()?;
-        r.c.skip(4)?;
-        let parent = r.symbol()?;
-        r.c.skip(8)?;
-        let mut p = Pex {
-            name,
-            parent,
+        let mut class = Self {
             size: bytes.len(),
+            name: p.string(object.name)?.to_owned(),
+            parent: p.string(object.parent)?.to_owned(),
             ..Default::default()
         };
-        let mut vars = HashMap::new();
         let mut defaults = HashMap::new();
-        for _ in 0..r.u16()? {
-            let var = r.symbol()?.to_lowercase();
-            vars.insert(var.clone(), r.symbol()?);
-            r.c.skip(4)?;
-            defaults.insert(var, r.value()?);
+        for var in &object.variables {
+            let name = p.string(var.name)?.to_lowercase();
+            class.vars.insert(name.clone(), p.string(var.ty)?.to_owned());
+            defaults.insert(name, value_text(&p, var.default)?);
         }
-        for _ in 0..r.u16()? {
-            let prop = r.symbol()?;
-            let ty = r.symbol()?;
-            r.c.skip(6)?;
-            let flags = r.c.u8()?;
-            if flags & 4 != 0 {
-                let backing = r.symbol()?.to_lowercase();
-                p.properties.push(format!(
-                    "{prop}:{ty}={}",
-                    defaults.get(&backing).map_or("<absent>", String::as_str)
-                ));
-                p.auto.insert(prop.to_lowercase());
-            } else {
-                p.properties.push(format!("{prop}:{ty} accessors={flags}"));
-                for (flag, suffix) in [(1, "get"), (2, "set")] {
-                    if flags & flag != 0 {
-                        p.functions.push(r.function(format!("{prop}.{suffix}"), "", &vars)?);
-                    }
+        for prop in &object.properties {
+            let name = p.string(prop.name)?;
+            let ty = p.string(prop.ty)?;
+            match &prop.body {
+                PropertyBody::Auto { backing } => {
+                    let backing = p.string(*backing)?.to_lowercase();
+                    let default = defaults.get(&backing).map_or("<absent>", String::as_str);
+                    class.properties.push(format!("{name}:{ty}={default}"));
+                    class.auto.insert(name.to_lowercase());
+                }
+                PropertyBody::Accessors { .. } => {
+                    class.properties.push(format!("{name}:{ty} accessors={}", prop.flags));
                 }
             }
         }
-        for _ in 0..r.u16()? {
-            let state = r.symbol()?;
-            for _ in 0..r.u16()? {
-                let name = r.symbol()?;
-                p.functions.push(r.function(name, &state, &vars)?);
-            }
+        for (key, f) in object.functions() {
+            class.functions.push(TraceFunction::from_pex(&p, key, f, &class.vars)?);
         }
-        if r.c.left() != 0 {
-            return Err("unconsumed PEX bytes".into());
-        }
-        p.vars = vars;
-        Ok(p)
+        Ok(class)
     }
 }
 struct Library<'a> {
     db: &'a Db<'a>,
-    classes: HashMap<String, Option<Pex>>,
+    classes: HashMap<String, Option<SurveyClass>>,
 }
 impl Library<'_> {
-    fn get(&mut self, class: &str) -> R<Option<&Pex>> {
+    fn get(&mut self, class: &str) -> R<Option<&SurveyClass>> {
         let key = class.to_lowercase();
         if !self.classes.contains_key(&key) {
             let p = self
                 .db
                 .assets
                 .read(&format!(r"scripts\{key}.pex"))?
-                .map(|b| Bytecode::parse(&b).map_err(|e| format!("{class}.pex: {e}")))
+                .map(|b| SurveyClass::from_pex(class, &b).map_err(|e| format!("{class}.pex: {e}")))
                 .transpose()?;
             self.classes.insert(key.clone(), p);
         }
