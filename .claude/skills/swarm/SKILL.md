@@ -13,6 +13,8 @@ The mechanics are in `tools/swarm.sh` (`start`, `resume`, `status`, `gate`, `lan
 
 - **A lane is a file set, not a topic.** Two lanes run together only if their file sets don't overlap. List each lane's files before you write a brief. If two lanes need the same file, run them one after the other or move the shared part into one of them.
 - **Shared seams go first, alone.** Work that many later lanes build on (a type everyone uses, the `App` struct, the gate) lands before the lanes that need it start.
+- **Inventory before you brief.** Send an Opus reader for the call sites, types and line numbers a brief will point at. In wave 4 two such reads corrected the coordinator's notes (a constructor's name, and how the app opened archives) before a lane could build on them.
+- **One writer for the docs per wave.** `DECISIONS.md` takes entries at the top, so two lanes that both write there conflict. Let the one app lane write its records; the others put theirs in the report and the coordinator writes them after that lane lands.
 - **Size a wave by what you can review.** Three to five lanes. Every lane ends in a diff you read and a full gate, so more lanes than that queue at the merge, not at the keyboard.
 - **Every lane ends in something the owner can try** or a check that runs in the gate. A lane whose result can't be seen or checked isn't ready to brief.
 - **Ask the owner before a change of direction.** Lanes carry out decisions. They don't make them.
@@ -56,6 +58,8 @@ Merging into `master` needs the owner's OK: either for that merge, or a standing
 - **"Nothing changed" needs the play path too.** A baseline of the gate's result lines covers the checked modes only. For a wave meant to be invisible, also take the same `--shot` from a build before and after and compare the files, launch plain play with `--frames`, and run `tools/check.sh --provinces`. Compare pixels, not only hashes, and take each shot twice: the default Riverwood view is byte-stable, but the Honningbrew view (`--cell 7 -5 --spawn 439 263`) flickers by one or two levels in two pixels from run to run on the same build.
 - **Every lane gets a second reader.** A lane that ends without a report, or changes a large reader or system, gets an Opus review of its diff before it lands, not after.
 - **Stopping a gate doesn't stop its check.** Killing a background `swarm.sh gate` leaves `tools/check.sh` and its children running and writing the same log, and a second gate then shares the lane's worktree and build folder with it. `gate` now refuses to start while the lane's last check is alive. If you must stop one, kill its process tree, and look for strays before trusting a log. Keep the main checkout clean while a `land` is queued, or the landing is refused.
+- **A new message needs its quiet case.** A lane asked to warn about a missing plugin warned about seventy on the owner's healthy install, and its report didn't say so. When a brief adds a warning or an error, "Done means" says what a start on the owner's install prints.
+- **"Changes nothing" is a result, not a forecast.** Don't tell the owner a lane will be invisible before a probe or a pixel comparison has said so.
 - **Plain words for test-data work.** A Codex session was ended by its provider's content filter while feeding damaged copies of our own files to our own readers. Describe such work as what it is (checking that readers reject bad files safely), commit often, and finish the lane's gate yourself if its session ends.
 
 ## 6. Close the wave
