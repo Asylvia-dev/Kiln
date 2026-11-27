@@ -2,11 +2,17 @@
 
 What changed for someone playing, newest first. One line per change, in a player's words.
 
+## 2026-11-27
+
+- Kiln explains which plugin prevents startup and how to fix its load order or installation.
+- Play can continue when spellcasting or Riverwood’s resident cannot load. The console identifies the unavailable feature.
+- Loading a save skips a changed pickup and restores the other stacks. Skyrim-only saves keep the original format.
+
 ## 2026-11-26
 
 - A tree removed by a later plugin also disappears from the distant view.
 - Saves remember which plugin owns a place or item, so a carried stack survives changes to plugin slot numbers.
-- Skyrim updates, expansions, Creation Club and active mods now supply terrain, objects, item names, spells and navigation in their installed order. Update.esm thickens the grass and adds ferns around Riverwood. Fishing adds gear, a rod and a book at the waterfront.
+- Update.esm, Dawnguard, Hearthfire, Dragonborn and installed Creation Club content now supply terrain, objects, item names, spells and navigation in their installed order. Update.esm thickens the grass and adds ferns around Riverwood. Fishing adds gear, a rod and a book at the waterfront.
 - Parts of a heavily instanced modded mesh stay visible when they share a name with an earlier part.
 - Modded objects can keep their geometry and textures when an exporter leaves an incorrect size or an incomplete texture list.
 
