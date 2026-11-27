@@ -104,6 +104,10 @@ fn active_plugin_order_overrides_named_defaults_then_loose_data_wins() {
     let active = f.assets("*Zulu.esp\n*Alpha.esp");
     assert!(active.contains(KEY).unwrap());
     assert_eq!(read(&active), b"alpha textures");
+    for path in ["/MESHES/Test.Nif", " //meshes/test.nif ", "meshes//test.nif", "/rooted", r"\\server\share", ""] {
+        assert_eq!(active.read(path).unwrap(), active.archives.read(path).unwrap(), "{path}");
+        assert_eq!(active.contains(path).unwrap(), active.archives.contains(path), "{path}");
+    }
     let loose = f.data().join("mEsHeS");
     fs::create_dir(&loose).unwrap();
     fs::write(loose.join("TeSt.NiF"), b"loose").unwrap();
@@ -111,13 +115,15 @@ fn active_plugin_order_overrides_named_defaults_then_loose_data_wins() {
     assert!(active.contains("meshes/looseonly.nif").unwrap());
     assert!(!active.contains("meshes/missing.nif").unwrap());
     assert_eq!(active.read("meshes\\test.nif").unwrap().unwrap(), b"loose");
+    for path in ["/MESHES/Test.Nif", "meshes//test.nif", "./meshes/../meshes/test.nif"] {
+        assert_eq!(active.read(path).unwrap().unwrap(), b"loose");
+        assert!(active.contains(path).unwrap());
+    }
     assert!(active.read("meshes/missing.nif").unwrap().is_none());
     for path in [
         "../plugins.txt",
         "meshes/../../plugins.txt",
         "C:escape.txt",
-        "/rooted",
-        "\\\\server\\share",
         "textures/a:b",
         "NUL",
         "CON.txt",

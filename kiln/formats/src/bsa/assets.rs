@@ -72,21 +72,12 @@ impl Archives {
     }
 }
 
-fn valid_component(part: &str) -> bool {
-    if part.is_empty()
-        || part.ends_with(['.', ' '])
-        || part
-            .chars()
-            .any(|c| c.is_control() || matches!(c, ':' | '"' | '<' | '>' | '|' | '?' | '*'))
-    {
-        return false;
-    }
-    // Reject Windows device names even when the reader is running on another host.
+fn windows_device(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
-        return false;
+        return true;
     }
-    !stem
+    stem
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"))
         .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
@@ -95,12 +86,25 @@ fn valid_component(part: &str) -> bool {
 /// Resolve a game-relative name on the host. Check components before passing them to
 /// the OS, and check the canonical target to contain junctions and symbolic links.
 fn data_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
-    let parts = name.split(['/', '\\']);
-    if !parts.clone().all(valid_component) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid Data-relative path",
-        ));
+    let mut parts = Vec::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." if parts.pop().is_some() => continue,
+            ".." => return Err(bad("asset path escapes Data")),
+            _ => {}
+        }
+        let drive = part.as_bytes().get(1) == Some(&b':') && part.as_bytes()[0].is_ascii_alphabetic();
+        if drive || windows_device(part) {
+            return Err(bad("asset path addresses a drive or device outside Data"));
+        }
+        parts.push(part);
+    }
+    // Some archive keys cannot name a loose Windows file. Leave those to the archive lookup.
+    if parts.iter().any(|part| part.ends_with(['.', ' ']) || part.chars().any(|c| {
+        c.is_control() || matches!(c, ':' | '"' | '<' | '>' | '|' | '?' | '*')
+    })) {
+        return Ok(None);
     }
     let mut path = root.to_owned();
     for part in parts {
@@ -139,11 +143,13 @@ fn data_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
 
 impl Assets {
     pub fn contains(&self, path: &str) -> io::Result<bool> {
-        Ok(data_file(&self.data, path)?.is_some() || self.archives.contains(path))
+        let key = crate::norm_path(path);
+        Ok(data_file(&self.data, &key)?.is_some() || self.archives.contains(&key))
     }
 
     pub fn read(&self, path: &str) -> io::Result<Option<Vec<u8>>> {
-        if let Some(loose) = data_file(&self.data, path)? {
+        let key = crate::norm_path(path);
+        if let Some(loose) = data_file(&self.data, &key)? {
             let file = File::open(loose)?;
             if file.metadata()?.len() > MAX_ASSET {
                 return Err(bad("loose file exceeds reader limit"));
@@ -155,6 +161,6 @@ impl Assets {
             }
             return Ok(Some(bytes));
         }
-        self.archives.read(path)
+        self.archives.read(&key)
     }
 }
