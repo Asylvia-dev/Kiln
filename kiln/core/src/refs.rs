@@ -32,13 +32,27 @@ impl RefId {
         if self.0 & MADE != 0 { Some(self.0 & !MADE) } else { None }
     }
 
-    /// The start of a random stream that belongs to this reference alone, for one purpose in
-    /// one session. Seeding from the id keeps an actor's choices the same whatever loaded
-    /// around it. Changing this function changes simulation results.
-    pub const fn seed(self, session: u32, purpose: u32) -> u32 {
-        let z = mix(mix(self.0) ^ ((session as u64) << 32 | purpose as u64));
+    /// The start of a random stream that belongs to this reference alone, for one purpose.
+    /// `game` is the seed a new game picks and every save of it keeps. Seeding from the id
+    /// keeps an actor's choices the same whatever loaded around it. Changing this function
+    /// changes simulation results.
+    pub const fn seed(self, game: u32, purpose: Purpose) -> u32 {
+        let z = mix(mix(self.0) ^ ((game as u64) << 32 | purpose as u64));
         (z ^ (z >> 32)) as u32
     }
+}
+
+/// What a reference's random stream is for. Two callers that share a purpose share a
+/// stream, so every use is named here. Add new ones at the end and never renumber: the
+/// numbers are part of simulation results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// A fighter's decisions.
+    Combat = 1,
+    /// A caster's spell variation.
+    Casting = 2,
+    /// Which entry of a leveled list this reference becomes, and what it carries.
+    Leveled = 3,
 }
 
 // The splitmix64 finalizer: integer operations only, the same bits everywhere.
@@ -121,17 +135,17 @@ mod tests {
     fn each_reference_session_and_purpose_has_its_own_stream() {
         let embry = RefId::placed(0, 0x3550c);
         let seeds = [
-            embry.seed(1, 0),
-            embry.seed(1, 1),
-            embry.seed(2, 0),
-            RefId::placed(1, 0x3550c).seed(0, 0),
-            RefId::placed(0, 0x3550c).seed(0, 0),
-            Made::default().make().unwrap().seed(1, 0),
+            embry.seed(1, Purpose::Combat),
+            embry.seed(1, Purpose::Casting),
+            embry.seed(2, Purpose::Combat),
+            RefId::placed(1, 0x3550c).seed(0, Purpose::Combat),
+            RefId::placed(0, 0x3550c).seed(0, Purpose::Combat),
+            Made::default().make().unwrap().seed(1, Purpose::Combat),
         ];
         for (i, a) in seeds.iter().enumerate() {
             assert!(seeds[i + 1..].iter().all(|b| a != b), "{seeds:x?}");
         }
         // Simulation results depend on these bits. A change here is a change to every replay.
-        assert_eq!(embry.seed(1, 0), 0x4b29_225d);
+        assert_eq!(embry.seed(1, Purpose::Combat), 0xc0b6_0e1d);
     }
 }

@@ -6,7 +6,7 @@
 //! and items: the source game, the plugin that owns the reference and its local number.
 //! A reference made while playing is written as Kiln's own, by its serial. The actor
 //! store, and the rows a save keeps for an actor, arrive with the actors lane.
-#![allow(dead_code)] // the seam for the actor, item and journal lanes; nothing calls it yet
+#![allow(dead_code)] // nothing calls the seam yet: the first lane that does removes this line
 
 use kiln_core::refs::{Made, RefId};
 use kiln_formats::loadorder::{FormId, LoadOrder};
@@ -14,7 +14,9 @@ use std::io;
 
 /// The numbering of the Skyrim SE load order's session FormIDs.
 pub const SKYRIM: u8 = 0;
-/// Skyrim.esm places the player as reference 000014, and its scripts and quests name them by it.
+/// Skyrim reserves reference 000014 for the player, and its scripts and quests name them by it.
+/// No record places it (the installed order has none; their base, NPC_ 000007, is a record),
+/// so a walk over placed actors never meets the player: the game adds them itself.
 pub const PLAYER: RefId = RefId::placed(SKYRIM, 0x14);
 
 const SKYRIM_SOURCE: &str = "SkyrimSE";
