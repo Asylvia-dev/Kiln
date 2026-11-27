@@ -20,6 +20,7 @@ When the correct approach and a quick stand-in differ, take the correct one, and
 - **SNARK supplies ideas only.** None of its code.
 - **Combat** works in first and third person. The first opponent is a bandit. All four of these matter: weight and impact, skill and timing, real weapon physics, and smart enemies.
 - **Bodies react through Kiln’s physics.** The player can use one-handed combat poses and swings from the installed Skyrim skeleton. The physical sword and its contacts determine where the hand finishes.
+- **Quests run as authored, and the weak ones get better.** By default Skyrim's own quests, dialogue and scripts run from the install. Some questlines are to be reimagined on that same framework of stages, aliases, dialogue, conditions and scripts. The owner named the Companions, the College of Winterhold and the Civil War: "all of those quest are just so bad and the civil war quest is just so inconsequential it's sad ... we can do better than what was given to us for sure." What better means for each is the owner's call, and none is rewritten without asking.
 
 ## Pillars, in order
 

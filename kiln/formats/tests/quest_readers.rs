@@ -161,7 +161,11 @@ fn vmad_resolves_object_arrays_in_supplier_and_checks_fragment_boundary() {
     assert_eq!(result.fragments.unwrap().entries[0].trigger, Trigger::End);
     assert!(ix.vmad(rec, &vm[..vm.len() - 1]).is_err());
     vm.push(0);
-    assert!(ix.vmad(rec, &vm).is_err());
+    let with_tail = ix.vmad(rec, &vm).unwrap();
+    assert_eq!(with_tail.fragments.unwrap().entries[0].trigger, Trigger::End);
+    let (issue, bytes) = with_tail.opaque_tail.unwrap();
+    assert!(issue.contains("trailing VMAD"));
+    assert_eq!(bytes, [0]);
 }
 
 #[test]
@@ -420,6 +424,37 @@ fn topic_infos_replay_pnam_at_load_and_keep_deleted_anchors_out_of_evaluation() 
 }
 
 #[test]
+fn topic_preserves_an_unlinked_override_moves_a_linked_one_and_appends_a_new_info() {
+    use fixture::{group, record};
+    use kiln_formats::esm::quest::QuestReader;
+    use profile::field;
+
+    let topic = 0x900;
+    let dial = |infos: Vec<u8>| {
+        let mut records = record(b"DIAL", 0, topic, &[]);
+        records.extend(group(topic, 7, &infos));
+        group(u32::from_le_bytes(*b"DIAL"), 0, &records)
+    };
+    let [first, middle, moved, last] = [0x901, 0x902, 0x903, 0x904u32];
+    let new = 0x01000800;
+    let p = Profile::new();
+    let base = [first, middle, moved, last]
+        .into_iter()
+        .flat_map(|id| record(b"INFO", 0, id, &[]))
+        .collect();
+    p.plugin("Skyrim.esm", 1, &[], &dial(base));
+    let mut patch = record(b"INFO", 0, middle, &field(b"EDID", b"Updated"));
+    patch.extend(record(b"INFO", 0, moved, &field(b"PNAM", &last.to_le_bytes())));
+    patch.extend(record(b"INFO", 0, new, &[]));
+    p.plugin("Story.esp", 0, &["Skyrim.esm"], &dial(patch));
+    let order = p.order("*Story.esp\n");
+    let ix = MergedIndex::build(&order).unwrap();
+    let reader = QuestReader::new(&ix, &Archives::from_load_order(&order).unwrap(), "English").unwrap();
+    assert_eq!(reader.topic_infos(topic), &[first, middle, last, moved, new]);
+    assert_eq!(reader.info(middle).unwrap().editor_id, "Updated");
+}
+
+#[test]
 fn reader_preserves_unknown_fields_and_continues_at_the_next_boundary() {
     use kiln_formats::esm::{condition::Condition, quest::QuestReader, script::Value};
     use profile::field;
@@ -480,6 +515,107 @@ fn with_reader(tag: &[u8; 4], fields: &[u8], check: impl FnOnce(&kiln_formats::e
         kiln_formats::esm::quest::QuestReader::new(&ix, &Archives::from_load_order(&order).unwrap(), "English")
             .unwrap();
     check(&reader);
+}
+
+#[test]
+fn repeated_condition_strings_keep_their_bytes_and_the_next_condition() {
+    use kiln_formats::esm::condition::Condition;
+    use profile::field;
+    let mut ctda = [0; 32];
+    ctda[8..10].copy_from_slice(&629u16.to_le_bytes());
+    let strings = [(*b"CIS2", vec![0x80, 0]), (*b"CIS1", vec![0]), (*b"CIS2", vec![0xff])];
+    let mut fields = field(b"CTDA", &ctda);
+    for (tag, b) in &strings {
+        fields.extend(field(tag, b));
+    }
+    fields.extend(field(b"CTDA", &ctda));
+    with_reader(b"QUST", &fields, |reader| {
+        let q = reader.quest(0x800).unwrap();
+        assert!(q.issues.iter().any(|s| s.contains("repeated CIS2")));
+        assert!(matches!(&q.dialogue_conditions[..], [
+            Condition::Unknown { bytes, strings: raw, .. }, Condition::Known(_)
+        ] if bytes == &ctda && raw == &strings));
+    });
+}
+
+#[test]
+fn unknown_action_keeps_its_body_and_a_nonempty_marker_still_ends_it() {
+    use kiln_formats::esm::quest::ActionKind;
+    use profile::field;
+    let mut fields = field(b"ANAM", &0x1234u16.to_le_bytes());
+    fields.extend(field(b"SNAM", &[0xff]));
+    fields.extend(field(b"CTDA", &[0x80]));
+    fields.extend(field(b"CIS2", &[0]));
+    fields.extend(field(b"ANAM", &[0xac, 0xdc]));
+    fields.extend(field(b"ANAM", &2u16.to_le_bytes()));
+    fields.extend(field(b"INAM", &7u32.to_le_bytes()));
+    fields.extend(field(b"ANAM", &[]));
+    with_reader(b"SCEN", &fields, |reader| {
+        let s = reader.scene(0x800).unwrap();
+        assert!(s.issues.iter().any(|i| i.contains("unknown scene action")));
+        assert!(s.issues.iter().any(|i| i.contains("ANAM marker")));
+        assert_eq!(s.marker_payloads, [(*b"ANAM", vec![0xac, 0xdc])]);
+        assert!(matches!(&s.actions[0].kind, ActionKind::Unknown { code: 0x1234, fields }
+            if fields == &[(*b"SNAM", vec![0xff]), (*b"CTDA", vec![0x80]), (*b"CIS2", vec![0])]));
+        assert!(matches!(s.actions[1].kind, ActionKind::Timer));
+        assert_eq!(s.actions[1].index, 7);
+    });
+}
+
+#[test]
+fn an_unbounded_property_reports_the_unread_attachment_on_the_owning_record() {
+    use kiln_formats::esm::script::Value;
+    use profile::field;
+    // One valid property followed by type 88. The bytes after its status could
+    // resemble another script or fragment but there is no length to justify a cut.
+    let script = [1, 0, b'S', 0, 2, 0, 1, 0, b'I', 3, 1, 7, 0, 0, 0, 1, 0, b'P', 88, 1];
+    let tail = [1, 0, b'X', 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
+    for alias in [false, true] {
+        let mut bytes = vec![5, 0, 2, 0];
+        if alias {
+            bytes.extend([0, 0, 2, 0, 0, 0, 0, 2, 0]); // No top-level scripts or fragments, two aliases.
+            bytes.extend([0, 0, 1, 0, 0, 8, 0, 0, 5, 0, 2, 0]);
+        }
+        bytes.extend([2, 0]); // Two declared scripts.
+        bytes.extend(script);
+        bytes.extend(tail);
+        let mut fields = field(b"VMAD", &bytes);
+        fields.extend(field(b"EDID", b"StillReadable"));
+        with_reader(b"QUST", &fields, |reader| {
+            let q = reader.quest(0x800).unwrap();
+            assert_eq!(q.editor_id, "StillReadable");
+            let vm = q.scripts.unwrap();
+            let issue = vm.issue().unwrap();
+            assert!(issue.contains("S.P") && issue.contains("88") && issue.contains("could not be read"));
+            assert_eq!(q.issues, [issue]);
+            let scripts = if alias {
+                let aliases = &vm.fragments.as_ref().unwrap().aliases;
+                assert_eq!(aliases.len(), 1);
+                &aliases[0].scripts
+            } else {
+                assert!(vm.fragments.is_none());
+                &vm.scripts
+            };
+            assert_eq!(scripts.len(), 1);
+            assert_eq!(scripts[0].properties[0].values, [Value::Integer(7)]);
+            assert_eq!(scripts[0].properties[1].values, [Value::UnknownTail(tail.to_vec())]);
+        });
+    }
+}
+
+#[test]
+fn trailing_vmad_bytes_leave_the_quest_and_fragment_table_readable() {
+    use profile::field;
+    let mut fields = field(b"VMAD", &[5, 0, 2, 0, 0, 0, 2, 0, 0, 1, 0, b'F', 0, 0, 0xfe, 0xff]);
+    fields.extend(field(b"EDID", b"QuestAfterVMAD"));
+    with_reader(b"QUST", &fields, |reader| {
+        let q = reader.quest(0x800).unwrap();
+        assert_eq!(q.editor_id, "QuestAfterVMAD");
+        assert!(q.issues.iter().any(|i| i.contains("trailing VMAD")));
+        let vm = q.scripts.unwrap();
+        assert_eq!(vm.fragments.unwrap().filename, "F");
+        assert_eq!(vm.opaque_tail.unwrap().1, [0xfe, 0xff]);
+    });
 }
 
 #[test]
@@ -636,6 +772,38 @@ fn alias_fill_and_runtime_attachments_are_scoped_to_the_quest_and_alias() {
         let item = a[1].inventory().next().unwrap();
         assert_eq!((item.item, item.count), (Some(0x914), 2));
         assert!(item.ownership.is_some());
+    });
+}
+
+#[test]
+fn aliases_only_search_when_the_record_supplies_match_criteria() {
+    use kiln_formats::esm::quest::{flags, AliasFill};
+    use profile::field;
+    let mut fields = Vec::new();
+    for (i, (tag, flag)) in [
+        (b"ALST", flags::reference_alias::OPTIONAL),
+        (b"ALLS", flags::location_alias::FORCED_BY_ALIASES),
+        (b"ALST", 0),
+        (b"ALLS", flags::location_alias::OPTIONAL),
+        (b"ALST", flags::reference_alias::OPTIONAL),
+    ].into_iter().enumerate() {
+        fields.extend(field(tag, &(i as u32).to_le_bytes()));
+        fields.extend(field(b"FNAM", &flag.to_le_bytes()));
+        if i == 2 {
+            fields.extend(field(b"ALNA", &0u32.to_le_bytes()));
+        }
+        if i >= 3 {
+            fields.extend(field(b"CTDA", &[0; 32]));
+        }
+        fields.extend(field(b"ALED", &[]));
+    }
+    with_reader(b"QUST", &fields, |reader| {
+        let q = reader.quest(0x800).unwrap();
+        assert_eq!(q.aliases[0].fill(), AliasFill::NoFill);
+        assert_eq!(q.aliases[1].fill(), AliasFill::NoFill);
+        assert!(matches!(q.aliases[2].fill(), AliasFill::FindMatchingReference { near_alias: Some(0), conditions, .. } if conditions.is_empty()));
+        assert!(matches!(q.aliases[3].fill(), AliasFill::FindMatchingLocation { conditions } if conditions.len() == 1));
+        assert!(matches!(q.aliases[4].fill(), AliasFill::FindMatchingReference { conditions, .. } if conditions.len() == 1));
     });
 }
 

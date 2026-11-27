@@ -99,6 +99,8 @@ pub mod flags {
         pub const STORES_TEXT: u32 = 1 << 8;
         pub const ALLOW_RESERVED: u32 = 1 << 9;
         pub const PROTECTED: u32 = 1 << 10;
+        /// xEdit "Forced By Aliases", distinct from ALFI on the alias doing the filling.
+        /// <https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas#L8518-L8529>
         pub const FORCED_BY_ALIASES: u32 = 1 << 11;
         pub const ALLOW_DESTROYED: u32 = 1 << 12;
         pub const CLOSEST: u32 = 1 << 13;
@@ -113,6 +115,7 @@ pub mod flags {
         pub const ALLOW_REUSE_IN_QUEST: u32 = 1 << 3;
         pub const STORES_TEXT: u32 = 1 << 8;
         pub const ALLOW_RESERVED: u32 = 1 << 9;
+        /// <https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas#L8605-L8621>
         pub const FORCED_BY_ALIASES: u32 = 1 << 11;
         pub const ALLOW_CLEARED: u32 = 1 << 16;
     }
@@ -194,6 +197,8 @@ pub struct Record<T> {
     /// Old Creation Kit compiled script blocks and fields xEdit identifies as opaque.
     pub legacy: Vec<(Tag, Vec<u8>)>,
     pub unlisted: Vec<(Tag, Vec<u8>)>,
+    /// Unexpected payloads of recognized delimiters, in occurrence order.
+    pub marker_payloads: Vec<(Tag, Vec<u8>)>,
     pub issues: Vec<String>,
 }
 impl<T> Deref for Record<T> {
@@ -265,6 +270,8 @@ pub struct Alias {
 }
 #[derive(Debug, PartialEq)]
 pub enum AliasFill<'a> {
+    /// No fill source or match conditions. A script or another alias can supply the value.
+    NoFill,
     ForcedReference(Link),
     UniqueActor(Link),
     SpecificLocation(Link),
@@ -434,16 +441,21 @@ impl Alias {
                 _ => {}
             }
         }
-        let conditions = self.conditions().collect();
+        let conditions: Vec<_> = self.conditions().collect();
         match self.kind {
+            AliasKind::Location if conditions.is_empty() => NoFill,
             AliasKind::Location => FindMatchingLocation { conditions },
             AliasKind::Reference => {
+                let near_alias = self.index(AliasIndex::Near);
                 let near_type = self.fields.iter().rev().find_map(|f| match f.value {
                     AliasValue::NearType(v) => Some(v),
                     _ => None,
                 });
+                if near_alias.is_none() && near_type.is_none() && conditions.is_empty() {
+                    return NoFill;
+                }
                 FindMatchingReference {
-                    near_alias: self.index(AliasIndex::Near),
+                    near_alias,
                     near_type,
                     conditions,
                 }
@@ -654,6 +666,8 @@ pub enum ActionKind {
     Dialogue,
     Package,
     Timer,
+    /// The type code and all fields up to the closing ANAM.
+    Unknown { code: u16, fields: Vec<(Tag, Vec<u8>)> },
 }
 #[derive(Debug)]
 pub struct Action {
@@ -689,15 +703,13 @@ fn u32_field(b: &[u8]) -> R<u32> {
 fn u16_field(b: &[u8]) -> R<u16> {
     Ok(u16::from_le_bytes(b.try_into()?))
 }
-fn unknown(tag: &Tag) -> ReaderError {
-    format!("unexpected {} subrecord", latin1(tag)).into()
-}
-
 struct Source<'a> {
     index: &'a MergedIndex,
     record: &'a MergedRecord,
     clamped: Vec<(u32, u32)>,
     unlisted: Vec<(Tag, Vec<u8>)>,
+    marker_payloads: Vec<(Tag, Vec<u8>)>,
+    remaining: &'a [(Tag, &'a [u8])],
     seen: BTreeSet<(Tag, &'static str, usize, usize)>,
     issues: Vec<String>,
 }
@@ -734,11 +746,10 @@ impl Field<'_> {
     fn float(&self) -> R<f32> {
         Ok(f32::from_bits(self.number()?))
     }
-    fn marker(&self) -> R<()> {
-        if self.b.is_empty() {
-            Ok(())
-        } else {
-            Err(unknown(&self.tag))
+    fn marker(&self, source: &mut Source) {
+        if !self.b.is_empty() {
+            source.issues.push(format!("{} marker has {} payload bytes", latin1(&self.tag), self.b.len()));
+            source.marker_payloads.push((self.tag, self.b.to_vec()));
         }
     }
 }
@@ -801,12 +812,14 @@ impl<'a> QuestReader<'a> {
             record: rec,
             clamped: Vec::new(),
             unlisted: Vec::new(),
+            marker_payloads: Vec::new(),
+            remaining: &fields,
             seen: BTreeSet::new(),
             issues: Vec::new(),
         };
-        let mut i = 0;
-        while i < fields.len() {
-            let (tag, b) = fields[i];
+        while let Some((&(tag, b), rest)) = source.remaining.split_first() {
+            let fields = source.remaining;
+            source.remaining = rest;
             let scalar = match &rec.header.tag {
                 b"DIAL" => matches!(
                     &tag,
@@ -825,15 +838,22 @@ impl<'a> QuestReader<'a> {
             }
             match &tag {
                 b"EDID" => result.editor_id = latin1(b),
-                b"VMAD" => result.scripts = Some(self.index.vmad(rec, b)?),
+                b"VMAD" => {
+                    let vm = self.index.vmad(rec, b)?;
+                    source.issues.extend(vm.issue());
+                    result.scripts = Some(vm);
+                }
                 b"SCHR" | b"SCTX" | b"SCDA" => result.legacy.push((tag, b.to_vec())),
                 b"VNAM" if rec.header.tag == *b"SCEN" => result.legacy.push((tag, b.to_vec())),
                 b"QNAM" if rec.header.tag == *b"QUST" => result.legacy.push((tag, b.to_vec())),
                 b"DATA" if rec.header.tag == *b"INFO" => result.legacy.push((tag, b.to_vec())),
                 _ => {
                     let condition = if tag == *b"CTDA" {
-                        let (condition, n) = self.index.condition(rec, &fields[i..])?;
-                        i += n - 1;
+                        let (condition, n) = self.index.condition(rec, fields)?;
+                        source.remaining = &fields[n..];
+                        if let Condition::Unknown { issues, .. } = &condition {
+                            source.issues.extend(issues.iter().cloned());
+                        }
                         Some(condition)
                     } else {
                         None
@@ -842,10 +862,10 @@ impl<'a> QuestReader<'a> {
                         .map_err(|e| format!("{} {id:08X} {}: {e}", latin1(&rec.header.tag), latin1(&tag)))?;
                 }
             }
-            i += 1;
         }
         result.issues = source.issues;
         result.unlisted = source.unlisted;
+        result.marker_payloads = source.marker_payloads;
         result.clamped_links = source.clamped;
         Ok(result)
     }
@@ -913,7 +933,7 @@ impl<'a> QuestReader<'a> {
                 b"CNAM" => t.favor = <[u8; 1]>::try_from(f.b)?[0],
                 b"RNAM" => t.prompt = self.text(source.record, Table::Strings, f.b)?,
                 b"CTDA" => t.conditions.push(f.condition.unwrap()),
-                b"NEXT" => f.marker()?,
+                b"NEXT" => f.marker(source),
                 b"TRDT" => {
                     let b = <&[u8; 24]>::try_from(f.b)?;
                     let owner = self
@@ -1034,7 +1054,7 @@ impl<'a> QuestReader<'a> {
                 let alias = q.aliases.last_mut().ok_or("missing alias")?;
                 match &f.tag {
                     b"ALED" => {
-                        f.marker()?;
+                        f.marker(source);
                         scope = Scope::Aliases;
                     }
                     b"ALID" => alias.name = latin1(f.b),
@@ -1060,7 +1080,7 @@ impl<'a> QuestReader<'a> {
                 b"FLTR" => q.filter = latin1(f.b),
                 b"QTGL" => q.globals.push(source.link(f.number()?)?),
                 b"NEXT" => {
-                    f.marker()?;
+                    f.marker(source);
                     scope = Scope::Event;
                 }
                 b"INDX" => {
@@ -1268,7 +1288,7 @@ impl<'a> QuestReader<'a> {
         let mut in_action = false;
         let result = self.record(id, b"SCEN", |source, s: &mut Scene, f| {
             if f.tag == *b"HNAM" {
-                f.marker()?;
+                f.marker(source);
                 in_phase = !in_phase;
                 if in_phase {
                     s.phases.push(Phase::default());
@@ -1283,7 +1303,7 @@ impl<'a> QuestReader<'a> {
                     b"NAM0" => p.name = Some(latin1(f.b)),
                     b"WNAM" => p.editor_width = f.number()?,
                     b"NEXT" => {
-                        f.marker()?;
+                        f.marker(source);
                         completion = true;
                     }
                     b"CTDA" => if completion { &mut p.completion } else { &mut p.start }.push(f.condition.unwrap()),
@@ -1292,14 +1312,24 @@ impl<'a> QuestReader<'a> {
                 }
             } else if f.tag == *b"ANAM" {
                 if in_action {
-                    f.marker()?;
+                    f.marker(source);
                     in_action = false;
                 } else {
                     let kind = match u16_field(f.b)? {
                         0 => ActionKind::Dialogue,
                         1 => ActionKind::Package,
                         2 => ActionKind::Timer,
-                        n => return Err(format!("unknown scene action {n}").into()),
+                        code => {
+                            source.issues.push(format!("unknown scene action {code}"));
+                            let end = source.remaining.iter().position(|(tag, _)| tag == b"ANAM")
+                                .ok_or("missing scene action end marker")?;
+                            let (fields, rest) = source.remaining.split_at(end);
+                            source.remaining = rest;
+                            ActionKind::Unknown {
+                                code,
+                                fields: fields.iter().map(|(tag, b)| (*tag, b.to_vec())).collect(),
+                            }
+                        }
                     };
                     s.actions.push(Action {
                         kind,
@@ -1375,7 +1405,7 @@ impl<'a> QuestReader<'a> {
                     }),
                     b"LNAM" => s.actors.last_mut().ok_or("flags without scene actor")?.flags = f.number()?,
                     b"DNAM" => s.actors.last_mut().ok_or("behavior without scene actor")?.behavior = f.number()?,
-                    b"NEXT" => f.marker()?,
+                    b"NEXT" => f.marker(source),
                     b"PNAM" => s.quest = source.link(f.number()?)?,
                     b"INAM" => s.last_action = f.number()?,
                     b"CTDA" => s.conditions.push(f.condition.unwrap()),
@@ -1486,10 +1516,8 @@ impl DialogueIndex {
         Ok(result)
     }
 
-    /// xEdit wbImplementation.pas, TwbGroupRecord.Sort / DoInsertRecord:
-    /// https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbImplementation.pas#L28606-L28615
-    /// Each contributor splices in file order. A missing PNAM appends; a present
-    /// PNAM with no loaded target inserts at the head.
+    /// xEdit appends a new INFO without PNAM and inserts an explicit null at the head.
+    /// <https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbImplementation.pas#L28606-L28615>
     fn place_info(&mut self, index: &MergedIndex, contributor: usize, group: u32, header: super::RecHeader) -> R<()> {
         let Some(id) = index.order().resolve(contributor, header.form)?.map(|f| f.global) else {
             return Ok(());
@@ -1510,6 +1538,11 @@ impl DialogueIndex {
             .map(|(_, b)| -> R<Link> { Ok(index.resolve(&version, u32_field(b)?)?.map(|f| f.global)) })
             .transpose()?;
         if let Some(old_topic) = self.parents.insert(id, parent) {
+            if old_topic == parent && previous.is_none() {
+                // Kiln keeps the inherited slot. Vanilla SE's handling of this
+                // tool-authored case is unverified (see docs/DECISIONS.md).
+                return Ok(());
+            }
             if let Some(members) = self.topic_infos.get_mut(&old_topic) {
                 members.retain(|entry| *entry != id);
             }

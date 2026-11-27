@@ -155,8 +155,31 @@ pub struct Vmad {
     pub format: u16,
     pub scripts: Vec<Script>,
     pub fragments: Option<Fragments>,
-    /// Unsupported header or fragment layout, from its first byte through the VMAD boundary.
+    /// Unsupported header, fragment layout or trailing bytes through the VMAD boundary.
     pub opaque_tail: Option<(String, Vec<u8>)>,
+}
+
+// Scripts stop at the first unbounded property. Earlier scripts are complete.
+fn unread_property(scripts: &[Script]) -> Option<(&Script, &Property)> {
+    let script = scripts.last()?;
+    let property = script.properties.last()?;
+    matches!(property.kind, PropertyType::Unknown(_)).then_some((script, property))
+}
+
+impl Vmad {
+    /// Why decoding stopped, including in a quest alias attachment.
+    pub fn issue(&self) -> Option<String> {
+        if let Some((reason, bytes)) = &self.opaque_tail {
+            return Some(format!("{reason} ({} bytes retained)", bytes.len()));
+        }
+        let scripts = self.fragments.as_ref().and_then(|f| f.aliases.last())
+            .map_or(&self.scripts, |alias| &alias.scripts);
+        let (script, property) = unread_property(scripts)?;
+        Some(format!(
+            "VMAD {}.{} has unknown property type {}. The rest of the script attachment could not be read.",
+            script.name, property.name, property.kind.raw()
+        ))
+    }
 }
 
 fn string(c: &mut Cur) -> Result<String> {
@@ -208,6 +231,9 @@ impl MergedIndex {
                     0..=5 => (kind, 1),
                     11..=15 => (kind - 10, c.u32_count([8, 2, 4, 4, 1][(kind - 11) as usize])?),
                     _ => {
+                        // Skyrim stores a name, type, status and type-specific value, with no
+                        // independent size for a property, script or alias script list.
+                        // https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas#L2510-L2589
                         script.properties.push(Property {
                             name,
                             kind: kind.into(),
@@ -286,20 +312,14 @@ impl MergedIndex {
                     }
                     let object = self.script_object(rec, &mut Cur::new(object_bytes), format)?;
                     let scripts = self.scripts(rec, &mut c, format)?;
+                    let incomplete = unread_property(&scripts).is_some();
                     aliases.push(AliasScripts {
                         object,
                         version,
                         format,
                         scripts,
                     });
-                    if aliases
-                        .last()
-                        .unwrap()
-                        .scripts
-                        .last()
-                        .and_then(|s| s.properties.last())
-                        .is_some_and(|p| matches!(p.values.last(), Some(Value::UnknownTail(_))))
-                    {
+                    if incomplete {
                         break;
                     }
                 }
@@ -355,7 +375,7 @@ impl MergedIndex {
             }
         }
         if c.left() != 0 && result.opaque_tail.is_none() {
-            return Err(ReaderError(format!("{} trailing VMAD bytes", c.left())).into());
+            result.opaque_tail = Some((format!("{} trailing VMAD bytes", c.left()), bytes[c.p..].to_vec()));
         }
         result.fragments = Some(Fragments {
             version,
