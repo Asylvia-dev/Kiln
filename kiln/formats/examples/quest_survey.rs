@@ -732,6 +732,7 @@ fn dialogue(db: &Db, q: u32, s: &mut Slice) -> R<()> {
                     ActionKind::Dialogue => 0,
                     ActionKind::Package => 1,
                     ActionKind::Timer => 2,
+                    ActionKind::Unknown { code, .. } => code,
                 }
             );
             if let Some(n) = &a.name {

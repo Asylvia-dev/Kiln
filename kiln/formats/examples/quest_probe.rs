@@ -4,7 +4,7 @@ use kiln_formats::{
     bsa::Archives,
     esm::{
         condition::{Argument, Comparison, Condition, DecodedCondition, RunOn},
-        quest::{AliasValue, QuestReader, Record},
+        quest::{AliasFill, AliasKind, AliasValue, QuestReader, Record},
         script::{Value, Vmad},
         subrecords, MergedIndex, REC_DELETED,
     },
@@ -55,26 +55,17 @@ impl Links {
         self.clamped
             .extend(pairs.iter().map(|&(raw, id)| (self.source, raw, id)));
     }
-    fn vmad(&mut self, vm: &Vmad) {
-        if let Some((issue, b)) = &vm.opaque_tail {
-            self.issue(format_args!("{issue} ({} bytes retained)", b.len()));
+    fn vmad(&mut self, vm: &Vmad, reports_record_issues: bool) {
+        if !reports_record_issues {
+            if let Some(issue) = vm.issue() {
+                self.issue(issue);
+            }
         }
         let aliases = vm.fragments.iter().flat_map(|table| &table.aliases);
         for alias in aliases.clone() {
             self.raw(alias.object.raw, alias.object.form);
         }
         for script in vm.scripts.iter().chain(aliases.flat_map(|a| &a.scripts)) {
-            for p in &script.properties {
-                if let Some(Value::UnknownTail(b)) = p.values.last() {
-                    self.issue(format_args!(
-                        "VMAD {}.{} unknown type {:?} ({} bytes retained)",
-                        script.name,
-                        p.name,
-                        p.kind,
-                        b.len()
-                    ));
-                }
-            }
             for value in script.properties.iter().flat_map(|p| &p.values) {
                 if let Value::Object(obj) = value {
                     self.raw(obj.raw, obj.form);
@@ -113,6 +104,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     records.sort_unstable_by_key(|(_, r)| (r.contributor, r.header.offset));
     let mut counts = BTreeMap::new();
+    let mut fills = BTreeMap::new();
     let mut functions = BTreeMap::new();
     let mut shared = BTreeMap::new();
     let mut scanned = 0;
@@ -142,6 +134,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         };
         let fields = subrecords(&data);
+        let reports_record_issues = matches!(&rec.header.tag, b"QUST" | b"DIAL" | b"INFO" | b"DLBR" | b"SCEN");
         if !data.is_empty() && fields.last().map(|(_, b)| b.as_ptr_range().end) != Some(data.as_ptr_range().end) {
             fail("incomplete subrecord stream");
             continue;
@@ -152,7 +145,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             match &tag {
                 b"VMAD" => match index.vmad(rec, b) {
                     Ok(vm) => {
-                        links.vmad(&vm);
+                        links.vmad(&vm, reports_record_issues);
                         let entry = shared.entry((rec.header.tag, tag)).or_insert((0usize, 0usize));
                         entry.0 += 1;
                         entry.1 += b.len();
@@ -177,8 +170,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         ))
                                         .or_insert(0) += 1;
                                 }
-                                for issue in issues {
-                                    links.issue(issue);
+                                if !reports_record_issues {
+                                    for issue in issues {
+                                        links.issue(issue);
+                                    }
                                 }
                             }
                         }
@@ -201,6 +196,23 @@ fn main() -> Result<(), Box<dyn Error>> {
                 links.add(q.globals.iter().copied());
                 links.add(q.stages.iter().flat_map(|s| &s.logs).map(|l| l.next_quest));
                 links.add(q.targets.iter().map(|t| t.target));
+                for alias in &q.aliases {
+                    let fill = match alias.fill() {
+                        AliasFill::NoFill if alias.kind == AliasKind::Reference => "NoFill (reference)",
+                        AliasFill::NoFill => "NoFill (location)",
+                        AliasFill::ForcedReference(_) => "ForcedReference",
+                        AliasFill::UniqueActor(_) => "UniqueActor",
+                        AliasFill::SpecificLocation(_) => "SpecificLocation",
+                        AliasFill::LocationAliasReference { .. } => "LocationAliasReference",
+                        AliasFill::ReferenceAliasLocation { .. } => "ReferenceAliasLocation",
+                        AliasFill::ExternalAlias { .. } => "ExternalAlias",
+                        AliasFill::CreatedObject { .. } => "CreatedObject",
+                        AliasFill::FindMatchingReference { .. } => "FindMatchingReference",
+                        AliasFill::FindMatchingLocation { .. } => "FindMatchingLocation",
+                        AliasFill::FromEvent { .. } => "FromEvent",
+                    };
+                    *fills.entry(fill).or_insert(0usize) += 1;
+                }
                 for f in q.aliases.iter().flat_map(|a| &a.fields) {
                     match &f.value {
                         AliasValue::Form(_, v) | AliasValue::Inventory { item: v, .. } => links.add([*v]),
@@ -273,6 +285,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     for (tag, count) in counts {
         println!("{} {count}", latin1(&tag));
+    }
+    for (fill, count) in fills {
+        println!("Alias fill {fill}: {count}");
     }
     for ((parent, field), (count, bytes)) in shared {
         println!("{} {} {count} ({bytes} payload bytes)", latin1(&parent), latin1(&field));
