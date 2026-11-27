@@ -59,10 +59,17 @@ gate)
   [ -z "$(git -C "$wt" status --short)" ] || die "$lane has uncommitted changes"
   git -C "$wt" merge -q --no-edit master || { git -C "$wt" merge --abort; die "master does not merge cleanly into $branch: send it back to the lane"; }
   export CARGO_TARGET_DIR="$LANES/targets/$lane"
-  if (cd "$wt" && bash tools/check.sh > "$LANES/$lane-gate.log" 2>&1); then
+  # One gate per lane at a time. Stopping this script from outside can leave its check running and
+  # writing the same log, so the check's own pid is recorded and tested before another starts.
+  lock="$LANES/$lane.gating"
+  if [ -f "$lock" ] && kill -0 "$(cat "$lock")" 2>/dev/null; then
+    die "a gate for $lane is still running (bash pid $(cat "$lock")): wait for it, or stop that process tree first"
+  fi
+  (cd "$wt" && exec bash tools/check.sh > "$LANES/$lane-gate.log" 2>&1) & echo $! > "$lock"
+  if wait "$(cat "$lock")"; then rm -f "$lock"
     git -C "$wt" rev-parse 'HEAD^{tree}' > "$LANES/$lane.gated"; echo "GATE PASS $lane $(git -C "$wt" rev-parse --short HEAD)"
   else
-    rm -f "$LANES/$lane.gated"; echo "GATE FAIL $lane at: $(grep -E '^== ' "$LANES/$lane-gate.log" | tail -1)"
+    rm -f "$lock" "$LANES/$lane.gated"; echo "GATE FAIL $lane at: $(grep -E '^== ' "$LANES/$lane-gate.log" | tail -1)"
     grep -E 'panicked|FAIL|TRIP|error(\[|:)' "$LANES/$lane-gate.log" | head -8 | cut -c1-220; exit 1
   fi ;;
 land)
