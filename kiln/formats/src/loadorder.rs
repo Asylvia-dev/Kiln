@@ -375,6 +375,18 @@ impl LoadOrder {
         &self.data
     }
 
+    /// Recover a save identity from a session FormID. Null, dynamic and inactive slots have no owner.
+    pub fn identity(&self, global: u32) -> Option<FormId> {
+        let (prefix, local) = match (global >> 24) as u8 {
+            _ if global == 0 => return None,
+            0xff => return None,
+            0xfe => (Prefix::Light(((global >> 12) & 0xfff) as u16), global & 0xfff),
+            full => (Prefix::Full(full), global & 0xff_ffff),
+        };
+        let owner = self.plugins.iter().find(|entry| entry.prefix == prefix)?;
+        Some(FormId::new(&owner.header.name, local))
+    }
+
     pub fn form(&self, plugin: &str, local: u32) -> Result<Form<'_>, EsmError> {
         let key = plugin.to_lowercase();
         let entry = self
