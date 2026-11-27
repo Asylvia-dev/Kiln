@@ -25,30 +25,61 @@ pub(super) struct Reader<'a> {
 
 impl Pex {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let mut r = Reader { cursor: Cur::new(bytes), strings: Vec::new() };
+        let mut r = Reader {
+            cursor: Cur::new(bytes),
+            strings: Vec::new(),
+        };
         let magic = r.u32()?;
         let major = r.byte()?;
         let minor = r.byte()?;
         let game_id = r.word()?;
         if (magic, major, minor, game_id) != (0xfa57c0de, 3, 2, 1) {
-            return Err(Error(format!("expected Skyrim PEX 3.2, got {magic:#010x} {major}.{minor} game {game_id}")));
+            return Err(Error(format!(
+                "expected Skyrim PEX 3.2, got {magic:#010x} {major}.{minor} game {game_id}"
+            )));
         }
         let header = Header {
-            magic, major, minor, game_id, compile_time: r.time()?,
-            source: r.text()?, user: r.text()?, machine: r.text()?,
+            magic,
+            major,
+            minor,
+            game_id,
+            compile_time: r.time()?,
+            source: r.text()?,
+            user: r.text()?,
+            machine: r.text()?,
         };
         r.strings = r.list(2, Reader::text)?;
         let presence_byte = r.byte()?;
-        let debug = if presence_byte == 0 { None } else {
-            Some(DebugInfo { presence_byte, modified: r.time()?, functions: r.list(9, Reader::debug_function)? })
+        let debug = if presence_byte == 0 {
+            None
+        } else {
+            Some(DebugInfo {
+                presence_byte,
+                modified: r.time()?,
+                functions: r.list(9, Reader::debug_function)?,
+            })
         };
-        let user_flags = r.list(3, |r| Ok(UserFlag { name: r.id()?, bit: r.byte()? }))?;
+        let user_flags = r.list(3, |r| {
+            Ok(UserFlag {
+                name: r.id()?,
+                bit: r.byte()?,
+            })
+        })?;
         let objects = r.list(22, Reader::object)?;
-        Ok(Self { header, strings: r.strings, debug, user_flags, objects, trailing: bytes[r.cursor.p..].to_vec() })
+        Ok(Self {
+            header,
+            strings: r.strings,
+            debug,
+            user_flags,
+            objects,
+            trailing: bytes[r.cursor.p..].to_vec(),
+        })
     }
 
     pub fn string(&self, id: StringId) -> Result<&str> {
-        self.strings.get(usize::from(id.0)).map(String::as_str)
+        self.strings
+            .get(usize::from(id.0))
+            .map(String::as_str)
             .ok_or_else(|| Error(format!("invalid PEX string index {}", id.0)))
     }
 }
@@ -74,7 +105,12 @@ impl Reader<'_> {
     }
     fn text(&mut self) -> Result<String> {
         let len = self.word()?;
-        Ok(self.cursor.bytes(usize::from(len))?.iter().map(|&b| char::from(b)).collect())
+        Ok(self
+            .cursor
+            .bytes(usize::from(len))?
+            .iter()
+            .map(|&b| char::from(b))
+            .collect())
     }
     /// Check the minimum on-disk width before iterating. Grow only as entries succeed.
     fn count(&mut self, width: usize) -> Result<usize> {
@@ -91,9 +127,13 @@ impl Reader<'_> {
     }
     fn debug_function(&mut self) -> Result<DebugFunction> {
         Ok(DebugFunction {
-            object: self.id()?, state: self.id()?, name: self.id()?,
+            object: self.id()?,
+            state: self.id()?,
+            name: self.id()?,
             kind: match self.byte()? {
-                0 => FunctionKind::Method, 1 => FunctionKind::Getter, 2 => FunctionKind::Setter,
+                0 => FunctionKind::Method,
+                1 => FunctionKind::Getter,
+                2 => FunctionKind::Setter,
                 other => FunctionKind::Unknown(other),
             },
             lines: self.list(2, Self::word)?,
@@ -105,22 +145,39 @@ impl Reader<'_> {
         // Bethesda's Skyrim compiler measures from the start of the size field.
         let size = self.u32()?;
         let obj = Object {
-            name, size, parent: self.id()?, doc: self.id()?, user_flags: self.u32()?, auto_state: self.id()?,
-            variables: self.list(9, |r| Ok(Variable {
-                name: r.id()?, ty: r.id()?, user_flags: r.u32()?, default: r.value()?,
-            }))?,
+            name,
+            size,
+            parent: self.id()?,
+            doc: self.id()?,
+            user_flags: self.u32()?,
+            auto_state: self.id()?,
+            variables: self.list(9, |r| {
+                Ok(Variable {
+                    name: r.id()?,
+                    ty: r.id()?,
+                    user_flags: r.u32()?,
+                    default: r.value()?,
+                })
+            })?,
             properties: self.list(11, Self::property)?,
-            states: self.list(4, |r| Ok(State {
-                name: r.id()?,
-                functions: r.list(17, |r| {
-                    let name = r.id()?;
-                    Ok(NamedFunction { name, body: r.function(name, "")? })
-                })?,
-            }))?,
+            states: self.list(4, |r| {
+                Ok(State {
+                    name: r.id()?,
+                    functions: r.list(17, |r| {
+                        let name = r.id()?;
+                        Ok(NamedFunction {
+                            name,
+                            body: r.function(name, "")?,
+                        })
+                    })?,
+                })
+            })?,
         };
         let consumed = self.at() - start;
         if consumed != size as usize {
-            return Err(Error(format!("declared object size {size}, decoded {consumed} bytes at byte {start}")));
+            return Err(Error(format!(
+                "declared object size {size}, decoded {consumed} bytes at byte {start}"
+            )));
         }
         Ok(obj)
     }
@@ -134,14 +191,28 @@ impl Reader<'_> {
             PropertyBody::Auto { backing: self.id()? }
         } else {
             PropertyBody::Accessors {
-                get: (flags & flags::READABLE != 0).then(|| self.function(name, ".get")).transpose()?,
-                set: (flags & flags::WRITABLE != 0).then(|| self.function(name, ".set")).transpose()?,
+                get: (flags & flags::READABLE != 0)
+                    .then(|| self.function(name, ".get"))
+                    .transpose()?,
+                set: (flags & flags::WRITABLE != 0)
+                    .then(|| self.function(name, ".set"))
+                    .transpose()?,
             }
         };
-        Ok(Property { name, ty, doc, user_flags, flags, body })
+        Ok(Property {
+            name,
+            ty,
+            doc,
+            user_flags,
+            flags,
+            body,
+        })
     }
     fn declaration(&mut self) -> Result<Declaration> {
-        Ok(Declaration { name: self.id()?, ty: self.id()? })
+        Ok(Declaration {
+            name: self.id()?,
+            ty: self.id()?,
+        })
     }
     fn function(&mut self, name: StringId, suffix: &str) -> Result<Function> {
         let return_type = self.id()?;
@@ -154,11 +225,23 @@ impl Reader<'_> {
         let mut instructions = Vec::new();
         for i in 0..count {
             instructions.push(Instruction::read(self).map_err(|e| {
-                let label = self.strings.get(usize::from(name.0)).cloned().unwrap_or_else(|| format!("#{}", name.0));
+                let label = self
+                    .strings
+                    .get(usize::from(name.0))
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{}", name.0));
                 Error(format!("function {label}{suffix}, instruction {i}: {e}"))
             })?);
         }
-        Ok(Function { return_type, doc, user_flags, flags, params, locals, instructions })
+        Ok(Function {
+            return_type,
+            doc,
+            user_flags,
+            flags,
+            params,
+            locals,
+            instructions,
+        })
     }
     pub(super) fn value(&mut self) -> Result<Value> {
         let at = self.at();

@@ -1,4 +1,7 @@
-use super::{read::{Reader, Result}, Error, StringId, Value};
+use super::{
+    read::{Reader, Result},
+    Error, StringId, Value,
+};
 
 #[derive(Debug, PartialEq)]
 pub struct Arguments {
@@ -18,29 +21,39 @@ pub enum OperandRole {
 }
 
 trait Operand {
-    fn read(r: &mut Reader<'_>) -> Result<Self> where Self: Sized;
+    fn read(r: &mut Reader<'_>) -> Result<Self>
+    where
+        Self: Sized;
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value));
 }
 impl Operand for Value {
-    fn read(r: &mut Reader<'_>) -> Result<Self> { r.value() }
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        r.value()
+    }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::Variable, *self);
     }
 }
 impl Operand for StringId {
-    fn read(r: &mut Reader<'_>) -> Result<Self> { r.symbol() }
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        r.symbol()
+    }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::Symbol, Value::Identifier(*self));
     }
 }
 impl Operand for i32 {
-    fn read(r: &mut Reader<'_>) -> Result<Self> { r.integer() }
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        r.integer()
+    }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::JumpOffset, Value::Integer(*self));
     }
 }
 impl Operand for Arguments {
-    fn read(r: &mut Reader<'_>) -> Result<Self> { r.arguments() }
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        r.arguments()
+    }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::ArgumentCount, Value::Integer(self.count));
         for value in &self.values {

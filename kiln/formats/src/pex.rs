@@ -127,8 +127,13 @@ pub struct Property {
 
 #[derive(Debug)]
 pub enum PropertyBody {
-    Auto { backing: StringId },
-    Accessors { get: Option<Function>, set: Option<Function> },
+    Auto {
+        backing: StringId,
+    },
+    Accessors {
+        get: Option<Function>,
+        set: Option<Function>,
+    },
 }
 
 #[derive(Debug)]
@@ -175,16 +180,31 @@ impl Object {
                 PropertyBody::Auto { .. } => [None, None],
                 PropertyBody::Accessors { get, set } => [get.as_ref(), set.as_ref()],
             };
-            [FunctionKind::Getter, FunctionKind::Setter].into_iter().zip(bodies)
+            [FunctionKind::Getter, FunctionKind::Setter]
+                .into_iter()
+                .zip(bodies)
                 .filter_map(move |(kind, body)| {
-                    Some((FunctionKey { state: None, name: p.name, kind }, body?))
+                    Some((
+                        FunctionKey {
+                            state: None,
+                            name: p.name,
+                            kind,
+                        },
+                        body?,
+                    ))
                 })
         });
         let methods = self.states.iter().flat_map(|s| {
-            s.functions.iter().map(move |f| (
-                FunctionKey { state: Some(s.name), name: f.name, kind: FunctionKind::Method },
-                &f.body,
-            ))
+            s.functions.iter().map(move |f| {
+                (
+                    FunctionKey {
+                        state: Some(s.name),
+                        name: f.name,
+                        kind: FunctionKind::Method,
+                    },
+                    &f.body,
+                )
+            })
         });
         accessors.chain(methods)
     }
@@ -194,3 +214,5 @@ mod instruction;
 pub use instruction::{Arguments, Instruction, OperandRole};
 mod read;
 pub use read::Error;
+mod validate;
+pub use validate::{DebugEvidence, DebugMismatch, ValidationError};
