@@ -172,3 +172,46 @@ fn stale_geometry_size_and_texture_count_keep_the_readable_triangle_and_slots() 
     assert_eq!(shape.diffuse.as_deref(), Some("oak.dds"));
     assert_eq!(shape.normal_map.as_deref(), Some("oak_n.dds"));
 }
+
+fn node(children: &[u32]) -> Vec<u8> {
+    let mut b = av();
+    b.extend((children.len() as u32).to_le_bytes());
+    for child in children { b.extend(child.to_le_bytes()); }
+    b.extend(0u32.to_le_bytes()); // effects
+    b
+}
+
+#[test]
+fn invalid_type_keeps_block_numbers_and_later_siblings() {
+    let mut parts = blocks(&[("NiNode", node(&[1, 2])), ("Unused", vec![7; 5]),
+        ("BSTriShape", triangle(3)), ("BSLightingShaderProperty", lighting(u32::MAX))]);
+    let index_table = header(100, 4).len() + 2 + 4 * 4
+        + ["NiNode", "Unused", "BSTriShape", "BSLightingShaderProperty"].iter().map(|s| s.len()).sum::<usize>();
+    parts[index_table + 2..index_table + 4].copy_from_slice(&100u16.to_le_bytes());
+    let mesh = nif::parse(&parts).unwrap();
+    assert_eq!(mesh.shapes.len(), 1);
+    assert_eq!(mesh.shapes[0].indices, [0, 1, 2]);
+    assert!(mesh.size_mismatches.iter().any(|m| m.contains("type index")));
+}
+
+#[test]
+fn short_optional_tails_leave_both_siblings_drawable() {
+    let mut parent = node(&[1, 2]);
+    let last = parent.len() - 4;
+    put(&mut parent, last, 1); // effects reference missing after complete children
+    for (kind, missing, tail, diagnostic) in [
+        ("BSTriShape", 4, &[][..], "particle"),
+        ("BSSubIndexTriShape", 0, &[1, 0, 0, 0, 0], "segment"),
+        ("BSMeshLODTriShape", 0, &[0; 8], "LOD"),
+    ] {
+        let mut short = triangle(3);
+        short.truncate(short.len() - missing);
+        short.extend(tail);
+        let mesh = nif::parse(&blocks(&[("NiNode", parent.clone()), ("BSTriShape", triangle(3)),
+            (kind, short), ("BSLightingShaderProperty", lighting(u32::MAX))])).unwrap();
+        assert_eq!(mesh.shapes.len(), 2, "{kind}");
+        assert!(mesh.shapes.iter().all(|s| s.indices == [0, 1, 2] && s.segments.is_empty()));
+        assert!(mesh.size_mismatches.iter().any(|m| m.contains("effects")));
+        assert!(mesh.size_mismatches.iter().any(|m| m.contains(diagnostic)));
+    }
+}

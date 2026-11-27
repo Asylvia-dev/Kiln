@@ -108,7 +108,7 @@ pub struct Mesh {
     pub block_types: HashMap<String, usize>,
     /// Shapes skipped and why.
     pub skipped: HashMap<&'static str, usize>,
-    /// Blocks whose parsed length didn't match the header's size.
+    /// Inconsistent sizes, invalid block types and incomplete optional fields.
     pub size_mismatches: Vec<String>,
     /// Largest off-diagonal rotation term of any node or shape: how much the mesh relies on rotated sub-nodes.
     pub max_node_rotation: f32,
@@ -237,6 +237,7 @@ struct Header<'a> {
     blocks: Vec<Block<'a>>,
     strings: Vec<String>,
     bs: u32,
+    invalid_types: usize,
 }
 
 fn read_header(bytes: &[u8]) -> R<Header<'_>> {
@@ -254,7 +255,6 @@ fn read_header(bytes: &[u8]) -> R<Header<'_>> {
     for _ in 0..ntypes {
         types.push(Rc::<str>::from(sized_string(&mut c)?));
     }
-    let index_start = c.p;
     let mut indices = Cur::new(c.entries(num_blocks, 2)?);
     let mut sizes = Cur::new(c.entries(num_blocks, 4)?);
     let nstrings = c.u32()? as usize;
@@ -267,12 +267,18 @@ fn read_header(bytes: &[u8]) -> R<Header<'_>> {
     let ngroups = c.u32()? as usize;
     c.entries(ngroups, 4)?;
     let mut blocks = Vec::with_capacity(num_blocks);
+    let invalid_kind = Rc::<str>::from("<invalid block type index>");
+    let mut invalid_types = 0;
     for _ in 0..num_blocks {
         let index = (indices.u16()? & 0x7fff) as usize;
-        let kind = types.get(index).ok_or(Eof(index_start + indices.p - 2))?.clone();
+        // Preserve block numbers and advance by the declared size even for an unknown type.
+        let kind = types.get(index).unwrap_or_else(|| {
+            invalid_types += 1;
+            &invalid_kind
+        }).clone();
         blocks.push(Block { kind, data: c.entries(sizes.u32()? as usize, 1)? });
     }
-    Ok(Header { blocks, strings, bs })
+    Ok(Header { blocks, strings, bs, invalid_types })
 }
 
 /// An SSE BSFurnitureMarkerNode slot, in model coordinates (niftools/nifxml FurniturePosition).
@@ -359,8 +365,11 @@ pub fn parse_effect(bytes: &[u8]) -> Result<Mesh, Eof> {
 }
 
 fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
-    let Header { blocks, strings, bs } = read_header(bytes)?;
+    let Header { blocks, strings, bs, invalid_types } = read_header(bytes)?;
     let mut mesh = Mesh::default();
+    if invalid_types != 0 {
+        mesh.size_mismatches.push(format!("{invalid_types} blocks with an out-of-range type index"));
+    }
     for b in &blocks {
         if let Some(count) = mesh.block_types.get_mut(b.kind.as_ref()) {
             *count += 1;
@@ -407,8 +416,9 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 Some((xf, c.u16()?)) // BillboardMode follows NiNode children and effects.
             } else { billboard };
             if matches!(b.kind.as_ref(), "NiNode" | "BSFadeNode") {
-                let effects = c.u32_count(4)?;
-                c.entries(effects, 4)?;
+                if c.u32().and_then(|n| c.entries(n as usize, 4)).is_err() {
+                    mesh.size_mismatches.push(format!("short effects list in block {bi}"));
+                }
             }
             // Derived nodes can have additional fields after the NiNode prefix.
             if matches!(b.kind.as_ref(), "NiNode" | "BSFadeNode" | "NiSwitchNode") ||
@@ -461,17 +471,25 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 continue;
             }
             // SSE particle vertices and triangle indices are counted in 16-bit words.
-            let particle_words = c.u32()? as usize;
-            if particle_words != 0 && particle_words != nvert * 6 + ntri * 3 {
-                mesh.size_mismatches.push(format!("particle word count {particle_words} differs from vertex and triangle sizes"));
-                continue;
-            }
-            c.entries(particle_words, 2)?;
-            if b.kind.as_ref() == "BSSubIndexTriShape" {
+            let particle_end = c.u32().and_then(|words| {
+                let words = words as usize;
+                if words != 0 && words != nvert * 6 + ntri * 3 { return Err(Eof(c.p)); }
+                c.entries(words, 2)
+            });
+            if particle_end.is_err() {
+                mesh.size_mismatches.push(format!("unreadable particle data in block {bi}"));
+                // A dynamic shape needs its trailing positions; other shapes already have geometry.
+                if b.kind.as_ref() == "BSDynamicTriShape" { continue; }
+            } else if b.kind.as_ref() == "BSSubIndexTriShape" {
                 // Object LOD keeps a segment slot per source cell, omitting trailing empty slots.
-                shape.segments = subindex_segments(&mut c, shape.indices.len())?;
+                match subindex_segments(&mut c, shape.indices.len()) {
+                    Ok(segments) => shape.segments = segments,
+                    Err(_) => mesh.size_mismatches.push(format!("short segment list in block {bi}")),
+                }
             } else if b.kind.as_ref() == "BSMeshLODTriShape" {
-                c.skip(3 * 4)?; // triangle counts for the three levels
+                if c.skip(3 * 4).is_err() {
+                    mesh.size_mismatches.push(format!("short LOD triangle counts in block {bi}"));
+                }
             } else if b.kind.as_ref() == "BSDynamicTriShape" {
                 // Positions live in a trailing array of Vector4s (heads, so faces can morph).
                 let dsize = c.u32()? as usize;
