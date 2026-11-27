@@ -86,6 +86,49 @@ fn leveled_entries_keep_order_nulls_and_owner_dependent_extra() {
     }
 }
 #[test]
+fn container_and_actor_share_signed_inventory_with_npc_owner() {
+    let extra = [RAW.to_le_bytes(), RAW.to_le_bytes(), 0.5f32.to_le_bytes()].concat();
+    let entries = [
+        field(b"VMAD", &[1, 2]),
+        field(b"COCT", &1u32.to_le_bytes()),
+        field(
+            b"CNTO",
+            &[RAW.to_le_bytes(), (-3i32).to_le_bytes()].concat(),
+        ),
+        field(b"COED", &extra),
+    ]
+    .concat();
+    for tag in [b"CONT", b"NPC_"] {
+        let mut fields = entries.clone();
+        if tag == b"CONT" {
+            fields.extend(field(b"DATA", &[&[2][..], &1.25f32.to_le_bytes()].concat()));
+        }
+        let ix = index(tag, &fields, &record(b"NPC_", 0, RAW, &[]));
+        let read = read(&ix, 0x900).unwrap();
+        assert_eq!(read.raw[0].bytes, [1, 2]);
+        let inventory = match read.kind {
+            LootKind::Container(c) => {
+                assert_eq!((c.flags, c.weight), (2, 1.25));
+                c.inventory
+            }
+            LootKind::ActorInventory(entries) => entries,
+            _ => panic!(),
+        };
+        assert_eq!(
+            inventory,
+            [InventoryEntry {
+                item: Some(GLOBAL),
+                count: -3,
+                extra: Some(EntryExtra {
+                    owner: Some(GLOBAL),
+                    requirement: OwnerRequirement::Global(Some(GLOBAL)),
+                    condition: 0.5
+                })
+            }]
+        );
+    }
+}
+#[test]
 fn short_fields_inconsistent_counts_and_partial_tails_fail() {
     for b in [
         field(b"LVLO", &[0; 11]),

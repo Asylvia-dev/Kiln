@@ -38,10 +38,12 @@ pub struct LootRecord {
 #[derive(Debug)]
 pub enum LootKind {
     Leveled(LeveledList),
+    Container(Container),
+    ActorInventory(Vec<InventoryEntry>),
 }
 
 pub fn supports(tag: &[u8; 4]) -> bool {
-    matches!(tag, b"LVLI" | b"LVLN")
+    matches!(tag, b"LVLI" | b"LVLN" | b"CONT" | b"NPC_")
 }
 
 struct Fields<'a> {
@@ -62,6 +64,15 @@ impl Fields<'_> {
             Some(b) => self.link(u32::from_le_bytes(exact(tag, b)?)),
             None => Ok(None),
         }
+    }
+    fn integer(&self, tag: &[u8; 4]) -> R<Option<u32>> {
+        self.get(tag)
+            .map(|b| exact(tag, b).map(u32::from_le_bytes))
+            .transpose()
+    }
+    fn required(&self, tag: &[u8; 4]) -> R<&[u8]> {
+        self.get(tag)
+            .ok_or_else(|| EsmError(format!("missing {}", latin1(tag))))
     }
     fn byte(&self, tag: &[u8; 4]) -> R<Option<u8>> {
         self.get(tag)
@@ -129,6 +140,8 @@ pub fn read(ix: &MergedIndex, id: u32) -> R<LootRecord> {
     let f = Fields { ix, rec, all: &all };
     let kind = match &rec.header.tag {
         b"LVLI" | b"LVLN" => LootKind::Leveled(f.leveled()?),
+        b"CONT" => LootKind::Container(f.container()?),
+        b"NPC_" => LootKind::ActorInventory(f.inventory()?),
         tag => return Err(EsmError(format!("unsupported loot record {}", latin1(tag)))),
     };
     let raw = all
