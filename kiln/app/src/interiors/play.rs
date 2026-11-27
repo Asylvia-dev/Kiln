@@ -119,7 +119,7 @@ impl App {
         let mut cam = Camera { yaw: next.yaw, pitch: 0.0, pos: body.eye(1.0), fov_y: self.game.cam.fov_y };
         cam.pos = player_body::first_eye(cam.pos, cam.yaw, cam.pitch);
         let new_avatar = if unopposed && self.game.avatar.is_none() {
-            Some(IndoorAvatar::load(files.archives(), &ground, &body, &cam, &self.game.tune.value)?)
+            Some(IndoorAvatar::load(files.assets(), &ground, &body, &cam, &self.game.tune.value)?)
         } else { None };
         drop(self.game.stream.take());
         self.game.world = None;
@@ -159,7 +159,7 @@ impl App {
                 for (id, visible) in visibility.into_iter().enumerate() { gpu.set_dynamic_visible(id, visible); }
                 self.game.bandit = Some(b);
             } else if self.game.bandit.is_none() {
-                self.game.bandit = Bandit::load(files.archives(), &ground, &body, &cam, &self.game.tune.value, false);
+                self.game.bandit = Bandit::load(files.assets(), &ground, &body, &cam, &self.game.tune.value, false);
                 if let Some(b) = &mut self.game.bandit { b.upload(gpu); }
             }
             if let Some(b) = &mut self.game.bandit {

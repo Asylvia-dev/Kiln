@@ -103,7 +103,7 @@ TES3 resolves LTEX/VTEX, vertex colours and NIF base maps through loose files an
 
 ## Loading a block of cells (`app/src/world.rs`)
 
-Normal play opens `WorldFiles` once. Terrain, placements and their linked bases use the installed record order. Meshes and textures use the directory-scanned archive list. English item names still prefer loose string tables and use the winning record supplier’s table. It starts with a 7 × 7 block around Riverwood at `(5, -11)`. A different `--cell X Y` starts at that cell's centre unless `--spawn x z` supplies an exact position. Offscreen single-scene checks still support direct loading.
+Normal play opens `WorldFiles` once. Terrain, placements and their linked bases use the installed record order. Meshes, textures, sounds and English string tables share one asset view opened from the merged index’s order. Each item uses its winning record supplier’s table. It starts with a 7 × 7 block around Riverwood at `(5, -11)`. A different `--cell X Y` starts at that cell's centre unless `--spawn x z` supplies an exact position. Offscreen single-scene checks still support direct loading.
 
 During play, one worker prepares nearby terrain, placed meshes, material uploads, water, grass and collision. Most incoming tiles contain 3 × 3 cells. Tiles that overlap the initial block split at its edge so each cell has one owner. Ground within 50 m has priority. Before movement starts, the first request uses the player's facing direction to choose between nearby tiles. Visual prefetch reaches 112 m, with up to 30 m of additional lead along the player's velocity. Tiles stay resident within 170 m for turnarounds. The game publishes the prepared draw list and collision together before simulation. A step onto missing LAND holds the last supported position. Stale completions and retired tile resources go back to the worker for destruction.
 
@@ -115,7 +115,8 @@ The middle distance keeps the two strongest painted LAND materials at each sampl
 
 Whiterun's detailed architecture lives in a child worldspace. The loader pairs an exterior stand-in with an enabled child placement by model and transform, then verifies the faces it will replace in the finest distant object block. Dragonsreach also requires three separately placed roof and entrance pieces. A complete match switches between the detailed assembly and the original distant faces over 550–700 m. An incomplete match keeps the installed stand-in. The exterior stand-in continues to supply near collision.
 
-1. Build one shared record index for the Steam Skyrim SE profile. The tested install has ten plugins, including Update.esm, all three DLC and installed Creation Club content. Meshes and textures still use the Data archive directory in filename order (`Skyrim - *` first, the resource pack last). Localized item names also check loose English STRINGS.
+1. Build one shared record index for the Steam Skyrim SE profile. The tested install has ten plugins, including Update.esm, all three DLC and installed Creation Club content. The session shares its archive handles and loose-file index across initial loading, streaming, interaction and audio.
+
 2. Gather references from the cells in range, plus the worldspace's persistent references that stand inside the area.
 3. Hide references that are initially disabled, or whose enable parent says so.
 4. Load each mesh once and instance it, one GPU draw per mesh part. Texture paths are normalised: some carry a build-machine prefix.

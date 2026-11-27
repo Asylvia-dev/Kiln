@@ -2,7 +2,7 @@
 use crate::{casting::Casting, fight, gpu::{self, Camera, Gpu}, hud, live_magic, player_body, spellmaker::Spellmaker,
     sword, world::WorldData, Bandit, Body};
 use kiln_core::{magic::Equipped, swing::CutAim};
-use kiln_formats::{bsa::Archives, esm::MergedIndex, magic::MagicRecords};
+use kiln_formats::{bsa::Assets, esm::MergedIndex, magic::MagicRecords};
 use std::{error::Error, path::{Path, PathBuf}};
 
 pub struct Recorder {
@@ -13,7 +13,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn new(data: &Path, index: &MergedIndex, records: &MagicRecords, world: &WorldData,
+    pub fn new(assets: &Assets, index: &MergedIndex, records: &MagicRecords, world: &WorldData,
         b: &mut Bandit, cast: &Casting, path: &Path, size: (u32,u32)) -> Result<Self, Box<dyn Error>> {
         let instance = wgpu::Instance::new(&Default::default());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -22,7 +22,7 @@ impl Recorder {
         let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
         println!("kiln: spell captures on {}", adapter.get_info().name);
         gpu.upload(world);
-        live_magic::load_art(&mut gpu, index, &Archives::open_data_dir(data)?, records, cast)?;
+        live_magic::load_art(&mut gpu, index, assets, records, cast)?;
         b.fight.as_mut().ok_or("no bandit")?.upload(&mut gpu, &b.sword_mesh);
         b.sword_ids = b.sword_mesh.parts.iter().map(|(v,i,t,a,two)| gpu.add_dynamic(v,i,t,*a,*two)).collect();
         b.player.as_mut().ok_or("no player")?.upload(&mut gpu);

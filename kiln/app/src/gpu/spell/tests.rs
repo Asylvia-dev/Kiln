@@ -4,8 +4,9 @@ use super::*;
 #[ignore = "checks installed Fireball and Ice Spike art and requires a GPU"]
 fn installed_spell_depth_and_light() {
     let data = crate::world::find_data_dir(None).unwrap();
-    let index = crate::world::WorldFiles::records(&data).unwrap();
-    let archives = Archives::open_data_dir(&data).unwrap();
+    let session = crate::world::SkyrimFiles::open(&data).unwrap();
+    let index = &session.index;
+    let archives = &session.assets;
     let records = MagicRecords::read_merged(&index).unwrap();
     let fire = crate::magic_data::ingredient(&records, "Fireball", "FireDamageFFAimedArea").unwrap();
     let frost = crate::magic_data::ingredient(&records, "IceSpike", "FrostDamageFFAimed").unwrap();

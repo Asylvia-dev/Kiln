@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Resolve files and records from the same profile
+
+Open one asset view for the record snapshot and share it across worldspaces and checks. Loose names are fixed at launch so a streaming archive hit needs no filesystem lookup. The installed comparison changes one overlapping mesh, the Rare Curios flame stalk supplied by Saints & Seducers in the active order.
+
 ## 2026-11-27 — Loot preserves actor identities and checks the type of live targets
 
 ACBS controls which fields an NPC inherits. A listed actor keeps its identity even when a leveled template supplies its traits. A broken template branch reports the problem and returns the closest readable actor so callers can still use its data.

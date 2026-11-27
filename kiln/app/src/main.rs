@@ -219,8 +219,8 @@ fn main() {
         }
     }
     let data = modes::data_dir(&a);
-    // Static scenes can drop WorldFiles before a spell or fight check opens its records.
-    let _session_records = a.world.is_none().then(|| world::WorldFiles::records(&data).unwrap_or_else(|e| {
+    // Keep the profile open across static scenes and their subsequent checks.
+    let session = a.world.is_none().then(|| world::SkyrimFiles::open(&data).unwrap_or_else(|e| {
         eprintln!("kiln: could not index Skyrim: {e}\nEnable the required masters and load them first, or repair or disable the affected plugin.");
         std::process::exit(1)
     }));
@@ -368,7 +368,7 @@ fn main() {
     tune.value.apply_to(&mut body.tune);
     if a.road_bench { body.tune = DEFAULTS; }
     let stationary = a.road_play || a.road_bench || route_start.is_some();
-    let bandit = files.as_ref().filter(|_| !unopposed).and_then(|f| Bandit::load(f.archives(), &ground, &body, &cam, &tune.value, stationary));
+    let bandit = files.as_ref().filter(|_| !unopposed).and_then(|f| Bandit::load(f.assets(), &ground, &body, &cam, &tune.value, stationary));
     if a.world.is_none() && !unopposed && bandit.is_none() {
         eprintln!("kiln: couldn't load the bandit; carrying on without him");
     }
@@ -404,7 +404,7 @@ fn main() {
         input_epoch: std::time::Instant::now(), slash_gesture: Default::default(),
         frames: 0, fps_frames: 0, fps_t: 0.0, max_frames: a.frames,
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
-        sounds: a.world.is_none().then(|| kiln_formats::bsa::Archives::open_data_dir(&data).ok()).flatten().map(|arch| audio::Sounds::load(&arch)),
+        sounds: session.as_ref().map(|s| audio::Sounds::load(&s.assets)),
         noise: 0, hud: None,
     };
     app.game.swing.tune = app.game.tune.value.swing;
@@ -439,7 +439,7 @@ struct Bandit {
 }
 
 impl Bandit {
-    fn load(arch: &kiln_formats::bsa::Archives, ground: &Collision, body: &Body, cam: &Camera, tune: &tuning::Tuning, stationary: bool) -> Option<Self> {
+    fn load(arch: &kiln_formats::bsa::Assets, ground: &Collision, body: &Body, cam: &Camera, tune: &tuning::Tuning, stationary: bool) -> Option<Self> {
         let ch = body::Character::load(arch, SKELETON, &BANDIT).ok()?;
         let rag = kiln_formats::nif::ragdoll(&arch.read(SKELETON).ok()??).ok()?;
         let opponent_yaw = if stationary { cam.yaw + std::f32::consts::PI } else { cam.yaw };
@@ -689,7 +689,7 @@ impl ApplicationHandler for App {
         let files = self.game.files.clone();
         if let Some(files) = files.as_ref().filter(|_| self.game.replay.is_none()) {
             self.game.magic = optional_feature("spellcasting", live_magic::LiveMagic::load(
-                &mut gpu, files.index(), files.archives(), self.game.body.feet(1.0)));
+                &mut gpu, files.index(), files.assets(), self.game.body.feet(1.0)));
         }
         let mut uploader = gpu.stream_uploader();
         if self.game.body.interior {

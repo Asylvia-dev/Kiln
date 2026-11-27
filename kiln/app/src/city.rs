@@ -13,7 +13,7 @@ pub(super) struct Architecture {
     detail: Vec<esm::Reference>,
 }
 
-fn mesh(arch: &Archives, path: &str) -> Option<nif::Mesh> {
+fn mesh(arch: &Assets, path: &str) -> Option<nif::Mesh> {
     nif::parse(&arch.read(path).ok()??).ok()
 }
 
@@ -28,7 +28,7 @@ fn bounds(mesh: &nif::Mesh) -> (Vec3, Vec3) {
 
 impl Architecture {
     pub(super) fn read(files: &WorldFiles) -> Result<Self, esm::EsmError> {
-        let ix = &files.ix;
+        let ix = files.index();
         let mut result = Self::default();
         // The suffix is a candidate, never sufficient proof of an exterior counterpart.
         let mut proxies_by_model = HashMap::<String, Vec<u32>>::new();
@@ -90,10 +90,10 @@ impl Architecture {
         // Bound the visual addition. Spend the budget on the largest silhouettes first.
         let mut ranked = Vec::new();
         for (proxy, detail, cell) in pairs {
-            let Some(low) = mesh(&files.arch, &format!(r"meshes\{}", ix.models()[&proxy.base])) else { continue };
+            let Some(low) = mesh(files.assets(), &format!(r"meshes\{}", ix.models()[&proxy.base])) else { continue };
             let (mut high_min, mut high_max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
             let Some(tris) = detail.iter().try_fold(0usize, |total, member| {
-                let high = mesh(&files.arch, &format!(r"meshes\{}", ix.models()[&member.base]))?;
+                let high = mesh(files.assets(), &format!(r"meshes\{}", ix.models()[&member.base]))?;
                 // Assembly members have the anchor's rotation and scale. Compare their
                 // combined silhouette in proxy space; a matching pivot alone may be only a lower hall.
                 let offset = ref_rotation(proxy.rot).transpose() * (Vec3::from(member.pos) - Vec3::from(proxy.pos))
@@ -123,7 +123,7 @@ impl Architecture {
             }
             let block = (cell.0.div_euclid(4) * 4, cell.1.div_euclid(4) * 4);
             let bto = blocks.entry(block).or_insert_with(|| {
-                mesh(&files.arch, &format!(r"meshes\terrain\tamriel\objects\tamriel.4.{}.{}.bto", block.0, block.1))
+                mesh(files.assets(), &format!(r"meshes\terrain\tamriel\objects\tamriel.4.{}.{}.bto", block.0, block.1))
             });
             let Some(bto) = bto else { continue };
             let Some(found) = match_faces(bto, &low, &proxy, cell) else { continue };
@@ -143,7 +143,7 @@ impl Architecture {
 
     pub(super) fn place(&self, ld: &mut Loader, files: &WorldFiles) {
         for r in &self.detail {
-            if let Some(shapes) = ld.model(&files.ix.models()[&r.base], false, false, false, None, surf::CITY_DETAIL) {
+            if let Some(shapes) = ld.model(&files.index().models()[&r.base], false, false, false, None, surf::CITY_DETAIL) {
                 for i in shapes {
                     ld.parts[i].instances.push(placement(r));
                 }
@@ -161,7 +161,7 @@ fn assembly(
     world: u32,
     main: esm::Reference,
 ) -> Result<Option<Vec<esm::Reference>>, esm::EsmError> {
-    let path = kiln_formats::norm_path(&files.ix.models()[&main.base]);
+    let path = kiln_formats::norm_path(&files.index().models()[&main.base]);
     let mut refs = Vec::new();
     if let Some(directory) = path.strip_suffix(r"\wrcastlemainbuilding01.nif") {
         for (name, offset) in [
@@ -173,7 +173,7 @@ fn assembly(
             let cell = ((expected.x / 4096.).floor() as i32, (expected.y / 4096.).floor() as i32);
             let model = format!(r"{directory}\{name}");
             let mut matches = |r: &esm::Reference| {
-                files.ix.models().get(&r.base).is_some_and(|m| kiln_formats::norm_path(m) == model)
+                files.index().models().get(&r.base).is_some_and(|m| kiln_formats::norm_path(m) == model)
                     && r.rot == main.rot
                     && r.scale == main.scale
                     && files.visible(r)
@@ -183,12 +183,12 @@ fn assembly(
                 return Ok(None);
             }
             let cells = [
-                files.ix.cell_at(world, cell.0, cell.1).map(|c| c.form),
-                files.ix.persistent_cells.get(&world).copied(),
+                files.index().cell_at(world, cell.0, cell.1).map(|c| c.form),
+                files.index().persistent_cells.get(&world).copied(),
             ];
             let mut member = None;
             for cell in cells.into_iter().flatten() {
-                member = files.ix.placements(cell)?.into_iter().find(&mut matches);
+                member = files.index().placements(cell)?.into_iter().find(&mut matches);
                 if member.is_some() {
                     break;
                 }
@@ -310,7 +310,7 @@ mod tests {
         let replaced: usize = city.blocks.values().flat_map(|b| b.values()).map(|s| s.len()).sum();
         println!("{} paired city exteriors, {} identified BTO triangles", city.proxies.len(), replaced);
         for r in &city.detail {
-            println!("child {:06x} {}", r.form, files.ix.models()[&r.base]);
+            println!("child {:06x} {}", r.form, files.index().models()[&r.base]);
         }
         let castle = city.detail.iter().find(|r| r.form == 0x056ac0).expect("Dragonsreach child REFR");
         assert!(city.proxies.contains(&0x05d2be));

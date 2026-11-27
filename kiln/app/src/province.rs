@@ -36,7 +36,8 @@ pub fn avatar(
     tune: &crate::tuning::Tuning,
 ) -> Option<crate::interiors::IndoorAvatar> {
     let path = crate::world::find_data_dir(None)?;
-    let archives = kiln_formats::bsa::Archives::open_data_dir(&path).ok()?;
+    let order = kiln_formats::loadorder::LoadOrder::open(&path).ok()?;
+    let archives = crate::world::open_assets(&order).ok()?;
     let mut avatar = crate::interiors::IndoorAvatar::load(&archives, ground, body, cam, tune)
         .map_err(|e| eprintln!("kiln: could not load equipped player: {e}"))
         .ok()?;

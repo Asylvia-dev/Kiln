@@ -5,7 +5,7 @@
 use crate::body::Character;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use kiln_core::m::{Q, V3};
-use kiln_formats::{bsa::Archives, UNIT_M};
+use kiln_formats::{bsa::Assets, UNIT_M};
 
 pub const SKELETON: &str = r"meshes\actors\character\_1stperson\skeleton.nif";
 pub const MESHES: [&str; 2] = [r"meshes\armor\bandit\1stpersonbody1m_1.nif", r"meshes\armor\bandit\1stpersonglovesm_1.nif"];
@@ -79,7 +79,7 @@ pub(crate) fn close_grip(ch: &Character, bind: &[Mat4], local: &mut [Mat4], hand
 }
 
 impl Arms {
-    pub fn load(arch: &Archives) -> Result<Arms, String> {
+    pub fn load(arch: &Assets) -> Result<Arms, String> {
         let ch = Character::load(arch, SKELETON, &MESHES)?;
         // The first-person meshes were bound in their own pose, not the skeleton file's: the same
         // stance with the arm a little different, and their origin at head height (1.65 m above

@@ -3,7 +3,7 @@
 
 use crate::{gpu::Gpu, world::{surf, Surface, TexData, Vertex}};
 use glam::{Mat4, Vec3, Vec4};
-use kiln_formats::{bsa::Archives, dds, nif, texture_path};
+use kiln_formats::{bsa::Assets, dds, nif, texture_path};
 
 pub fn xf_to_mat(x: &nif::Xf) -> Mat4 {
     let m = &x.m;
@@ -23,7 +23,7 @@ pub struct Skeleton {
 }
 
 impl Skeleton {
-    pub fn load(arch: &Archives, path: &str) -> Result<Skeleton, String> {
+    pub fn load(arch: &Assets, path: &str) -> Result<Skeleton, String> {
         let bytes = arch.read(path).map_err(|e| e.to_string())?.ok_or(format!("{path} not in archives"))?;
         let bones = nif::skeleton(&bytes).map_err(|e| e.to_string())?;
         Ok(Skeleton {
@@ -72,14 +72,14 @@ pub struct Character {
     pub missing_bones: Vec<String>,
 }
 
-fn texture_data(arch: &Archives, path: &str) -> Option<TexData> {
+fn texture_data(arch: &Assets, path: &str) -> Option<TexData> {
     let bytes = arch.read(&texture_path(path)).ok()??;
     let d = dds::parse(&bytes)?;
     if d.format.compressed() && (d.width % 4 != 0 || d.height % 4 != 0) { return None; }
     Some(TexData { format: d.format, width: d.width, height: d.height, levels: d.levels.iter().map(|l| l.to_vec()).collect() })
 }
 
-fn load_texture(arch: &Archives, path: Option<&str>) -> TexData {
+fn load_texture(arch: &Assets, path: Option<&str>) -> TexData {
     path.and_then(|p| texture_data(arch, p)).unwrap_or_else(|| TexData { format: dds::Format::Rgba8, width: 1, height: 1, levels: vec![vec![200; 4]] })
 }
 
@@ -104,7 +104,7 @@ fn smooth_normals(v: &mut [Vertex], idx: &[u32]) {
 
 /// Worn ARMA models supply the heavy endpoint. Skyrim's weight slider blends the
 /// corresponding vertices of its light sibling, leaving FaceGen's baked head alone.
-fn apply_weight(arch: &Archives, path: &str, mesh: &mut nif::Mesh, weight: f32) -> Result<(), String> {
+fn apply_weight(arch: &Assets, path: &str, mesh: &mut nif::Mesh, weight: f32) -> Result<(), String> {
     let Some(stem) = path.strip_suffix("_1.nif") else { return Ok(()) };
     let light = format!("{stem}_0.nif");
     let Some(bytes) = arch.read(&light).map_err(|e| e.to_string())? else { return Ok(()) };
@@ -126,22 +126,22 @@ fn apply_weight(arch: &Archives, path: &str, mesh: &mut nif::Mesh, weight: f32) 
 }
 
 impl Character {
-    pub fn load(arch: &Archives, skeleton: &str, meshes: &[&str]) -> Result<Character, String> {
+    pub fn load(arch: &Assets, skeleton: &str, meshes: &[&str]) -> Result<Character, String> {
         Self::load_parts(arch, skeleton, meshes, false, 1.0)
     }
 
     /// Load the normal/specular texture pairs for callers using upload_skin and update_skin.
     /// CPU diagnostics and diffuse-only clients don't incur that memory or archive I/O.
-    pub fn load_shaded(arch: &Archives, skeleton: &str, meshes: &[&str]) -> Result<Character, String> {
+    pub fn load_shaded(arch: &Assets, skeleton: &str, meshes: &[&str]) -> Result<Character, String> {
         Self::load_parts(arch, skeleton, meshes, true, 1.0)
     }
 
-    pub(crate) fn load_weighted(arch: &Archives, skeleton: &str, meshes: &[&str], weight: f32) -> Result<Character, String> {
+    pub(crate) fn load_weighted(arch: &Assets, skeleton: &str, meshes: &[&str], weight: f32) -> Result<Character, String> {
         Self::load_parts(arch, skeleton, meshes, true, (weight / 100.0).clamp(0.0, 1.0))
     }
 
 
-    fn load_parts(arch: &Archives, skeleton: &str, meshes: &[&str], shaded: bool, weight: f32) -> Result<Character, String> {
+    fn load_parts(arch: &Assets, skeleton: &str, meshes: &[&str], shaded: bool, weight: f32) -> Result<Character, String> {
         let skel = Skeleton::load(arch, skeleton)?;
         let mut parts = Vec::new();
         let mut missing = Vec::new();
@@ -380,12 +380,12 @@ pub struct Prop {
 
 impl Prop {
     /// Loads the shapes of `path` whose names don't contain any of `skip` (a sheath, say).
-    pub fn load(arch: &Archives, path: &str, skip: &[&str]) -> Result<Prop, String> {
+    pub fn load(arch: &Assets, path: &str, skip: &[&str]) -> Result<Prop, String> {
         let bytes = arch.read(path).map_err(|e| e.to_string())?.ok_or(format!("{path} not in archives"))?;
         Self::from_bytes(arch, path, &bytes, skip)
     }
 
-    pub(crate) fn attached(arch: &Archives, path: &str, skel: &Skeleton) -> Result<(Self, usize), String> {
+    pub(crate) fn attached(arch: &Assets, path: &str, skel: &Skeleton) -> Result<(Self, usize), String> {
         let bytes = arch.read(path).map_err(|e| e.to_string())?.ok_or(format!("{path} missing"))?;
         let (name, root) = nif::attachment(&bytes).map_err(|e| e.to_string())?.ok_or(format!("{path}: missing Prn"))?;
         let parent = skel.find(&name).ok_or(format!("{path}: skeleton has no {name}"))?;
@@ -400,7 +400,7 @@ impl Prop {
         Ok((object, parent))
     }
 
-    fn from_bytes(arch: &Archives, path: &str, bytes: &[u8], skip: &[&str]) -> Result<Self, String> {
+    fn from_bytes(arch: &Assets, path: &str, bytes: &[u8], skip: &[&str]) -> Result<Self, String> {
         let mesh = nif::parse(bytes).map_err(|e| format!("{path}: {e}"))?;
         let mut parts = Vec::new();
         for s in mesh.shapes {

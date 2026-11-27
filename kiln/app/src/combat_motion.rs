@@ -4,7 +4,7 @@
 use crate::body::Skeleton;
 use glam::{Mat4, Quat, Vec3};
 use kiln_core::swing::{Dir, Footwork, Phase, Swing};
-use kiln_formats::{bsa::Archives, hkx};
+use kiln_formats::{bsa::Assets, hkx};
 
 #[path = "spell_arms.rs"]
 mod spell_arms;
@@ -51,7 +51,7 @@ fn matrix(v: hkx::Transform) -> Mat4 {
     )
 }
 
-fn read(archives: &Archives, path: &str) -> Result<Vec<u8>, String> {
+fn read(archives: &Assets, path: &str) -> Result<Vec<u8>, String> {
     archives.read(path).map_err(|err| format!("{path}: {err}"))?.ok_or_else(|| format!("missing {path}"))
 }
 
@@ -138,7 +138,7 @@ pub(crate) struct Clip {
 
 impl Clip {
     fn load(
-        archives: &Archives,
+        archives: &Assets,
         name: &str,
         bind: &[Joint],
         mapping: &[Option<(usize, Mat4)>],
@@ -210,7 +210,7 @@ fn rotation(m: Mat4) -> Quat {
 }
 
 impl<'a> UpperBody<'a> {
-    fn load(archives: &Archives, nif: &'a Skeleton, fitted: Mat4) -> Result<Self, String> {
+    fn load(archives: &Assets, nif: &'a Skeleton, fitted: Mat4) -> Result<Self, String> {
         let source = hkx::skeleton(&read(archives, FP_SKELETON)?)?;
         let rest: Vec<_> = source.reference.iter().copied().map(matrix).collect();
         let source_world = compose(&source.parents, &rest);
@@ -288,7 +288,7 @@ impl<'a> UpperBody<'a> {
         Clip { frames, duration: side.duration * (exit - entry) / 44.0 * 14.0 / 12.0 }
     }
 
-    fn combine(&self, archives: &Archives, name: &str, lower: Clip, action: Action) -> Result<Clip, String> {
+    fn combine(&self, archives: &Assets, name: &str, lower: Clip, action: Action) -> Result<Clip, String> {
         let path = format!(r"{FP_CLIPS}\{name}.hkx");
         let upper = hkx::animation(&read(archives, &path)?).map_err(|e| format!("{path}: {e}"))?;
         if upper.duration <= 0.0
@@ -408,7 +408,7 @@ pub(crate) struct ClipRig {
 }
 
 impl ClipRig {
-    pub(crate) fn load(archives: &Archives, nif: &Skeleton) -> Result<Self, String> {
+    pub(crate) fn load(archives: &Assets, nif: &Skeleton) -> Result<Self, String> {
         let source = hkx::skeleton(&read(archives, SKELETON)?).map_err(|e| format!("{SKELETON}: {e}"))?;
         let bind: Vec<_> = nif.bind_local.iter().copied().map(Joint::from_matrix).collect();
         let mapping: Vec<_> = source
@@ -436,13 +436,13 @@ impl ClipRig {
         Ok(Self { bind, mapping })
     }
 
-    pub(crate) fn clip(&self, archives: &Archives, name: &str) -> Result<Clip, String> {
+    pub(crate) fn clip(&self, archives: &Assets, name: &str) -> Result<Clip, String> {
         Clip::load(archives, name, &self.bind, &self.mapping)
     }
 }
 
 impl CombatMotion {
-    pub fn load(archives: &Archives, nif: &Skeleton, fitted_socket: Mat4) -> Result<Self, String> {
+    pub fn load(archives: &Assets, nif: &Skeleton, fitted_socket: Mat4) -> Result<Self, String> {
         let rig = ClipRig::load(archives, nif)?;
         // Skyrim names standing cuts for the side they start on. The strafe clips
         // include their own shoulder/torso motion, with opposite travel on A and D.

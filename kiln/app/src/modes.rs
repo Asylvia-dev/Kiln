@@ -57,7 +57,7 @@ fn whiterun_view(a: Args) {
 fn road_trip_views(a: Args) {
     let data = data_dir(&a);
     // Walked and direct views replace the whole world but belong to the same run.
-    let _session_records = world::WorldFiles::records(&data).expect("index Skyrim");
+    let _session = world::SkyrimFiles::open(&data).expect("index Skyrim");
     let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/road-trip-views.png"));
     if let Err(e) = road_trip::views(&data, out, a.size.unwrap_or((1280, 720))) {
         eprintln!("FAIL road trip views: {e}");
@@ -105,8 +105,8 @@ fn crossing(a: Args) {
 fn sound(a: Args) {
     let data = data_dir(&a);
     // The sound check: the fight's sounds load from the install and the device plays them.
-    let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
-    let s = audio::Sounds::load(&arch);
+    let session = world::SkyrimFiles::open(&data).expect("index Skyrim");
+    let s = audio::Sounds::load(&session.assets);
     println!("{} the fight's sounds load from your install ({} of 14)", if s.count() == 14 { "PASS" } else { "FAIL" }, s.count());
     let Some(out) = audio::Audio::start() else {
         println!("FAIL no sound device opened");

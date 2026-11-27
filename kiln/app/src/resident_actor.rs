@@ -6,7 +6,7 @@ use crate::{
 };
 use glam::{Mat4, Vec3};
 use kiln_core::m::{Q, V3};
-use kiln_formats::{bsa::Archives, esm::resident::Resident, nif, norm_path};
+use kiln_formats::{bsa::Assets, esm::resident::Resident, nif, norm_path};
 
 mod chair;
 pub(crate) use chair::{walk_cycle, ChairMotion};
@@ -61,7 +61,7 @@ pub(crate) struct ResidentActor {
 
 impl ResidentActor {
     pub(crate) fn load(
-        arch: &Archives, resident: &Resident, feet: Vec3, yaw: f32, activity: Activity, tune: &Tuning,
+        arch: &Assets, resident: &Resident, feet: Vec3, yaw: f32, activity: Activity, tune: &Tuning,
     ) -> Result<Self, String> {
         let mesh = |relative: &str| format!(r"meshes\{}", norm_path(relative));
         let skeleton = mesh(&resident.skeleton);
@@ -240,7 +240,7 @@ mod tests {
         let npc = kiln_formats::esm::resident::embry_merged(files.index()).unwrap();
         let tune = Tuning::default();
         let start = Vec3::new(5.0, 0.0, -5.0);
-        let mut actor = ResidentActor::load(files.archives(), &npc, start, 0.0, Activity::Stand, &tune).unwrap();
+        let mut actor = ResidentActor::load(files.assets(), &npc, start, 0.0, Activity::Stand, &tune).unwrap();
         assert_eq!(actor.rig.body_bone.iter().flatten().count(), 18);
         assert_eq!(actor.body.parts.len(), 14, "six outfit shapes and eight FaceGen shapes");
         assert_eq!(actor.body.parts.iter().filter(|p| p.face_maps.is_some()).count(), 1);
@@ -252,7 +252,7 @@ mod tests {
                 .fold((f32::MAX, f32::MIN), |(min, max), h| (min.min(h), max.max(h)));
             assert!(bottom > 1.45 && top < 2.05, "{} at {bottom:.2}..{top:.2} m", part.name);
         }
-        let (stride, duration) = walk_cycle(files.archives(), false).unwrap();
+        let (stride, duration) = walk_cycle(files.assets(), false).unwrap();
         assert!((stride / duration - 1.178).abs() < 0.001);
         let ground = Collision::from_parts((0,0), &[], Vec::new(), HashMap::from([((0,0), vec![0.; 33*33])]));
         let mut feet = start;
@@ -268,8 +268,8 @@ mod tests {
         assert!(actor.ray_distance(ray(feet), Vec3::Z, 1.5).is_none());
         // The installed clip's bite sound is at 1.933 s. At that instant a corner
         // of the bread on the NIF's named hand must reach his FaceGen mouth.
-        let clip = ClipRig::load(files.archives(), &actor.body.skel).unwrap()
-            .clip(files.archives(),"animobjecteatingidlevar1").unwrap();
+        let clip = ClipRig::load(files.assets(), &actor.body.skel).unwrap()
+            .clip(files.assets(),"animobjecteatingidlevar1").unwrap();
         clip.sample(1.93333 / clip.duration, &mut actor.current);
         assert!(bread_gap(&actor) < 0.05, "standing bite missed his mouth");
         println!("PASS installed resident: 14 skinned outfit and face shapes, 18 capsules followed 120 walking ticks at {:.3} m/s and moved to the restored marker", stride / duration);
@@ -289,9 +289,8 @@ mod tests {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim Data")).unwrap();
         let npc = kiln_formats::esm::resident::embry_merged(files.index()).unwrap();
         let tune = Tuning::default();
-        let mut actor = ResidentActor::load(files.archives(), &npc, Vec3::ZERO, 0., Activity::Stand, &tune).unwrap();
-        let furniture = crate::resident::seat_models(&files, &npc);
-        let motion = ChairMotion::load(files.archives(), npc.female).unwrap();
+        let mut actor = ResidentActor::load(files.assets(), &npc, Vec3::ZERO, 0., Activity::Stand, &tune).unwrap();
+        let motion = ChairMotion::load(files.assets(), npc.female).unwrap();
         let ground = Collision::from_parts((0,0), &[], Vec::new(), HashMap::new());
         let bones = ["NPC Pelvis [Pelv]","NPC L Foot [Lft ]","NPC R Foot [Rft ]","NPC R Hand [RHnd]"]
             .map(|name| actor.body.skel.find(name).unwrap());
@@ -299,8 +298,8 @@ mod tests {
         let render = |[x,y,z]: [f32;3]| Vec3::new(x,z,-y)*UNIT_M;
         for (form, meal) in [(0x8afc5,true),(0x8afc2,false)] {
             let package = npc.packages.iter().find(|p| p.form == form).unwrap();
-            let m = package.seat(files.archives(), &furniture).unwrap().unwrap();
-            let entry = package.seat_approach(files.archives(), &furniture,0.4/UNIT_M).unwrap().unwrap();
+            let m = package.seat_merged(files.assets(), files.index()).unwrap().unwrap();
+            let entry = package.seat_approach_merged(files.assets(), files.index(),0.4/UNIT_M).unwrap().unwrap();
             let (approach, seat) = (render(entry.pos), render(m.pos));
             let mut preceding: Option<[Vec3;4]> = None;
             let mut worst_step = 0.0_f32;

@@ -2,7 +2,7 @@
 //! including an arrival or departure first observed from another cell.
 use super::Activity;
 use glam::{Vec2, Vec3};
-use kiln_formats::{bsa::Archives, UNIT_M};
+use kiln_formats::{bsa::Assets, UNIT_M};
 
 struct Bindings {
     generators: String,
@@ -10,7 +10,7 @@ struct Bindings {
 }
 
 impl Bindings {
-    fn load(arch: &Archives, female: bool) -> Result<Self, String> {
+    fn load(arch: &Assets, female: bool) -> Result<Self, String> {
         let actor = if female { "defaultfemale" } else { "defaultmale" };
         let text = |path: String| -> Result<String, String> {
             let bytes = arch.read(&path).map_err(|e| e.to_string())?.ok_or_else(|| format!("missing {path}"))?;
@@ -98,7 +98,7 @@ fn sample<T: Copy>(keys: &[(f32, T)], time: f32, zero: T, mix: impl Fn(T, T, f32
     mix(a, b, ((time - start) / (end - start)).clamp(0., 1.))
 }
 
-pub(crate) fn walk_cycle(arch: &Archives, female: bool) -> Result<(f32, f32), String> {
+pub(crate) fn walk_cycle(arch: &Assets, female: bool) -> Result<(f32, f32), String> {
     let root = Root::load(&Bindings::load(arch, female)?, "MT_WalkForward")?;
     let metres = root.pos(root.seconds).length();
     if metres <= 0. {
@@ -136,7 +136,7 @@ pub(crate) struct ChairMotion {
 }
 
 impl ChairMotion {
-    pub(crate) fn load(arch: &Archives, female: bool) -> Result<Self, String> {
+    pub(crate) fn load(arch: &Assets, female: bool) -> Result<Self, String> {
         let bindings = Bindings::load(arch, female)?;
         let meal = "ChairEatingIdleVar1";
         let seconds = Root::load(&bindings, meal)?.seconds;

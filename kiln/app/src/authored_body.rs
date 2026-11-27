@@ -7,7 +7,7 @@ use kiln_core::{
     m::{Q, V3},
     swing::{Pose, Swing},
 };
-use kiln_formats::{bsa::Archives, UNIT_M};
+use kiln_formats::{bsa::Assets, UNIT_M};
 
 pub(super) struct AuthoredBody {
     pub(super) clips: CombatMotion,
@@ -23,7 +23,7 @@ pub(super) struct AuthoredBody {
 
 impl AuthoredBody {
     pub(super) fn load(
-        archives: &Archives,
+        archives: &Assets,
         body: &Character,
         fitted_socket: Mat4,
     ) -> Result<Self, String> {

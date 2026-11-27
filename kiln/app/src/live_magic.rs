@@ -2,7 +2,7 @@
 use crate::{casting::{Casting, Edge}, fight, gpu::{Gpu, SpellFrame}, spellmaker::Spellmaker, to_local, App, Bandit, Camera, DT};
 use glam::Vec3;
 use kiln_core::{m::V3, magic::{Equipped, Input}, swing::Footwork};
-use kiln_formats::{bsa::Archives, esm::MergedIndex, magic::MagicRecords};
+use kiln_formats::{bsa::Assets, esm::MergedIndex, magic::MagicRecords};
 use winit::{event::{ElementState, MouseButton}, keyboard::KeyCode};
 
 pub struct LiveMagic {
@@ -12,7 +12,7 @@ pub struct LiveMagic {
     pub previous_shoulder: f32,
 }
 
-pub fn load_art(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, records: &MagicRecords, cast: &Casting)
+pub fn load_art(gpu: &mut Gpu, index: &MergedIndex, archives: &Assets, records: &MagicRecords, cast: &Casting)
     -> Result<(), Box<dyn std::error::Error>> {
     for c in &cast.catalog {
         gpu.load_spell_art(index, archives, records, &[c.ingredient.effect], c.ingredient.missile.form)?;
@@ -39,7 +39,7 @@ impl LiveMagic {
         events
     }
 
-    pub fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Assets, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
         let records = MagicRecords::read_merged(index)?;
         let cast = Casting::load(&records, origin)?;
         load_art(gpu, index, archives, &records, &cast)?;

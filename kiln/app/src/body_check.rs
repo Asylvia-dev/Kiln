@@ -7,7 +7,8 @@ use crate::{
 use std::path::PathBuf;
 
 pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision, body: Body) -> ! {
-    let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
+    let session = world::SkyrimFiles::open(&data).expect("index Skyrim");
+    let arch = &session.assets;
     if a.gait {
         let f0 = body.feet(1.0);
         let ok = fight_check::run_smoothness(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());

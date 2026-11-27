@@ -8,7 +8,7 @@
 use glam::Vec3;
 use kiln_core::m::{v3, V3};
 use kiln_core::nav::{NavMesh, NONE};
-use crate::world::WorldFiles;
+use crate::world::SkyrimFiles;
 use kiln_formats::navmesh::{Navmesh, Parent};
 use kiln_formats::UNIT_M;
 use std::collections::HashMap;
@@ -55,7 +55,8 @@ fn seg_dist(p: V3, a: V3, b: V3) -> f32 {
 impl Nav {
     pub fn load(data: &Path, centre: (i32, i32), radius: i32) -> Result<Nav, String> {
         let start = std::time::Instant::now();
-        let index = WorldFiles::records(data).map_err(|e| e.to_string())?;
+        let session = SkyrimFiles::open(data).map_err(|e| e.to_string())?;
+        let index = &session.index;
         let all = Navmesh::in_merged_range(&index, ..).map_err(|e| e.to_string())?;
         let read = all.len();
         let broken = all.iter().map(|m| m.broken.len()).sum();

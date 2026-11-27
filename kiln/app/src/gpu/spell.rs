@@ -1,7 +1,7 @@
 //! Presentation of fixed-tick spell events in render-space metres. No effect here changes flight or damage.
 use super::*;
 use kiln_core::magic::{Effect, Kind};
-use kiln_formats::{bsa::Archives, esm::MergedIndex, magic::MagicRecords};
+use kiln_formats::{bsa::Assets, esm::MergedIndex, magic::MagicRecords};
 
 mod art;
 #[cfg(test)]
@@ -208,7 +208,7 @@ impl Renderer {
 }
 
 impl Gpu {
-    pub fn load_spell_art(&mut self, index: &MergedIndex, archives: &Archives, records: &MagicRecords, effects: &[Effect], projectile: u32) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn load_spell_art(&mut self, index: &MergedIndex, archives: &Assets, records: &MagicRecords, effects: &[Effect], projectile: u32) -> Result<(), Box<dyn std::error::Error>> {
         art::load(self, index, archives, records, effects, projectile)
     }
 

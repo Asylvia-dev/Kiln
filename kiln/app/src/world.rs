@@ -12,7 +12,7 @@ pub(crate) use interior::ActivationMeshes;
 
 use crate::collision::Collision;
 use glam::{Mat3, Mat4, Vec3};
-use kiln_formats::{bsa::Archives, dds, esm, lod, nif, texture_path, UNIT_M};
+use kiln_formats::{bsa::Assets, dds, esm, lod, nif, texture_path, UNIT_M};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::path::Path;
@@ -764,7 +764,7 @@ pub fn find_data_dir(arg: Option<String>) -> Option<std::path::PathBuf> {
 struct Loader<'a> {
     render: bool,
     interior: bool,
-    arch: &'a Archives,
+    arch: &'a Assets,
     textures: Vec<Arc<TexData>>,
     texture_keys: Vec<String>,
     cache: &'a Mutex<TextureCache>,
@@ -1163,9 +1163,13 @@ impl CellRect {
     }
 }
 
+pub(crate) struct SkyrimFiles {
+    pub index: esm::MergedIndex,
+    pub assets: Arc<Assets>,
+}
+
 pub(crate) struct WorldFiles {
-    arch: Arc<Archives>,
-    ix: Arc<esm::MergedIndex>,
+    session: Arc<SkyrimFiles>,
     city: city::Architecture,
     world: u32,
     landscape: space::Landscape,
@@ -1177,6 +1181,38 @@ pub(crate) struct WorldFiles {
     texture_cache: Arc<Mutex<TextureCache>>,
 }
 
+pub(crate) fn open_assets(order: &kiln_formats::loadorder::LoadOrder) -> std::io::Result<Assets> {
+    let assets = kiln_formats::bsa::Archives::from_load_order(order)?;
+    for issue in &assets.issues { eprintln!("kiln: skipping {issue}"); }
+    Ok(assets)
+}
+
+impl SkyrimFiles {
+    /// Concurrent readers share the session snapshot. The last owner releases the plugin bytes.
+    pub(crate) fn open(data: &Path) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
+        static INSTALLS: Mutex<Vec<Weak<SkyrimFiles>>> = Mutex::new(Vec::new());
+        let data = data.canonicalize()?;
+        let mut installs = INSTALLS.lock().map_err(|_| "record snapshot lock poisoned")?;
+        installs.retain(|session| session.strong_count() > 0);
+        if let Some(session) = installs.iter().filter_map(Weak::upgrade).find(|s| s.index.order().data_dir() == data) {
+            return Ok(session);
+        }
+        let order = kiln_formats::loadorder::LoadOrder::open(&data)?;
+        let start = std::time::Instant::now();
+        let index = esm::MergedIndex::build(&order)?;
+        eprintln!("kiln: indexed {} active plugins in {:.3} s, {} record issues",
+            order.plugins().len(), start.elapsed().as_secs_f64(), index.issues.len());
+        for issue in index.issues.iter().take(3) {
+            eprintln!("kiln: {issue}");
+        }
+        if index.issues.len() > 3 { eprintln!("kiln: {} more record issues", index.issues.len() - 3); }
+        let assets = Arc::new(open_assets(index.order())?);
+        let session = Arc::new(Self { index, assets });
+        installs.push(Arc::downgrade(&session));
+        Ok(session)
+    }
+}
+
 impl WorldFiles {
     #[cfg(test)]
     pub(crate) fn texture_cache_usage(&self) -> (usize, usize) {
@@ -1184,39 +1220,17 @@ impl WorldFiles {
         (cache.entries.len(), cache.bytes)
     }
 
-    /// Concurrent readers share the session snapshot. The last owner releases the plugin bytes.
-    pub(crate) fn records(data: &Path) -> Result<Arc<esm::MergedIndex>, Box<dyn std::error::Error>> {
-        static INSTALLS: Mutex<Vec<Weak<esm::MergedIndex>>> = Mutex::new(Vec::new());
-        let data = data.canonicalize()?;
-        let mut installs = INSTALLS.lock().map_err(|_| "record snapshot lock poisoned")?;
-        installs.retain(|index| index.strong_count() > 0);
-        if let Some(index) = installs.iter().filter_map(Weak::upgrade).find(|index| index.order().data_dir() == data) {
-            return Ok(index);
-        }
-        let order = kiln_formats::loadorder::LoadOrder::open(&data)?;
-        let start = std::time::Instant::now();
-        let index = Arc::new(esm::MergedIndex::build(&order)?);
-        eprintln!("kiln: indexed {} active plugins in {:.3} s, {} record issues",
-            order.plugins().len(), start.elapsed().as_secs_f64(), index.issues.len());
-        for issue in index.issues.iter().take(3) {
-            eprintln!("kiln: {issue}");
-        }
-        if index.issues.len() > 3 { eprintln!("kiln: {} more record issues", index.issues.len() - 3); }
-        installs.push(Arc::downgrade(&index));
-        Ok(index)
-    }
-
     pub(crate) fn open(data: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let arch = Archives::open_data_dir(data)?;
-        let ix = Self::records(data)?;
+        let session = SkyrimFiles::open(data)?;
+        let ix = &session.index;
         let world = *ix.world_by_edid().get("Tamriel").ok_or("no Tamriel worldspace")?;
         // Enable parents may be in another cell, including outside the current near area.
         let disabled = ix.records().filter_map(|(id, rec)| {
             (rec.header.flags & esm::REC_DISABLED != 0 && rec.header.flags & esm::REC_DELETED == 0).then_some(id)
         }).collect();
-        let landscape = space::Landscape::read(&ix, world, None)?;
+        let landscape = space::Landscape::read(ix, world, None)?;
         let mut files = Self {
-            arch: Arc::new(arch), ix, world,
+            session, world,
             parent: None, landscape, city: Default::default(), persistent: Default::default(),
             persistent_ids: Default::default(), disabled: Arc::new(disabled),
             overrides: Overrides::open().map(Arc::new), texture_cache: Default::default(),
@@ -1237,8 +1251,8 @@ impl WorldFiles {
         let mut refs = Vec::new();
         for y in area.lo.1..=area.hi.1 {
             for x in area.lo.0..=area.hi.0 {
-                if let Some(cell) = self.ix.cell_at(self.world, x, y) {
-                    refs.extend(self.ix.placements(cell.form)?.into_iter().filter(|r| !self.persistent_ids.contains(&r.form)));
+                if let Some(cell) = self.session.index.cell_at(self.world, x, y) {
+                    refs.extend(self.session.index.placements(cell.form)?.into_iter().filter(|r| !self.persistent_ids.contains(&r.form)));
                 }
                 if let Some(placed) = self.persistent.get(&(x, y)) { refs.extend_from_slice(placed); }
             }
@@ -1247,7 +1261,7 @@ impl WorldFiles {
     }
 
     fn cell_water(&self, (x, y): (i32, i32)) -> Option<f32> {
-        let cell = self.ix.cell_at(self.world, x, y)?;
+        let cell = self.session.index.cell_at(self.world, x, y)?;
         cell.water.or_else(|| self.default_water().filter(|_| cell.has_water))
     }
 
@@ -1256,7 +1270,7 @@ impl WorldFiles {
     }
 
     pub(crate) fn source_land(&self, cell: (i32, i32)) -> Result<Option<esm::Land>, Box<dyn std::error::Error>> {
-        Ok(self.landscape.land(&self.ix, cell)?)
+        Ok(self.landscape.land(&self.session.index, cell)?)
     }
 
     pub(crate) fn land_cells(&self) -> Vec<(i32, i32)> {
@@ -1328,7 +1342,7 @@ fn hidden_model(path: &str) -> bool {
 
 /// Place the same native meshes in a terrain block or an isolated interior cell.
 fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: bool, mut interior_instances: Option<&mut Vec<Vec<u32>>>) -> (Loader<'a>, Vec<Placed>, usize, usize, usize) {
-    let WorldFiles { arch, ix, .. } = files;
+    let SkyrimFiles { assets: arch, index: ix } = &*files.session;
     let mut ld = Loader { render, interior: interior_instances.is_some(), arch, textures: Vec::new(), texture_keys: Vec::new(), cache: &files.texture_cache, tex_ids: HashMap::new(), parts: Vec::new(), meshes: HashMap::new(), bounds: HashMap::new(), missing_tex: 0, overrides: files.overrides.as_deref().filter(|_| render), override_ids: HashMap::new(), sets: Vec::new(), overridden: 0 };
     let mut placed_list = Vec::new();
     // Texture 0: plain white.
@@ -1369,7 +1383,7 @@ fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: 
 }
 
 fn load_near<'a>(files: &'a WorldFiles, area: CellRect, render: bool) -> Result<NearBlock<'a>, Box<dyn std::error::Error>> {
-    let ix = &files.ix;
+    let ix = files.index();
     let refs = files.references(area)?;
     let (mut ld, placed_list, placed, hidden, no_model) = place_references(files, &refs, render, None);
     let cell = 4096.0f32;
@@ -1498,7 +1512,7 @@ enum Backdrop { None, Cutout, Full }
 fn load_scene(files: &WorldFiles, cx: i32, cy: i32, radius: i32, backdrop: Backdrop) -> Result<WorldData, Box<dyn std::error::Error>> {
     let t0 = std::time::Instant::now();
     let NearBlock { mut ld, terrain, water, lands, shared, mut land_textures, max_palette, placed_list, placed, hidden, no_model } = load_near(files, CellRect::square(cx, cy, radius), true)?;
-    let WorldFiles { arch, ix, .. } = files;
+    let SkyrimFiles { assets: arch, index: ix } = &*files.session;
     let cells_with_land = terrain.len();
     let cell = 4096.0;
 
@@ -1738,16 +1752,16 @@ fn scenery_kind(path: &str) -> Option<SceneryKind> {
 /// instances of a shape share mesh and material buffers; the GPU submits only nearby batches.
 fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::Stands, loaded: impl Fn(i32, i32) -> bool) -> Result<(usize, usize, HashSet<(i32, i32)>), esm::EsmError> {
     let mut models: BTreeMap<u32, Vec<Mat4>> = BTreeMap::new();
-    let candidates: HashMap<_,_> = files.ix.scenery_without_lod().iter().filter_map(|(&id,&dims)| {
-        let path = kiln_formats::norm_path(&files.ix.models()[&id]);
+    let candidates: HashMap<_,_> = files.index().scenery_without_lod().iter().filter_map(|(&id,&dims)| {
+        let path = kiln_formats::norm_path(&files.index().models()[&id]);
         Some((id, (scenery_kind(&path)?,dims)))
     }).collect();
-    let city_stand_ins: HashSet<u32> = files.ix.models().iter().filter_map(|(&id, model)| {
+    let city_stand_ins: HashSet<u32> = files.index().models().iter().filter_map(|(&id, model)| {
         let path = kiln_formats::norm_path(model);
         (path.starts_with(r"architecture\") && path.ends_with("lod.nif")).then_some(id)
     }).collect();
     let mut districts = HashSet::new();
-    let mut cells: Vec<_> = files.ix.cells()
+    let mut cells: Vec<_> = files.index().cells()
         .filter_map(|((w, x, y), _)| (w == files.world).then_some((x, y))).chain(files.persistent.keys().copied()).collect();
     cells.sort_unstable();
     cells.dedup();
@@ -1773,12 +1787,12 @@ fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::S
     let (mut landmarks, mut scenery) = (0,0);
     for (base, instances) in models {
         let (kind,_) = candidates[&base];
-        let path = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models()[&base]));
+        let path = format!(r"meshes\{}", kiln_formats::norm_path(&files.index().models()[&base]));
         let Some(mesh) = ld.arch.read(&path).ok().flatten().and_then(|b| nif::parse(&b).ok()) else { continue };
         if kind == SceneryKind::Building { landmarks += instances.len(); } else { scenery += instances.len(); }
         let plant = kind == SceneryKind::Plant;
-        let tree = files.ix.base_tag().get(&base) == Some(b"TREE");
-        let snow = files.ix.dir_material().get(&base).and_then(|&(_, mato)| files.ix.materials().get(&mato).and_then(|m| Snow::from_mato(&m.data)));
+        let tree = files.index().base_tag().get(&base) == Some(b"TREE");
+        let snow = files.index().dir_material().get(&base).and_then(|&(_, mato)| files.index().materials().get(&mato).and_then(|m| Snow::from_mato(&m.data)));
         for (si, sh) in mesh.shapes.iter().enumerate() {
             if sh.alpha_blend || sh.indices.is_empty() { continue; }
             let edge = if kind == SceneryKind::Building { 128 } else { 256 };
@@ -1817,7 +1831,7 @@ const LOD_RADIUS: i32 = 96;
 /// block's BTO mesh with the loaded area cut out. Cells with water get a water plane.
 fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Option<i32>) -> Result<String, esm::EsmError> {
     let files = active.lod_source();
-    let ix = &files.ix;
+    let ix = files.index();
     let own_lod = files.world == active.world;
     let grass = active.flags() & space::NO_GRASS == 0;
     let draw_water = active.flags() & space::NO_LOD_WATER == 0;
@@ -1902,7 +1916,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
         // the cracks where it meets finer terrain.
         // The block's LOD texture, or the nearest coarser level's where the install has none.
         let (mut tl, mut tx0, mut ty0) = (l, x0, y0);
-        while tl < 32 && !ld.arch.contains(&format!("textures\\terrain\\tamriel\\tamriel.{tl}.{tx0}.{ty0}.dds")) {
+        while tl < 32 && !ld.arch.contains(&format!("textures\\terrain\\tamriel\\tamriel.{tl}.{tx0}.{ty0}.dds")).map_err(|e| esm::EsmError(e.to_string()))? {
             tl *= 2;
             (tx0, ty0) = (x0.div_euclid(tl) * tl, y0.div_euclid(tl) * tl);
         }
@@ -2163,16 +2177,16 @@ mod streaming_tests {
         let install = Profile::new();
         let data = install.0.join("Data");
         install.plugin("Skyrim.esm", 1, &[], &[]);
-        let first = WorldFiles::records(&data).unwrap();
+        let first = SkyrimFiles::open(&data).unwrap();
         let old = Arc::downgrade(&first);
         let edited = group(u32::from_le_bytes(*b"KYWD"), 0, &record(b"KYWD", 0, 0x800, &[]));
         install.plugin("Skyrim.esm", 1, &[], &edited);
-        let second = WorldFiles::records(&data.join(".")).unwrap();
+        let second = SkyrimFiles::open(&data.join(".")).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
-        assert!(second.get(0x800).is_none());
+        assert!(second.index.get(0x800).is_none());
         drop((first, second));
         assert!(old.upgrade().is_none());
-        assert!(WorldFiles::records(&data).unwrap().get(0x800).is_some());
+        assert!(SkyrimFiles::open(&data).unwrap().index.get(0x800).is_some());
     }
 
     use super::*;
@@ -2210,7 +2224,7 @@ mod streaming_tests {
         ] {
             let refs = files.references(CellRect::square(cell.0, cell.1, 0)).unwrap();
             let r = refs.iter().find(|r| r.form == form).expect("native Whiterun placement");
-            let path = format!(r"meshes\{}|distant", kiln_formats::norm_path(&files.ix.models()[&r.base]));
+            let path = format!(r"meshes\{}|distant", kiln_formats::norm_path(&files.index().models()[&r.base]));
             let mut matched = HashSet::new();
             for part in scene.parts.iter().filter(far) {
                 let Some((mesh, shape)) = &part.mesh_key else { continue };
@@ -2245,7 +2259,7 @@ mod streaming_tests {
     #[ignore = "audits reference ownership in the installed Skyrim load order"]
     fn tamriel_reference_ownership() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
-        let cells: HashSet<_> = files.ix.cells()
+        let cells: HashSet<_> = files.index().cells()
             .filter_map(|((w, x, y), _)| (w == files.world).then_some((x, y))).chain(files.persistent.keys().copied()).collect();
         let mut seen = HashSet::new();
         for (x, y) in cells {

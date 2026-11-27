@@ -101,12 +101,12 @@ impl PlayerBody {
 mod tests {
     use super::*;
     use kiln_core::{m::v3, swing::{guard, Swing}};
-    use kiln_formats::bsa::Archives;
 
     #[test]
     fn installed_palms_follow_independent_aim_and_one_physical_sword_on_either_side() {
         let Some(data) = crate::world::find_data_dir(None) else { return };
-        let archives = Archives::open_data_dir(&data).unwrap();
+        let session = crate::world::SkyrimFiles::open(&data).unwrap();
+        let archives = &session.assets;
         let mut player = PlayerBody::load(&archives).unwrap();
         assert!(player.spell_clips_loaded());
         let feet = Vec3::new(1840., 29., -783.);

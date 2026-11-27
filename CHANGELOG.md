@@ -4,6 +4,8 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-27
 
+- Loose meshes, textures, sounds and string tables under Skyrim’s Data folder override the active plugins’ archives when you start Kiln.
+
 - Kiln explains which plugin prevents startup and how to fix its load order or installation.
 - Play can continue when spellcasting or Riverwood’s resident cannot load. The console identifies the unavailable feature.
 - Loading a save skips a changed pickup and restores the other stacks. Skyrim-only saves keep the original format.

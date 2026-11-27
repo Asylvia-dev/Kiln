@@ -19,7 +19,7 @@ impl ResidentPlay {
         let start = schedule::tick_at(hour, 0).ok_or("invalid start hour")?;
         let tick = life.read_tick(visits.save.resident, start)?;
         let (feet, yaw, activity) = life.pose(life.schedule.sample(tick));
-        let actor = ResidentActor::load(files.archives(), &life.person, feet, yaw, activity, tune)?;
+        let actor = ResidentActor::load(files.assets(), &life.person, feet, yaw, activity, tune)?;
         Ok(Self { life, actor, tick, start, active: false, show_clock })
     }
 

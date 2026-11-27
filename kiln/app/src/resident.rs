@@ -25,17 +25,6 @@ fn native(p: [f32; 3]) -> V3 {
 }
 
 
-// The archive-only furniture reader needs just the model of each package target.
-pub(crate) fn seat_models(files: &WorldFiles, person: &Resident) -> kiln_formats::esm::Index {
-    let mut models = kiln_formats::esm::Index::default();
-    for marker in person.packages.iter().filter_map(|p| p.interaction) {
-        if let Some(path) = files.index().models().get(&marker.base) {
-            models.models.insert(marker.base, path.clone());
-        }
-    }
-    models
-}
-
 struct Life {
     person: Resident,
     schedule: Schedule,
@@ -98,14 +87,13 @@ impl Life {
         let mut destinations = Vec::new();
         let mut markers = BTreeMap::new();
         let mut seats = BTreeMap::new();
-        let furniture = seat_models(files, &person);
         for &(minute, id) in &switches {
             let p = person.packages.iter().find(|p| p.form == id).unwrap();
-            if let Some(seat) = p.seat(files.archives(), &furniture)? {
+            if let Some(seat) = p.seat_merged(files.assets(), files.index())? {
                 seats.insert(id, seat);
             }
             // Stand clear of the furniture on an allowed entry side of its selected slot.
-            let m = p.seat_approach(files.archives(), &furniture, BODY_RADIUS / UNIT_M)?
+            let m = p.seat_approach_merged(files.assets(), files.index(), BODY_RADIUS / UNIT_M)?
                 .or(p.interaction).unwrap_or(p.anchor);
             markers.insert(id, m);
             let goal = project(m.world.unwrap_or(m.cell), m.pos)?;
@@ -122,9 +110,9 @@ impl Life {
             stops.push(Stop { minute, package, route });
             prev = goal;
         }
-        let (stride, duration) = crate::resident_actor::walk_cycle(files.archives(), person.female)?;
+        let (stride, duration) = crate::resident_actor::walk_cycle(files.assets(), person.female)?;
         let walk_speed = stride / duration;
-        let chair_motion = ChairMotion::load(files.archives(), person.female)?;
+        let chair_motion = ChairMotion::load(files.assets(), person.female)?;
         Ok(Self { person, meshes, schedule: Schedule::new(stops, walk_speed)?, walk_speed, markers, seats, chair_motion })
     }
 
