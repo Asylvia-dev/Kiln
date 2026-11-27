@@ -1516,11 +1516,8 @@ impl DialogueIndex {
         Ok(result)
     }
 
-    /// xEdit wbImplementation.pas, TwbGroupRecord.Sort / DoInsertRecord:
-    /// https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbImplementation.pas#L28606-L28615
-    /// For a new entry xEdit appends when PNAM is absent, and inserts at the head
-    /// for an explicit null. A same-topic override needs no insertion unless it
-    /// supplies PNAM.
+    /// xEdit appends a new INFO without PNAM and inserts an explicit null at the head.
+    /// <https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbImplementation.pas#L28606-L28615>
     fn place_info(&mut self, index: &MergedIndex, contributor: usize, group: u32, header: super::RecHeader) -> R<()> {
         let Some(id) = index.order().resolve(contributor, header.form)?.map(|f| f.global) else {
             return Ok(());
@@ -1542,6 +1539,8 @@ impl DialogueIndex {
             .transpose()?;
         if let Some(old_topic) = self.parents.insert(id, parent) {
             if old_topic == parent && previous.is_none() {
+                // Kiln keeps the inherited slot. Vanilla SE's handling of this
+                // tool-authored case is unverified (see docs/DECISIONS.md).
                 return Ok(());
             }
             if let Some(members) = self.topic_infos.get_mut(&old_topic) {

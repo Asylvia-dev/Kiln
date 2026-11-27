@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — An INFO override can inherit its place in a topic
+
+Kiln keeps a same-topic override in its inherited slot when the plugin omits PNAM. A new INFO without PNAM appends, and an explicit link places the INFO after its predecessor. xEdit appends on absent PNAM without distinguishing overrides. The installed plugins supply PNAM on every override, so the inherited-slot rule remains a Kiln choice pending a vanilla SE comparison. [xEdit’s insertion routine](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbImplementation.pas#L26795-L26820)
+
 ## 2026-11-27 — Readers keep what they can't interpret, and probes separate our errors from the data's
 
 Three reader families landed for quests and dialogue, loot, and sound. A Fable review of each found no misread field, and the same gap in all three: an unknown condition function, script property, subrecord or dangling entry failed the whole record. A player's modded install has all of those.
