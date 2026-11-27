@@ -215,11 +215,14 @@ fn main() {
     }
     let data = modes::data_dir(&a);
     // Static scenes can drop WorldFiles before a spell or fight check opens its records.
-    let _session_records = a.world.is_none().then(|| world::WorldFiles::records(&data).expect("index Skyrim"));
+    let _session_records = a.world.is_none().then(|| world::WorldFiles::records(&data).unwrap_or_else(|e| {
+        eprintln!("kiln: could not index Skyrim: {e}\nEnable the required masters and load them first, or repair or disable the affected plugin.");
+        std::process::exit(1)
+    }));
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
     let play_shot = a.trip.is_some() || a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.magic || a.cast || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
-    let files = (a.world.is_none() && (live || region_play || a.load.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).expect("index Skyrim")));
+    let files = (a.world.is_none() && (live || region_play || a.load.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).unwrap_or_else(|e| interiors::start_error("open Skyrim world", e))));
     let loaded = a.load.as_deref().map(|path| {
         let f = files.as_ref().expect("Skyrim save needs its load order");
         save::Save::read(path, f.index().order())

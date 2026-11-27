@@ -1195,7 +1195,11 @@ impl WorldFiles {
         }
         let order = kiln_formats::loadorder::LoadOrder::open(&data)?;
         let index = Arc::new(esm::MergedIndex::build(&order)?);
-        eprintln!("kiln: indexed {} active plugins", order.plugins().len());
+        eprintln!("kiln: indexed {} active plugins, {} record issues", order.plugins().len(), index.issues.len());
+        for issue in index.issues.iter().take(3) {
+            eprintln!("kiln: {issue}");
+        }
+        if index.issues.len() > 3 { eprintln!("kiln: {} more record issues", index.issues.len() - 3); }
         installs.push(Arc::downgrade(&index));
         Ok(index)
     }
