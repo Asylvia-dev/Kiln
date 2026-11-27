@@ -8,6 +8,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, PartialEq)]
 pub struct Object {
+    pub raw: u32,
     pub form: Option<u32>,
     pub alias: i16,
 }
@@ -100,6 +101,7 @@ impl MergedIndex {
             (c.u32()?, alias)
         };
         Ok(Object {
+            raw: id,
             form: self.resolve(rec, id)?.map(|f| f.global),
             alias,
         })

@@ -2,7 +2,48 @@
 //! STRINGS entries end in NUL. DLSTRINGS and ILSTRINGS also carry a u32 byte count.
 use super::{EsmError, MergedIndex, MergedRecord};
 use crate::{bin::Cur, bsa::Assets};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    ops::{Deref, Range},
+};
+
+/// Original localized bytes without the length prefix or terminator. Dereference
+/// for a language-specific decoder, or use the UTF-8 / Western display helper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalizedText(Vec<u8>);
+
+impl Deref for LocalizedText {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl LocalizedText {
+    /// Skyrim SE UTF-8 and legacy Western text. Other legacy code pages can be
+    /// decoded directly from the preserved bytes.
+    pub fn utf8_or_windows1252(&self) -> Cow<'_, str> {
+        if let Ok(text) = std::str::from_utf8(self) {
+            return Cow::Borrowed(text);
+        }
+        const C1: [char; 32] = [
+            '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}',
+            '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+        ];
+        Cow::Owned(
+            self.iter()
+                .map(|&b| {
+                    if (0x80..0xa0).contains(&b) {
+                        C1[(b - 0x80) as usize]
+                    } else {
+                        char::from(b)
+                    }
+                })
+                .collect(),
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Table {
@@ -111,6 +152,12 @@ impl Strings {
             }
         }
         Ok(result)
+    }
+
+    pub fn text(&self, rec: &MergedRecord, table: Table, field: &[u8]) -> Result<Option<LocalizedText>, EsmError> {
+        Ok(self
+            .lookup(rec, table, field)?
+            .map(|bytes| LocalizedText(bytes.to_vec())))
     }
 
     pub fn lookup<'a>(

@@ -38,7 +38,16 @@ fn winning_plugin_localizes_each_field_with_per_key_english_fallback() {
     let assets = Archives::from_load_order(&order).unwrap();
     let dir = order.data_dir().join("Strings");
     fs::create_dir(&dir).unwrap();
+    let missing = Strings::load(&ix, &assets, "French").unwrap();
+    assert_eq!(missing.lookup(rec, Table::Strings, &9u32.to_le_bytes()).unwrap(), None);
     fs::write(dir.join("Skyrim_English.strings"), table(9, b"base\0", false)).unwrap();
+    fs::write(dir.join("Story_English.strings"), table(12, b"\x93yes\x94\0", false)).unwrap();
+    let fallback = Strings::load(&ix, &assets, "French").unwrap();
+    let quote = fallback
+        .text(rec, Table::Strings, &12u32.to_le_bytes())
+        .unwrap()
+        .unwrap();
+    assert_eq!(quote.utf8_or_windows1252(), "“yes”");
     for (kind, ext) in [
         (Table::Strings, "strings"),
         (Table::DlStrings, "dlstrings"),
@@ -91,10 +100,15 @@ fn vmad_resolves_object_arrays_in_supplier_and_checks_fragment_boundary() {
         result.scripts[0].properties[0].values,
         [
             Value::Object(Object {
+                raw: 0x01000801,
                 form: Some(0x02000801),
                 alias: 4
             }),
-            Value::Object(Object { form: None, alias: -1 })
+            Value::Object(Object {
+                raw: 0,
+                form: None,
+                alias: -1
+            })
         ]
     );
     assert_eq!(result.fragments.unwrap().entries[0].trigger, Trigger::End);
@@ -147,7 +161,10 @@ fn quest_groups_conditions_and_resolves_dialogue_scene_and_voice_in_the_winning_
     stage.extend(field(b"QSTA", &[2, 0, 0, 0, 1, 0, 0, 0]));
     stage.extend(field(b"CTDA", &[0; 32]));
     stage.extend(field(b"ALST", &2u32.to_le_bytes()));
-    stage.extend(field(b"ALFR", &0x01000999u32.to_le_bytes()));
+    // An excess file index normalizes to the contributor's self slot.
+    stage.extend(field(b"ALFR", &0x03000999u32.to_le_bytes()));
+    stage.extend(field(b"CNTO", &[1, 8, 0, 1, 1, 0, 0, 0]));
+    stage.extend(field(b"COED", &[0x10, 8, 0, 1, 0x11, 8, 0, 1, 0, 0, 128, 63]));
     stage.extend(field(b"ALED", &[]));
     let quest = record(b"QUST", 0, 0x801, &stage);
     let mut response = field(
@@ -156,10 +173,14 @@ fn quest_groups_conditions_and_resolves_dialogue_scene_and_voice_in_the_winning_
     );
     response.extend(field(b"NAM1", b"hello\0"));
     let topic = record(b"DIAL", 0, 0x802, &field(b"BNAM", &0x01000803u32.to_le_bytes()));
-    let mut dial = topic.clone();
-    dial.extend(group(0x802, 7, &record(b"INFO", 0, 0x804, &response)));
+    let mut dial = topic;
+    let mut children = record(b"INFO", 0, 0x804, &response);
+    children.extend(record(b"INFO", 0, 0x806, &field(b"DNAM", &0x804u32.to_le_bytes())));
+    children.extend(record(b"INFO", 0, 0x807, &field(b"DNAM", &0x807u32.to_le_bytes())));
+    dial.extend(group(0x802, 7, &children));
     let mut patch = group(u32::from_le_bytes(*b"DIAL"), 0, &dial);
     patch.extend(quest);
+    patch.extend(record(b"NPC_", 0, 0x01000810, &[]));
     patch.extend(record(b"DLBR", 0, 0x01000803, &field(b"SNAM", &0x802u32.to_le_bytes())));
     let mut scene = field(b"HNAM", &[]);
     scene.extend(field(b"CTDA", &[0; 32]));
@@ -172,11 +193,13 @@ fn quest_groups_conditions_and_resolves_dialogue_scene_and_voice_in_the_winning_
     scene.extend(field(b"ANAM", &[]));
     scene.extend(field(b"PNAM", &0x801u32.to_le_bytes()));
     patch.extend(record(b"SCEN", 0, 0x805, &scene));
-    p.plugin("Skyrim.esm", 1, &[], &[]);
+    let mut original = record(b"DIAL", 0, 0x900, &[]);
+    original.extend(group(0x900, 7, &record(b"INFO", 0, 0x804, &[])));
+    p.plugin("Skyrim.esm", 1, &[], &group(u32::from_le_bytes(*b"DIAL"), 0, &original));
     p.plugin("Other.esp", 0, &["Skyrim.esm"], &[]);
     p.plugin("Story.esp", 0, &["Skyrim.esm"], &patch);
     let order = p.order("*Other.esp\n*Story.esp\n");
-    let dir = order.data_dir().join("sound/voice/skyrim.esm/actor");
+    let dir = order.data_dir().join("Sound/Voice/Skyrim.esm/Actor");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("topic_00000804_1.fuz"), []).unwrap();
     let ix = MergedIndex::build(&order).unwrap();
@@ -186,11 +209,25 @@ fn quest_groups_conditions_and_resolves_dialogue_scene_and_voice_in_the_winning_
     assert_eq!(q.stages[0].logs[0].journal.as_deref(), Some(b"journal".as_slice()));
     assert_eq!(q.objectives[0].targets[0].target, 2);
     assert_eq!(q.objectives[0].targets[0].conditions.len(), 1);
+    assert_eq!(q.clamped_links, [(0x03000999, 0x02000999)]);
+    assert!(matches!(
+        q.aliases[0].fields[2].value,
+        AliasValue::InventoryExtra {
+            owner: Some(0x02000810),
+            rule: kiln_formats::esm::quest::OwnershipRule::Global(Some(0x02000811)),
+            ..
+        }
+    ));
     assert!(matches!(
         q.aliases[0].fields[0].value,
         AliasValue::Form(AliasLink::ForcedReference, Some(0x02000999))
     ));
     let info = reader.info(0x804).unwrap();
+    assert_eq!(info.topic, Some(0x802)); // Moved by the winning override.
+    let (chain, source) = reader.response_source(0x806).unwrap();
+    assert_eq!(chain, [0x804]);
+    assert_eq!(source.responses[0].voice_paths, info.responses[0].voice_paths);
+    assert!(reader.response_source(0x807).is_err());
     let topic = reader.topic(info.topic.unwrap()).unwrap();
     assert_eq!(reader.branch(topic.branch.unwrap()).unwrap().starting_topic, info.topic);
     assert_eq!(info.responses[0].intensity, 30);
