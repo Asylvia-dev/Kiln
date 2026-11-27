@@ -7,10 +7,20 @@ use crate::bin::{latin1, Cur};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, PartialEq)]
-pub struct Object { pub form: Option<u32>, pub alias: i16 }
+pub struct Object {
+    pub form: Option<u32>,
+    pub alias: i16,
+}
 
 #[derive(Debug, PartialEq)]
-pub enum Value { None, Object(Object), Text(String), Integer(i32), Float(f32), Bool(bool) }
+pub enum Value {
+    None,
+    Object(Object),
+    Text(String),
+    Integer(i32),
+    Float(f32),
+    Bool(bool),
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Property {
@@ -22,19 +32,34 @@ pub struct Property {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Script { pub name: String, pub status: u8, pub properties: Vec<Property> }
+pub struct Script {
+    pub name: String,
+    pub status: u8,
+    pub properties: Vec<Property>,
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Trigger {
     Stage { stage: u16, log: i32 },
-    Begin, End, Change,
+    Begin,
+    End,
+    Change,
     Phase { phase: u8, flags: u8 },
     Perk { index: u16 },
 }
 #[derive(Debug, PartialEq)]
-pub struct Fragment { pub trigger: Trigger, pub script: String, pub function: String }
+pub struct Fragment {
+    pub trigger: Trigger,
+    pub script: String,
+    pub function: String,
+}
 #[derive(Debug, PartialEq)]
-pub struct AliasScripts { pub object: Object, pub version: u16, pub format: u16, pub scripts: Vec<Script> }
+pub struct AliasScripts {
+    pub object: Object,
+    pub version: u16,
+    pub format: u16,
+    pub scripts: Vec<Script>,
+}
 #[derive(Debug, PartialEq)]
 pub struct Fragments {
     pub version: u8,
@@ -44,7 +69,10 @@ pub struct Fragments {
 }
 #[derive(Debug, PartialEq)]
 pub struct Vmad {
-    pub version: u16, pub format: u16, pub scripts: Vec<Script>, pub fragments: Option<Fragments>,
+    pub version: u16,
+    pub format: u16,
+    pub scripts: Vec<Script>,
+    pub fragments: Option<Fragments>,
 }
 
 fn string(c: &mut Cur) -> Result<String> {
@@ -55,7 +83,7 @@ fn header(c: &mut Cur) -> Result<(u16, u16)> {
     let version = c.u16()?;
     let format = c.u16()?;
     if !matches!(version, 4 | 5) || !matches!(format, 1 | 2) {
-        return Err(EsmError(format!("unsupported VMAD version {version} object format {format}" )).into());
+        return Err(EsmError(format!("unsupported VMAD version {version} object format {format}")).into());
     }
     Ok((version, format))
 }
@@ -71,7 +99,10 @@ impl MergedIndex {
             let alias = c.i16()?;
             (c.u32()?, alias)
         };
-        Ok(Object { form: self.resolve(rec, id)?.map(|f| f.global), alias })
+        Ok(Object {
+            form: self.resolve(rec, id)?.map(|f| f.global),
+            alias,
+        })
     }
 
     fn scripts(&self, rec: &MergedRecord, c: &mut Cur, format: u16) -> Result<Vec<Script>> {
@@ -101,9 +132,18 @@ impl MergedIndex {
                         _ => unreachable!(),
                     });
                 }
-                properties.push(Property { name, kind, status, values });
+                properties.push(Property {
+                    name,
+                    kind,
+                    status,
+                    values,
+                });
             }
-            scripts.push(Script { name, status, properties });
+            scripts.push(Script {
+                name,
+                status,
+                properties,
+            });
         }
         Ok(scripts)
     }
@@ -113,8 +153,15 @@ impl MergedIndex {
         let mut c = Cur::new(bytes);
         let (version, format) = header(&mut c)?;
         let scripts = self.scripts(rec, &mut c, format)?;
-        let mut result = Vmad { version, format, scripts, fragments: None };
-        if c.left() == 0 { return Ok(result); }
+        let mut result = Vmad {
+            version,
+            format,
+            scripts,
+            fragments: None,
+        };
+        if c.left() == 0 {
+            return Ok(result);
+        }
         let version = c.u8()?;
         let mut entries = Vec::new();
         let mut aliases = Vec::new();
@@ -135,13 +182,20 @@ impl MergedIndex {
                     let (version, format) = header(&mut c)?;
                     let object = self.script_object(rec, &mut Cur::new(object_bytes), format)?;
                     let scripts = self.scripts(rec, &mut c, format)?;
-                    aliases.push(AliasScripts { object, version, format, scripts });
+                    aliases.push(AliasScripts {
+                        object,
+                        version,
+                        format,
+                        scripts,
+                    });
                 }
             }
             b"INFO" | b"PACK" | b"SCEN" => {
                 let flags = c.u8()?;
                 let mask = if rec.header.tag == *b"PACK" { 7 } else { 3 };
-                if flags & !mask != 0 { return Err(EsmError(format!("unknown VMAD fragment flags {flags}" )).into()); }
+                if flags & !mask != 0 {
+                    return Err(EsmError(format!("unknown VMAD fragment flags {flags}")).into());
+                }
                 filename = string(&mut c)?;
                 for (bit, trigger) in [Trigger::Begin, Trigger::End, Trigger::Change].into_iter().enumerate() {
                     if flags & (1 << bit) != 0 {
@@ -168,11 +222,22 @@ impl MergedIndex {
             }
             tag => return Err(EsmError(format!("unexpected VMAD fragment table on {}", latin1(tag))).into()),
         }
-        if c.left() != 0 { return Err(EsmError(format!("{} trailing VMAD bytes", c.left() )).into()); }
-        result.fragments = Some(Fragments { version, filename, entries, aliases });
+        if c.left() != 0 {
+            return Err(EsmError(format!("{} trailing VMAD bytes", c.left())).into());
+        }
+        result.fragments = Some(Fragments {
+            version,
+            filename,
+            entries,
+            aliases,
+        });
         Ok(result)
     }
 }
 fn fragment(c: &mut Cur, trigger: Trigger) -> Result<Fragment> {
-    Ok(Fragment { trigger, script: string(c)?, function: string(c)? })
+    Ok(Fragment {
+        trigger,
+        script: string(c)?,
+        function: string(c)?,
+    })
 }

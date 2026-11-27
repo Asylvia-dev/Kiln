@@ -6,29 +6,132 @@ use super::{EsmError, MergedIndex, MergedRecord};
 use crate::bin::latin1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Actor, ActorBase, ActorValue, AdvanceAction, Alias, Alignment, AssociationType, Axis, CastingSource, Cell, Class, CrimeType, CriticalStage, EncounterZone, EquipType, Event, EventData, Faction, Float, FormList, FormType, Furniture, FurnitureAnim, FurnitureEntry, Global, IdleForm, Integer, InventoryObject, Keyword, Knowable, Location, MagicEffect, MagicItem, MiscStat, None, ObjectReference, Owner, Package, Packdata, Perk, Quest, QuestStage, Race, RefType, ReferencableObject, Region, Scene, Sex, Shout, VATSValueFunction, VATSValueParam, VariableName, VoiceType, WardState, Weather, WorldSpace }
+pub enum Kind {
+    Actor,
+    ActorBase,
+    ActorValue,
+    AdvanceAction,
+    Alias,
+    Alignment,
+    AssociationType,
+    Axis,
+    CastingSource,
+    Cell,
+    Class,
+    CrimeType,
+    CriticalStage,
+    EncounterZone,
+    EquipType,
+    Event,
+    EventData,
+    Faction,
+    Float,
+    FormList,
+    FormType,
+    Furniture,
+    FurnitureAnim,
+    FurnitureEntry,
+    Global,
+    IdleForm,
+    Integer,
+    InventoryObject,
+    Keyword,
+    Knowable,
+    Location,
+    MagicEffect,
+    MagicItem,
+    MiscStat,
+    None,
+    ObjectReference,
+    Owner,
+    Package,
+    Packdata,
+    Perk,
+    Quest,
+    QuestStage,
+    Race,
+    RefType,
+    ReferencableObject,
+    Region,
+    Scene,
+    Sex,
+    Shout,
+    VATSValueFunction,
+    VATSValueParam,
+    VariableName,
+    VoiceType,
+    WardState,
+    Weather,
+    WorldSpace,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operator { Equal, NotEqual, Greater, GreaterEqual, Less, LessEqual }
+pub enum Operator {
+    Equal,
+    NotEqual,
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
+}
 impl Operator {
     pub fn symbol(self) -> &'static str {
-        match self { Self::Equal => "==", Self::NotEqual => "!=", Self::Greater => ">", Self::GreaterEqual => ">=", Self::Less => "<", Self::LessEqual => "<=" }
+        match self {
+            Self::Equal => "==",
+            Self::NotEqual => "!=",
+            Self::Greater => ">",
+            Self::GreaterEqual => ">=",
+            Self::Less => "<",
+            Self::LessEqual => "<=",
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Comparison { Value(f32), Global(Option<u32>) }
-#[derive(Clone, Debug, PartialEq)]
-pub enum Argument { Unused, Form(Option<u32>), Alias(i32), PackageData(u32), Integer(i32), Float(f32), Variable, Code(u32) }
-#[derive(Clone, Debug, PartialEq)]
-pub struct Parameter {
-    pub kind: Kind, pub value: Argument, pub raw: u32, pub string: Option<String>,
+pub enum Comparison {
+    Value(f32),
+    Global(Option<u32>),
 }
 #[derive(Clone, Debug, PartialEq)]
-pub enum RunOn { Subject, Target, Reference(Option<u32>), CombatTarget, LinkedReference(Option<u32>), QuestAlias(i32), PackageData(i32), EventData(i32) }
+pub enum Argument {
+    Unused,
+    Form(Option<u32>),
+    Alias(i32),
+    PackageData(u32),
+    Integer(i32),
+    Float(f32),
+    Variable,
+    Code(u32),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parameter {
+    pub kind: Kind,
+    pub value: Argument,
+    pub raw: u32,
+    pub string: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunOn {
+    Subject,
+    Target,
+    Reference(Option<u32>),
+    CombatTarget,
+    LinkedReference(Option<u32>),
+    QuestAlias(i32),
+    PackageData(i32),
+    EventData(i32),
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Condition {
-    pub flags: u8, pub operator: Operator, pub comparison: Comparison, pub raw_comparison: u32,
-    pub function: u16, pub name: &'static str, pub parameters: [Parameter;2],
-    pub run_on: RunOn, pub run_on_code: u32, pub raw_reference: u32, pub argument3: i32,
+    pub flags: u8,
+    pub operator: Operator,
+    pub comparison: Comparison,
+    pub raw_comparison: u32,
+    pub function: u16,
+    pub name: &'static str,
+    pub parameters: [Parameter; 2],
+    pub run_on: RunOn,
+    pub run_on_code: u32,
+    pub raw_reference: u32,
+    pub argument3: i32,
 }
 
 #[rustfmt::skip]
@@ -443,50 +546,133 @@ fn signature(index: u16) -> Option<(&'static str, Kind, Kind)> {
 
 impl MergedIndex {
     /// Read one CTDA with its string parameters. The count includes each consumed CIS field.
-    pub fn condition(&self, rec: &MergedRecord, fields: &[([u8;4], &[u8])]) -> Result<(Condition, usize), EsmError> {
-        let Some((tag, bytes)) = fields.first() else { return Err(EsmError("missing CTDA".into())); };
-        if tag != b"CTDA" || bytes.len() != 32 { return Err(EsmError(format!("expected 32-byte CTDA, got {tag:?}/{}", bytes.len()))); }
-        let word = |i: usize| u32::from_le_bytes(bytes[i..i+4].try_into().unwrap());
+    pub fn condition(&self, rec: &MergedRecord, fields: &[([u8; 4], &[u8])]) -> Result<(Condition, usize), EsmError> {
+        let Some((tag, bytes)) = fields.first() else {
+            return Err(EsmError("missing CTDA".into()));
+        };
+        if tag != b"CTDA" || bytes.len() != 32 {
+            return Err(EsmError(format!("expected 32-byte CTDA, got {tag:?}/{}", bytes.len())));
+        }
+        let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
         let flags = bytes[0];
         let operator = match flags >> 5 {
-            0 => Operator::Equal, 1 => Operator::NotEqual, 2 => Operator::Greater, 3 => Operator::GreaterEqual,
-            4 => Operator::Less, 5 => Operator::LessEqual, n => return Err(EsmError(format!("unknown CTDA operator {n}"))),
+            0 => Operator::Equal,
+            1 => Operator::NotEqual,
+            2 => Operator::Greater,
+            3 => Operator::GreaterEqual,
+            4 => Operator::Less,
+            5 => Operator::LessEqual,
+            n => return Err(EsmError(format!("unknown CTDA operator {n}"))),
         };
-        let link = |raw| self.resolve(rec,raw).map(|f|f.map(|f|f.global));
+        let link = |raw| self.resolve(rec, raw).map(|f| f.map(|f| f.global));
         let raw_comparison = word(4);
-        let comparison = if flags & 4 != 0 { Comparison::Global(link(raw_comparison)?) } else { Comparison::Value(f32::from_bits(raw_comparison)) };
-        let function = u16::from_le_bytes([bytes[8],bytes[9]]);
+        let comparison = if flags & 4 != 0 {
+            Comparison::Global(link(raw_comparison)?)
+        } else {
+            Comparison::Value(f32::from_bits(raw_comparison))
+        };
+        let function = u16::from_le_bytes([bytes[8], bytes[9]]);
         let (name, a, b) = signature(function).ok_or_else(|| EsmError(format!("unknown CTDA function {function}")))?;
-        let parameter = |mut kind, raw| -> Result<Parameter,EsmError> {
-            if matches!(kind,Kind::ObjectReference|Kind::Actor|Kind::Package) {
-                if flags & 2 != 0 { kind = Kind::Alias; } else if flags & 8 != 0 { kind = Kind::Packdata; }
+        let parameter = |mut kind, raw| -> Result<Parameter, EsmError> {
+            if matches!(kind, Kind::ObjectReference | Kind::Actor | Kind::Package) {
+                if flags & 2 != 0 {
+                    kind = Kind::Alias;
+                } else if flags & 8 != 0 {
+                    kind = Kind::Packdata;
+                }
             }
             let value = match kind {
-                Kind::Actor | Kind::ActorBase | Kind::AssociationType | Kind::Cell | Kind::Class | Kind::EncounterZone | Kind::EquipType | Kind::EventData | Kind::Faction | Kind::FormList | Kind::Furniture | Kind::Global | Kind::IdleForm | Kind::InventoryObject | Kind::Keyword | Kind::Knowable | Kind::Location | Kind::MagicEffect | Kind::MagicItem | Kind::ObjectReference | Kind::Owner | Kind::Package | Kind::Quest | Kind::Perk | Kind::Race | Kind::ReferencableObject | Kind::RefType | Kind::Region | Kind::Scene | Kind::Shout | Kind::VoiceType | Kind::Weather | Kind::WorldSpace => Argument::Form(link(raw)?),
-                Kind::VATSValueParam if matches!(word(12),0..=3|9|10) => Argument::Form(link(raw)?),
-                Kind::Alias => Argument::Alias(raw as i32), Kind::Packdata => Argument::PackageData(raw),
+                Kind::Actor
+                | Kind::ActorBase
+                | Kind::AssociationType
+                | Kind::Cell
+                | Kind::Class
+                | Kind::EncounterZone
+                | Kind::EquipType
+                | Kind::EventData
+                | Kind::Faction
+                | Kind::FormList
+                | Kind::Furniture
+                | Kind::Global
+                | Kind::IdleForm
+                | Kind::InventoryObject
+                | Kind::Keyword
+                | Kind::Knowable
+                | Kind::Location
+                | Kind::MagicEffect
+                | Kind::MagicItem
+                | Kind::ObjectReference
+                | Kind::Owner
+                | Kind::Package
+                | Kind::Quest
+                | Kind::Perk
+                | Kind::Race
+                | Kind::ReferencableObject
+                | Kind::RefType
+                | Kind::Region
+                | Kind::Scene
+                | Kind::Shout
+                | Kind::VoiceType
+                | Kind::Weather
+                | Kind::WorldSpace => Argument::Form(link(raw)?),
+                Kind::VATSValueParam if matches!(word(12), 0..=3 | 9 | 10) => Argument::Form(link(raw)?),
+                Kind::Alias => Argument::Alias(raw as i32),
+                Kind::Packdata => Argument::PackageData(raw),
                 Kind::Integer | Kind::QuestStage => Argument::Integer(raw as i32),
-                Kind::Float => Argument::Float(f32::from_bits(raw)), Kind::None => Argument::Unused,
-                Kind::VariableName => Argument::Variable, _ => Argument::Code(raw),
+                Kind::Float => Argument::Float(f32::from_bits(raw)),
+                Kind::None => Argument::Unused,
+                Kind::VariableName => Argument::Variable,
+                _ => Argument::Code(raw),
             };
-            Ok(Parameter { kind,value,raw,string:None })
+            Ok(Parameter {
+                kind,
+                value,
+                raw,
+                string: None,
+            })
         };
-        let mut parameters = [parameter(a,word(12))?,parameter(b,word(16))?];
+        let mut parameters = [parameter(a, word(12))?, parameter(b, word(16))?];
         let mut consumed = 1;
         for (tag, text) in &fields[1..] {
-            let slot = match tag { b"CIS1" => 0, b"CIS2" => 1, _ => break };
-            if parameters[slot].string.replace(latin1(text)).is_some() { return Err(EsmError("duplicate condition string".into())); }
+            let slot = match tag {
+                b"CIS1" => 0,
+                b"CIS2" => 1,
+                _ => break,
+            };
+            if parameters[slot].string.replace(latin1(text)).is_some() {
+                return Err(EsmError("duplicate condition string".into()));
+            }
             consumed += 1;
         }
         let run_on_code = word(20);
         let raw_reference = word(24);
         let argument3 = word(28) as i32;
         let run_on = match run_on_code {
-            0 => RunOn::Subject, 1 => RunOn::Target, 2 => RunOn::Reference(link(raw_reference)?),
-            3 => RunOn::CombatTarget, 4 => RunOn::LinkedReference(link(raw_reference)?),
-            5 => RunOn::QuestAlias(argument3), 6 => RunOn::PackageData(argument3), 7 => RunOn::EventData(argument3),
+            0 => RunOn::Subject,
+            1 => RunOn::Target,
+            2 => RunOn::Reference(link(raw_reference)?),
+            3 => RunOn::CombatTarget,
+            4 => RunOn::LinkedReference(link(raw_reference)?),
+            5 => RunOn::QuestAlias(argument3),
+            6 => RunOn::PackageData(argument3),
+            7 => RunOn::EventData(argument3),
             n => return Err(EsmError(format!("unknown CTDA run-on {n}"))),
         };
-        Ok((Condition { flags,operator,comparison,raw_comparison,function,name,parameters,run_on,run_on_code,raw_reference,argument3 }, consumed))
+        Ok((
+            Condition {
+                flags,
+                operator,
+                comparison,
+                raw_comparison,
+                function,
+                name,
+                parameters,
+                run_on,
+                run_on_code,
+                raw_reference,
+                argument3,
+            },
+            consumed,
+        ))
     }
 }
