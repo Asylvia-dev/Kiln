@@ -1,10 +1,14 @@
 //! Read the active Skyrim SE profile and reproduce the installed official-record survey.
 use kiln_formats::bin::latin1;
-use kiln_formats::esm::{subrecords, REC_DELETED};
-use kiln_formats::loadorder::{History, LoadOrder, Version};
-use std::collections::HashMap;
+use kiln_formats::esm::{subrecords, MergedIndex, REC_DELETED};
+use kiln_formats::loadorder::{FormId, History, LoadOrder, Version};
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::path::PathBuf;
+use std::time::Instant;
+
+#[path = "loadorder_probe/parity.rs"]
+mod parity;
 
 const GAME: &str = "Skyrim.esm";
 const UPDATE: &str = "Update.esm";
@@ -56,7 +60,7 @@ fn print_order(order: &LoadOrder) {
     }
 }
 
-fn survey(order: &LoadOrder) -> Result<()> {
+fn survey(order: &LoadOrder, merged: &MergedIndex) -> Result<()> {
     let lamp = order.form(DAWN, 0x014e70)?;
     let soap = order.form(CURIOS, 0x81e)?;
     // The installed Dragonborn CELL has the identical raw header ID as Dawnguard's lamp.
@@ -156,17 +160,117 @@ fn survey(order: &LoadOrder) -> Result<()> {
         "{CURIOS} INGR {name} raw={:08X} global={:08X}, first EFID -> {}:{:06X}",
         ingredient.header.form, soap.global, effect.plugin, effect.local
     );
+    // Use the independent history reader to check the contributor, group and payload
+    // of every merged winner before exercising the typed world and placement queries.
+    for (&global, history) in &set {
+        let expected = history.winner().ok_or("missing history winner")?;
+        let actual = merged
+            .get(global)
+            .ok_or_else(|| format!("missing merged {global:08X}"))?;
+        assert_eq!(
+            (
+                actual.contributor,
+                actual.header.form,
+                actual.header.tag,
+                actual.header.flags
+            ),
+            (
+                expected.contributor,
+                expected.header.form,
+                expected.header.tag,
+                expected.header.flags
+            ),
+            "{global:08X}"
+        );
+        assert_eq!(
+            (actual.world, actual.cell),
+            (expected.world, expected.cell),
+            "{global:08X}"
+        );
+        assert_eq!(merged.data(actual)?.as_ref(), expected.data.as_slice(), "{global:08X}");
+    }
+    assert!(merged.get(TEMPER).unwrap().overridden);
+    assert_eq!(merged.index.world_by_edid["Tamriel"], TAMRIEL);
+    assert_eq!(merged.index.cells[&(TAMRIEL, x, y)].form, DIMHOLLOW);
+    assert!(merged.children(DIMHOLLOW).contains(&lamp.global));
+    let placements = merged.placements(DIMHOLLOW)?;
+    let placed = placements
+        .iter()
+        .find(|r| r.form == lamp.global)
+        .ok_or("missing typed Dawnguard lamp")?;
+    assert_eq!(placed.base, LAMP_BASE);
+    assert_eq!(merged.index.base_tag[&placed.base], *b"STAT");
+    assert_eq!(merged.index.models[&placed.base], latin1(field(object, b"MODL")?));
+    assert_eq!(merged.index.base_tag[&soap.global], *b"INGR");
+    let lamp_record = merged
+        .get(lamp.identity().global(order)?)
+        .ok_or("missing Dawnguard lamp")?;
+    let soap_record = merged
+        .get(soap.identity().global(order)?)
+        .ok_or("missing Rare Curios soap")?;
+    assert_eq!(
+        merged
+            .resolve(lamp_record, raw_base)?
+            .ok_or("null merged NAME")?
+            .identity(),
+        FormId::new(GAME, LAMP_BASE)
+    );
+    assert_eq!(
+        merged
+            .resolve(soap_record, raw_effect)?
+            .ok_or("null merged EFID")?
+            .identity(),
+        FormId::new(GAME, 0x03_eaea)
+    );
+    assert_eq!(FormId::new(GAME, TEMPER).global(order)?, temper.form.global);
     Ok(())
 }
 
+fn build(order: &LoadOrder) -> Result<MergedIndex<'_>> {
+    let start = Instant::now();
+    let merged = MergedIndex::build(order)?;
+    println!("Merged build {:.3} s", start.elapsed().as_secs_f64());
+    Ok(merged)
+}
+
+fn counts(merged: &MergedIndex) {
+    let mut tags = BTreeMap::new();
+    let mut total = 0;
+    let mut overridden = 0;
+    for (_, winner) in merged.records() {
+        total += 1;
+        if winner.overridden {
+            *tags.entry(winner.header.tag).or_insert(0) += 1;
+            overridden += 1;
+        }
+    }
+    println!("{total} winning records (including tombstones), {overridden} overridden forms by winning tag:");
+    for (tag, count) in tags {
+        println!("  {} {count}", latin1(&tag));
+    }
+    println!("{} merged index issues", merged.issues.len());
+    for issue in &merged.issues {
+        println!("  {issue}");
+    }
+}
+
 fn main() -> Result<()> {
-    let data = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .ok_or("usage: loadorder_probe <Skyrim Data>")?;
+    let mut args = std::env::args_os().skip(1);
+    let usage = "usage: loadorder_probe <Skyrim Data> [--measure]";
+    let data = args.next().map(PathBuf::from).ok_or(usage)?;
+    let mode = args.next();
+    if mode.as_ref().is_some_and(|v| v != "--measure") || args.next().is_some() {
+        return Err(usage.into());
+    }
     let order = LoadOrder::open(&data)?;
+    let merged = build(&order)?;
+    if mode.is_some() {
+        return Ok(());
+    }
     print_order(&order);
-    survey(&order)
+    counts(&merged);
+    survey(&order, &merged)?;
+    parity::compare(&order, &merged)
 }
 
 #[cfg(test)]
@@ -210,6 +314,7 @@ mod tests {
     #[test]
     #[ignore = "surveys Skyrim SE master records, Tamriel groups and a Creation Club ESL"]
     fn official_record_histories() -> Result<()> {
-        survey(&installed()?)
+        let order = installed()?;
+        survey(&order, &build(&order)?)
     }
 }
