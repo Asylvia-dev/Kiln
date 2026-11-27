@@ -33,6 +33,8 @@ One file per lane, under 60 lines. `lane-rules.md` already covers how to work, s
 - **Start:** `bash tools/swarm.sh start <lane> <brief.md>`, run in the background. It tells you when the lane ends.
 - **Models:** Codex lanes on Astra at xhigh do the building. Claude subagents on Opus do reads and reviews. Fable coordinates, writes briefs and makes the merge call. Don't spend the coordinator on anything a lane or a reviewer can do.
 - **Checking in costs one command:** `bash tools/swarm.sh status`. Act only on a change. Don't read lane logs unless a lane failed.
+- **A running lane that has been quiet for 15 minutes has stalled.** `status` shows minutes since each lane's log last grew. A Codex session can stop responding with its process still alive. Its commits are safe: stop the process tree and continue the lane with `resume` and a message saying which step it had reached.
+- **A send-back is new work, and gets the same review as the first pass.** Finding the requested fix in the code is not a review. Read a small diff in full; send a large one to the reviewer again before it lands.
 - **When a lane ends,** read its report (`E:/kiln-lanes/<lane>-last.md`), not its log.
 
 ## 4. Review, gate, merge, one lane at a time

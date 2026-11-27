@@ -50,9 +50,12 @@ status)
     run=idle; [ -f "$LANES/$l.pid" ] && kill -0 "$(cat "$LANES/$l.pid")" 2>/dev/null && run=RUNNING
     gated=no; [ -f "$LANES/$l.gated" ] && [ "$(cat "$LANES/$l.gated")" = "$(git -C "$w" rev-parse 'HEAD^{tree}')" ] && gated=yes
     dirty=$(git -C "$w" status --short | wc -l)
-    printf '%-10s %-7s +%s/-%s  gated:%-3s dirty:%s  %s\n' "$l" "$run" \
+    # Minutes since the lane's newest log grew. A running lane that is silent for 15 or more has stalled.
+    newest=$(ls -t "$LANES/$l.log" "$LANES"/$l-resume*.log 2>/dev/null | head -1); quiet=-
+    [ -n "$newest" ] && quiet="$(( ($(date +%s) - $(stat -c %Y "$newest")) / 60 ))m"
+    printf '%-10s %-7s quiet:%-4s +%s/-%s  gated:%-3s dirty:%s  %s\n' "$l" "$run" "$quiet" \
       "$(git -C "$MAIN" rev-list --count "master..$b")" "$(git -C "$MAIN" rev-list --count "$b..master")" \
-      "$gated" "$dirty" "$(git -C "$w" log -1 --format='%cr: %s' | cut -c1-90)"
+      "$gated" "$dirty" "$(git -C "$w" log -1 --format='%cr: %s' | cut -c1-80)"
   done ;;
 gate)
   [ -d "$wt" ] || die "no lane $lane"
