@@ -18,6 +18,7 @@ pub enum ItemDetails {
     Key,
     Misc,
     Weapon {
+        handling: Option<WeaponHandling>,
         damage: u16,
         enchantment_capacity: Option<u16>,
         critical: Option<Critical>,
@@ -69,6 +70,19 @@ pub enum ItemDetails {
         linked_gem: Link,
         can_hold_npc_soul: bool,
     },
+}
+
+/// WEAP DNAM, wbDefinitionsTES5.pas. Skill is a signed actor-value index (-1 = none).
+#[derive(Debug, PartialEq)]
+pub struct WeaponHandling {
+    /// 0 unarmed, 1 sword, 2 dagger, 3 axe, 4 mace, 5 greatsword, 6 battleaxe, 7 bow, 8 staff, 9 crossbow.
+    pub animation_type: u8,
+    pub speed: f32,
+    pub reach: f32,
+    pub flags: u16,
+    pub flags2: u32,
+    pub skill: i32,
+    pub stagger: f32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -123,6 +137,23 @@ impl Fields<'_> {
         }
         Ok(effects)
     }
+    fn weapon_handling(&self) -> R<Option<WeaponHandling>> {
+        self.get(b"DNAM")
+            .map(|b| {
+                size(b"DNAM", b, &[100])?;
+                Ok(WeaponHandling {
+                    animation_type: b[0],
+                    speed: float(b, 4),
+                    reach: float(b, 8),
+                    flags: word(b, 12),
+                    flags2: num(b, 40),
+                    skill: num(b, 76) as i32,
+                    stagger: float(b, 96),
+                })
+            })
+            .transpose()
+    }
+
     fn critical(&self) -> R<Option<Critical>> {
         self.get(b"CRDT")
             .map(|b| {
@@ -153,6 +184,7 @@ impl Fields<'_> {
                     i64::from(num(b, 0)),
                     Some(float(b, 4)),
                     ItemDetails::Weapon {
+                        handling: self.weapon_handling()?,
                         damage: word(b, 8),
                         enchantment_capacity: capacity,
                         critical: self.critical()?,

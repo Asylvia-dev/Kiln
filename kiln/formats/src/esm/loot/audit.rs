@@ -69,8 +69,8 @@ fn consumed(k: &Tag, t: &Tag) -> Option<Cardinality> {
         (_, b"DATA" | b"YNAM" | b"ZNAM" | b"ETYP" | b"EITM") if item(k) => One,
         (
             b"WEAP",
-            b"EAMT" | b"CRDT" | b"CNAM" | b"EFSD" | b"INAM" | b"WNAM" | b"SNAM" | b"XNAM" | b"NAM7"
-            | b"TNAM" | b"UNAM" | b"NAM9" | b"NAM8" | b"MO3S",
+            b"DNAM" | b"EAMT" | b"CRDT" | b"CNAM" | b"EFSD" | b"INAM" | b"WNAM" | b"SNAM" | b"XNAM"
+            | b"NAM7" | b"TNAM" | b"UNAM" | b"NAM9" | b"NAM8" | b"MO3S",
         )
         | (b"WEAP" | b"ARMO", b"BAMT" | b"BIDS")
         | (b"ARMO", b"DNAM" | b"RNAM" | b"TNAM" | b"MO2S" | b"MO4S")
@@ -101,9 +101,8 @@ fn ignored(k: &Tag, t: &Tag) -> Option<Cardinality> {
         | (b"WEAP", b"MOD3" | b"MO3T" | b"NNAM" | b"VNAM") => One,
         // Display descriptions and short names; the book reader consumes its text.
         (b"ARMO" | b"WEAP" | b"AMMO" | b"SCRL" | b"ALCH", b"DESC") | (b"AMMO", b"ONAM") => One,
-        // Weapon handling, body template, faction crime and actor inheritance.
-        (b"WEAP", b"DNAM")
-        | (b"ARMO", b"BODT" | b"BOD2" | b"EAMT")
+        // Body template, faction crime and actor inheritance.
+        (b"ARMO", b"BODT" | b"BOD2" | b"EAMT")
         | (b"FACT", b"CRVA")
         | (b"NPC_", b"ACBS" | b"TPLT") => One,
         // Actor appearance, packages, combat, spells, sounds, death items and outfits.

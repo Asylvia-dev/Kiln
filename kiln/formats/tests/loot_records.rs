@@ -508,6 +508,37 @@ fn audit_sees_the_suppliers_links_including_explicit_nulls_and_embedded_textures
     }
 }
 #[test]
+fn weapon_dnam_keeps_both_flag_words_and_the_signed_skill() {
+    let mut b = [0xCC; 100];
+    b[0] = 9;
+    b[4..8].copy_from_slice(&1.25f32.to_le_bytes());
+    b[8..12].copy_from_slice(&2.5f32.to_le_bytes());
+    b[12..14].copy_from_slice(&0x8088u16.to_le_bytes());
+    b[40..44].copy_from_slice(&0x80002002u32.to_le_bytes());
+    b[76..80].copy_from_slice(&(-1i32).to_le_bytes());
+    b[96..].copy_from_slice(&0.75f32.to_le_bytes());
+    let fields = [field(b"DATA", &[0; 10]), field(b"DNAM", &b)].concat();
+    let LootKind::Item(item) = read(&index(b"WEAP", &fields, &[]), 0x900).unwrap().kind else {
+        panic!()
+    };
+    assert!(matches!(
+        item.details,
+        ItemDetails::Weapon {
+            handling: Some(WeaponHandling {
+                animation_type: 9,
+                speed: 1.25,
+                reach: 2.5,
+                flags: 0x8088,
+                flags2: 0x80002002,
+                skill: -1,
+                stagger: 0.75,
+            }),
+            ..
+        }
+    ));
+}
+
+#[test]
 fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
     let fields = [
         field(b"RNAM", &[0; 4]),
