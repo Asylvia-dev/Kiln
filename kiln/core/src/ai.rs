@@ -371,7 +371,7 @@ impl Brain {
 mod tests {
     use super::*;
 
-    const DT: f32 = 1.0 / 60.0;
+    use crate::DT;
 
     /// A foe who attacks every 1.5 s from 1.6 m away, and whose swings take 0.6 s.
     fn scripted(tick: u32) -> Senses {

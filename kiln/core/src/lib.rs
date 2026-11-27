@@ -1,5 +1,9 @@
 //! Kiln's deterministic movement, physics and combat simulation.
 
+/// Fixed simulation ticks per real second.
+pub const TICK_HZ: u32 = 60;
+pub const DT: f32 = 1.0 / TICK_HZ as f32;
+
 pub mod ai;
 pub mod health;
 pub mod m;
@@ -15,6 +19,7 @@ pub mod world;
 
 #[cfg(test)]
 mod tests {
+    use crate::{DT, TICK_HZ};
     use crate::player::{step_player, PState};
     use crate::tune::DEFAULTS;
     use crate::world::{World, RUINS, SHRINE, VILLAGE};
@@ -34,8 +39,8 @@ mod tests {
         let (x, z) = (SHRINE.0, SHRINE.1 + 3.0);
         let mut p = PState { x, y: world.height_at(x, z), z, on_ground: 1.0, ..PState::default() };
         // Yaw PI faces +Z, away from the shrine behind the spawn point.
-        for _ in 0..60 {
-            step_player(&mut p, 0.0, 1.0, core::f32::consts::PI, 0, 1.0, &world, &DEFAULTS, 1.0 / 60.0);
+        for _ in 0..TICK_HZ {
+            step_player(&mut p, 0.0, 1.0, core::f32::consts::PI, 0, 1.0, &world, &DEFAULTS, DT);
         }
         assert!(p.z - z > 3.0, "moved {}", p.z - z);
         assert!((p.y - world.height_at(p.x, p.z)).abs() < 0.01);

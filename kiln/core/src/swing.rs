@@ -808,7 +808,7 @@ impl Swing {
 mod tests {
     use super::*;
 
-    const DT: f32 = 1.0 / 60.0;
+    use crate::DT;
     const FIRST: Dir = Dir::Cut(-1.0, 0.0);
     const SECOND: Dir = Dir::Cut(1.0, 0.0);
     const OVERHEAD: Dir = Dir::Cut(0.0, -1.0);
