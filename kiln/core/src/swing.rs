@@ -25,7 +25,7 @@ pub struct CutAim {
 impl CutAim {
     pub fn tick(&mut self, swing: &Swing, view: Q, dt: f32) -> Q {
         self.prev = if self.remaining > 0.0 { self.current } else { view };
-        if swing.striking() && matches!(swing.dir, Dir::Cut(..)) {
+        if swing.striking() && !swing.state.movement.thrust() {
             self.current = self.prev;
             self.remaining = 0.14;
         } else if self.remaining > 0.0 {
@@ -192,11 +192,11 @@ impl Footwork {
 pub enum CutSide { Left, Right, Down }
 
 impl CutSide {
-    fn direction(self) -> Dir {
+    fn movement(self) -> Move {
         match self {
-            Self::Left => Dir::Cut(-1.0, 0.0),
-            Self::Right => Dir::Cut(1.0, 0.0),
-            Self::Down => Dir::Cut(0.0, -1.0),
+            Self::Left => Move::Horizontal(Side::Left),
+            Self::Right => Move::Horizontal(Side::Right),
+            Self::Down => Move::Downcut,
         }
     }
 
@@ -338,32 +338,82 @@ impl Intent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Side { #[default] Left, Right }
+
+impl Side {
+    fn sign(self) -> f32 { match self { Self::Left => -1.0, Self::Right => 1.0 } }
+    fn opposite(self) -> Self { match self { Self::Left => Self::Right, Self::Right => Self::Left } }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Move {
+    #[default]
+    Jab,
+    AdvancingThrust,
+    Horizontal(Side),
+    Sidestep(Side),
+    RisingReturn(Side),
+    DescendingFinish(Side),
+    Downcut,
+    Overhead,
+}
+
+impl Move {
+    fn direction(self) -> Dir {
+        match self {
+            Self::Jab | Self::AdvancingThrust => Dir::Thrust,
+            Self::Horizontal(s) => Dir::Cut(s.sign(), 0.0),
+            Self::Sidestep(s) => Dir::Cut(s.sign() * 0.92, -0.39),
+            Self::RisingReturn(s) => Dir::Cut(s.sign() * 0.80, 0.60),
+            Self::DescendingFinish(s) => Dir::Cut(s.sign() * 0.60, -0.80),
+            Self::Downcut | Self::Overhead => Dir::Cut(0.0, -1.0),
+        }
+    }
+
+    fn side(self) -> Option<Side> {
+        match self {
+            Self::Horizontal(s) | Self::Sidestep(s) | Self::RisingReturn(s) | Self::DescendingFinish(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn thrust(self) -> bool { matches!(self, Self::Jab | Self::AdvancingThrust) }
+    fn vertical(self) -> bool { matches!(self, Self::Downcut | Self::Overhead) }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Link { #[default] Opener, Rising, LandingReturn, Finish }
+
+#[derive(Default)]
+struct SwingState {
+    movement: Move,
+    link: Link,
+    next_side: Side,
+    // The chamber is chosen before committing the cut changes next_side.
+    downcut_left: bool,
+    // A committed light downcut leaves the blade low enough for a rising return.
+    downcut_finish: bool,
+    // A fresh takeoff can start a new sequence during recovery.
+    jump_opener: bool,
+    block_held: bool,
+    // Remaining drive time and the last physical contact pose.
+    bite: Option<(f32, Pose)>,
+}
+
 pub struct Swing {
     pub tune: SwingTune,
     pub phase: Phase,
+    /// Current move's travel direction, shared with animation and contact code.
     pub dir: Dir,
     t: f32,
     /// Pose the current phase started from (windup, rebound and recover blend from it).
     from: Pose,
     active: Intent,
     queued: Option<Intent>,
-    next_side: f32,
-    // Remember the end of a light downcut so a queued tap can use the rising return.
-    downcut_finish: bool,
-    // Select the chamber on entry, before the committed cut updates next_side.
-    downcut_left: bool,
-    // A neutral link out of a jump cut uses a low chamber on the finishing side.
-    from_jump_cut: bool,
-    // A new leap can open with a downcut even if the previous ground cut is recovering.
-    jump_opener: bool,
-    // An opener, a rising return, then a descending finish when taps connect.
-    link: u8,
-    block_held: bool,
+    state: SwingState,
     /// Set for one tick when a strike begins: (direction, heavy). Sounds and stamina key off it.
     pub started: Option<(Dir, bool)>,
-    /// A heavy strike that has landed keeps driving through for a moment: time left, and where
-    /// the sword was last seen.
-    bite: Option<(f32, Pose)>,
 }
 
 impl Default for Swing {
@@ -374,7 +424,14 @@ impl Default for Swing {
 
 impl Swing {
     pub fn new() -> Swing {
-        Swing { tune: SwingTune::default(), phase: Phase::Guard, dir: Dir::Thrust, t: 0.0, from: guard(), active: Intent::Jab, queued: None, next_side: -1.0, downcut_finish: false, downcut_left: false, from_jump_cut: false, jump_opener: false, link: 0, block_held: false, started: None, bite: None }
+        let state = SwingState::default();
+        Swing { tune: SwingTune::default(), phase: Phase::Guard, dir: state.movement.direction(),
+            t: 0.0, from: guard(), active: Intent::Jab, queued: None, state, started: None }
+    }
+
+    fn select(&mut self, movement: Move) {
+        self.state.movement = movement;
+        self.dir = movement.direction();
     }
 
     pub fn primary_press(&mut self, now: Pose) {
@@ -398,9 +455,9 @@ impl Swing {
         }
         if !self.active.latch_flick(side) { return; }
         let begin_down = self.phase == Phase::Prepare && side == CutSide::Down;
-        let redirect = matches!(self.phase, Phase::Windup { heavy: false }) && self.dir != side.direction();
+        let redirect = matches!(self.phase, Phase::Windup { heavy: false }) && self.state.movement != side.movement();
         if begin_down || redirect {
-            self.dir = side.direction();
+            self.select(side.movement());
             self.transition(Phase::Windup { heavy: false }, now);
         }
     }
@@ -410,7 +467,7 @@ impl Swing {
     }
 
     fn request(&mut self, intent: Intent, now: Pose) {
-        if self.block_held { return; }
+        if self.state.block_held { return; }
         match self.phase {
             Phase::Guard | Phase::LowerBlock => self.begin(intent, now),
             Phase::Block => {}
@@ -431,12 +488,12 @@ impl Swing {
         self.phase = phase;
         self.from = now;
         self.t = 0.0;
-        self.bite = None;
+        self.state.bite = None;
     }
 
     pub fn set_block(&mut self, held: bool, now: Pose) {
-        if self.block_held == held { return; }
-        self.block_held = held;
+        if self.state.block_held == held { return; }
+        self.state.block_held = held;
         if held {
             self.active.release_primary(None);
             self.queued = None;
@@ -457,18 +514,18 @@ impl Swing {
     /// The physics target and the installed animation must reach the chamber on the same tick.
     pub fn windup_duration(&self, heavy: bool) -> f32 {
         if heavy { (self.tune.heavy_windup - self.tune.heavy_after).max(0.05) }
-        else if self.dir == CutSide::Down.direction() { self.tune.windup * 0.63 }
-        else if self.link > 0 { self.tune.windup * 0.74 }
+        else if self.state.movement.vertical() { self.tune.windup * 0.63 }
+        else if self.state.link != Link::Opener { self.tune.windup * 0.74 }
         else { self.tune.windup }
     }
 
     pub fn strike_duration(&self, heavy: bool) -> f32 {
-        match (self.dir, heavy) {
-            (Dir::Thrust, false) if matches!(self.active, Intent::Jab) => self.tune.jab_strike,
-            (Dir::Thrust, false) => self.tune.thrust_strike,
-            (Dir::Thrust, true) => self.tune.thrust_strike * 1.1,
-            (Dir::Cut(0.0, -1.0), false) => self.tune.strike * 0.70,
-            (Dir::Cut(_, -0.80), false) => self.tune.strike * 0.72,
+        match (self.state.movement, heavy) {
+            (Move::Jab | Move::AdvancingThrust, false) if matches!(self.active, Intent::Jab) => self.tune.jab_strike,
+            (Move::Jab | Move::AdvancingThrust, false) => self.tune.thrust_strike,
+            (Move::Jab | Move::AdvancingThrust, true) => self.tune.thrust_strike * 1.1,
+            (Move::Downcut | Move::Overhead, false) => self.tune.strike * 0.70,
+            (Move::DescendingFinish(_), false) => self.tune.strike * 0.72,
             (_, true) => self.tune.heavy_strike,
             _ => self.tune.strike,
         }
@@ -477,26 +534,26 @@ impl Swing {
     /// Actual return time from the finish or physical contact, shared with the drawn arm.
     pub fn recovery_duration(&self) -> f32 {
         let time = if self.phase == Phase::Rebound { self.tune.rebound } else { self.tune.recover };
-        if self.downcut_finish || matches!(self.dir, Dir::Cut(_, -0.80)) { time * 0.70 } else { time }
+        if self.state.downcut_finish || matches!(self.state.movement, Move::DescendingFinish(_)) { time * 0.70 } else { time }
     }
 
     /// A connected downcut can start on the left when the previous cut finished there.
-    pub fn downcut_from_left(&self) -> bool { self.downcut_left }
+    pub fn downcut_from_left(&self) -> bool { self.state.downcut_left }
 
     fn finishing_jump_cut(&self) -> bool {
-        self.downcut_finish && matches!(self.active, Intent::Primary { feet: Footwork::Airborne, .. })
+        self.state.downcut_finish && matches!(self.active, Intent::Primary { feet: Footwork::Airborne, .. })
     }
 
     /// The light return that starts from the low finish of an airborne cut.
     pub fn landing_return(&self) -> bool {
-        self.from_jump_cut && matches!(self.dir, Dir::Cut(_, up) if up > 0.0)
+        self.state.link == Link::LandingReturn && matches!(self.state.movement, Move::RisingReturn(_))
             && matches!(self.phase, Phase::Windup { .. } | Phase::Strike { .. } | Phase::Recover | Phase::Rebound)
     }
 
     /// Movement recorded on the first primary press of this sequence.
     pub fn opener_footwork(&self) -> Option<Footwork> {
-        match (self.link, self.active) {
-            (0, Intent::Primary { feet, .. }) => Some(feet),
+        match (self.state.link, self.active) {
+            (Link::Opener, Intent::Primary { feet, .. }) => Some(feet),
             _ => None,
         }
     }
@@ -519,56 +576,64 @@ impl Swing {
         }
     }
 
-    fn light_direction(&self, feet: Footwork, side: Option<CutSide>) -> Dir {
-        if let Some(side) = side { return side.direction(); }
-        match (self.link, feet) {
-            (1, _) => Dir::Cut(self.next_side * 0.80, 0.60),
-            (2, _) => Dir::Cut(self.next_side * 0.60, -0.80),
-            (_, Footwork::Airborne) => CutSide::Down.direction(),
-            (_, Footwork::Advance) => Dir::Thrust,
-            (_, Footwork::Left) => Dir::Cut(-0.92, -0.39),
-            (_, Footwork::Right) => Dir::Cut(0.92, -0.39),
-            (_, Footwork::Standing) => Dir::Cut(self.next_side, 0.0),
+    fn light_move(&self, feet: Footwork, side: Option<CutSide>) -> Move {
+        if let Some(side) = side { return side.movement(); }
+        match (self.state.link, feet) {
+            (Link::Rising | Link::LandingReturn, _) => Move::RisingReturn(self.state.next_side),
+            (Link::Finish, _) => Move::DescendingFinish(self.state.next_side),
+            (_, Footwork::Airborne) => Move::Downcut,
+            (_, Footwork::Advance) => Move::AdvancingThrust,
+            (_, Footwork::Left) => Move::Sidestep(Side::Left),
+            (_, Footwork::Right) => Move::Sidestep(Side::Right),
+            (_, Footwork::Standing) => Move::Horizontal(self.state.next_side),
         }
     }
 
     fn begin(&mut self, intent: Intent, now: Pose) {
         let linked = matches!(self.phase, Phase::Recover | Phase::Rebound);
-        let opens_jump = self.jump_opener && matches!(intent, Intent::Primary { feet: Footwork::Airborne, .. });
-        if opens_jump { self.jump_opener = false; }
-        self.from_jump_cut = linked && !opens_jump && self.finishing_jump_cut();
-        let ended_at_side = self.downcut_finish || matches!(self.dir, Dir::Cut(r, _) if r != 0.0);
+        let opens_jump = self.state.jump_opener && matches!(intent, Intent::Primary { feet: Footwork::Airborne, .. });
+        if opens_jump { self.state.jump_opener = false; }
+        let ended_at_side = self.state.downcut_finish || self.state.movement.side().is_some();
         if self.phase == Phase::Rebound && ended_at_side {
             // A post can stop a cut before it crosses the player's center. Use the
             // middle of the stopped blade to choose the nearby shoulder for a link.
             // A blade stopped straight ahead can return to either side.
             let middle_x = self.from.grip.x + 0.45 * self.from.q.rotate(V3::Z).x;
-            if middle_x.abs() > 0.12 { self.next_side = -middle_x.signum(); }
+            if middle_x.abs() > 0.12 {
+                self.state.next_side = if middle_x > 0.0 { Side::Left } else { Side::Right };
+            }
         }
-        self.downcut_left = linked && ended_at_side && self.next_side > 0.0;
-        self.link = match self.phase {
-            _ if opens_jump => 0,
-            Phase::Rebound | Phase::Recover if self.downcut_finish => 1,
-            Phase::Rebound | Phase::Recover => (self.link + 1) % 3,
-            _ => 0,
+        self.state.downcut_left = linked && ended_at_side && self.state.next_side == Side::Right;
+        self.state.link = if !linked || opens_jump {
+            Link::Opener
+        } else if self.finishing_jump_cut() {
+            Link::LandingReturn
+        } else if self.state.downcut_finish {
+            Link::Rising
+        } else {
+            match self.state.link {
+                Link::Opener => Link::Rising,
+                Link::Rising | Link::LandingReturn => Link::Finish,
+                Link::Finish => Link::Opener,
+            }
         };
-        self.downcut_finish = false;
+        self.state.downcut_finish = false;
         self.active = intent;
         match intent {
             // A jump chooses the opener. The next neutral tap gathers on the side
             // where the blade finished, even if the feet have yet to touch down.
             Intent::Primary { age, feet, side, .. } => {
-                let light = self.light_direction(feet, side);
-                if self.from_jump_cut || light == CutSide::Down.direction() {
+                let light = self.light_move(feet, side);
+                if self.state.link == Link::LandingReturn || light == Move::Downcut {
                     let heavy = age >= self.tune.heavy_after;
-                    self.dir = if heavy { CutSide::Down.direction() } else { light };
+                    self.select(if heavy { Move::Overhead } else { light });
                     self.transition(Phase::Windup { heavy }, now);
                 } else {
                     self.transition(Phase::Prepare, now);
                 }
             }
             Intent::Jab => {
-                self.dir = Dir::Thrust;
+                self.select(Move::Jab);
                 self.transition(Phase::Windup { heavy: false }, now);
             }
         }
@@ -579,11 +644,11 @@ impl Swing {
     /// pressing the blade into what it hit, then rebounds.
     pub fn impact(&mut self, now: Pose) {
         // A thrust drives home like a heavy strike: it's the arm's push, not the blade's swing.
-        let drives = matches!(self.phase, Phase::Strike { heavy: true }) || (self.striking() && self.dir == Dir::Thrust);
+        let drives = matches!(self.phase, Phase::Strike { heavy: true }) || (self.striking() && self.state.movement.thrust());
         match self.phase {
             Phase::Strike { .. } if drives => {
-                let left = self.bite.map(|b| b.0).unwrap_or(self.tune.bite);
-                self.bite = Some((left, now));
+                let left = self.state.bite.map(|b| b.0).unwrap_or(self.tune.bite);
+                self.state.bite = Some((left, now));
             }
             Phase::Strike { .. } => self.rebound(now),
             _ => {}
@@ -591,7 +656,7 @@ impl Swing {
     }
 
     fn rebound(&mut self, now: Pose) {
-        self.transition(if self.block_held { Phase::Block } else { Phase::Rebound }, now);
+        self.transition(if self.state.block_held { Phase::Block } else { Phase::Rebound }, now);
     }
 
     pub fn hit_scenery(&mut self, now: Pose) {
@@ -614,28 +679,32 @@ impl Swing {
 
     /// Pose along the strike at progress `s` (0 chambered, 1 followed through).
     fn strike_pose(&self, heavy: bool, s: f32) -> Pose {
-        match self.dir {
+        let movement = self.state.movement;
+        match movement.direction() {
             Dir::Cut(r, u) => {
                 // Keep the hilt within arm's reach; most of the sweep comes from the blade.
                 // Each hilt path is a quadratic Bezier from the chamber through extension to the finish.
                 // On the backhand the wrist crosses the body. Shorten that chamber so
                 // the hand can turn inside the elbow without a one-tick flip.
-                let backhand = r > 0.0;
+                let cut_side = movement.side();
+                let backhand = cut_side == Some(Side::Right);
                 let across = if backhand { 0.065 } else { 0.0 };
-                let (start, control, finish, travel, back, forward) = if !heavy && (r == 0.0 || u == -0.80) {
+                let vertical = movement.vertical();
+                let light_down = !heavy && (vertical || matches!(movement, Move::DescendingFinish(_)));
+                let (start, control, finish, travel, back, forward) = if light_down {
                     // The light diagonal chambers at eye height, extends in front
                     // of the shoulder, and finishes at the hip across the body.
-                    let side = if r != 0.0 { r.signum() } else if self.downcut_left { 1.0 } else { -1.0 };
+                    let side = cut_side.unwrap_or(if self.state.downcut_left { Side::Right } else { Side::Left }).sign();
                     (v3(0.15 - 0.17 * side, 0.33, 0.04), v3(0.17, 0.53, -0.09),
                         v3(0.15 + 0.14 * side, 0.37, -0.42), v3(0.39 * side, 0.0, -0.92), 1.27, 1.15)
-                } else if r == 0.0 {
+                } else if vertical {
                     (v3(0.21, 0.43, -0.04), v3(0.25, 0.41, -0.13), v3(0.18, 0.28, -0.34),
                         v3(-0.03, 0.0, -1.0), 1.90, 1.20)
-                } else if u != 0.0 {
-                    let side = r.signum();
+                } else if !matches!(movement, Move::Horizontal(_)) {
+                    let side = if backhand { 1.0 } else { -1.0 };
                     // A rising return starts low on the side where the first cut finished.
                     // The descending finish chambers above the shoulder on the opposite side.
-                    let rise = u.signum();
+                    let rise = if matches!(movement, Move::RisingReturn(_)) { 1.0 } else { -1.0 };
                     (v3(0.11 - 0.14 * side + across, 0.34, -0.18 - 0.10 * rise),
                      v3(0.20, 0.39, -0.21), v3(0.11 + 0.12 * side, 0.36, -0.20 + 0.09 * rise),
                      v3(r, 0.0, u), if backhand { 0.84 } else { 1.26 }, 1.12)
@@ -648,11 +717,11 @@ impl Swing {
                 let grip = start * (t*t) + control * (2.0*t*s) + finish * (s*s);
                 let axis = V3::Y.cross(travel).norm_or(V3::X);
                 let mut blade = Q::axis_angle(axis, -back + (back + forward) * s).rotate(V3::Y);
-                if !heavy && (r == 0.0 || u == -0.80) {
+                if light_down {
                     // Clear the right forearm while raising the point beside the head.
                     blade = (blade + V3::X * (0.15 * t * t)).norm_or(blade);
                 }
-                if r == 0.0 && heavy {
+                if vertical && heavy {
                     // The high hand chambers beside the shoulder. The point rises past the
                     // top of the view and the pommel clears the inside of the wrist.
                     blade = (blade + V3::X * (0.22 * t * t)).norm_or(blade);
@@ -664,7 +733,7 @@ impl Swing {
                 held_pose(grip, blade)
             }
             Dir::Thrust => {
-                let back = if self.link > 0 { v3(0.16, 0.24, -0.20) } else { v3(0.2, 0.04, -0.28) };
+                let back = if self.state.link != Link::Opener { v3(0.16, 0.24, -0.20) } else { v3(0.2, 0.04, -0.28) };
                 let out = v3(0.08, self.tune.thrust_reach + if heavy { 0.06 } else { 0.0 }, -0.22);
                 let grip = back + (out - back) * s;
                 held_pose(grip, v3(-0.05, 1.0, 0.04))
@@ -683,19 +752,18 @@ impl Swing {
         if let Some(now) = takeoff {
             // A click can lead Space by a few input samples. Only an uncommitted
             // press within that chord belongs to takeoff. Keep an older queued cut.
-            self.jump_opener = true;
+            self.state.jump_opener = true;
             if let Some(Intent::Primary { since_press, feet, .. }) = &mut self.queued {
                 if *since_press <= self.tune.jump_input_lead { *feet = Footwork::Airborne; }
             }
             if let Intent::Primary { since_press, feet, side, .. } = &mut self.active {
                 if *since_press <= self.tune.jump_input_lead && matches!(self.phase, Phase::Prepare | Phase::Windup { heavy: false }) {
                     *feet = Footwork::Airborne;
-                    let dir = side.map_or(CutSide::Down.direction(), CutSide::direction);
-                    self.from_jump_cut = false;
-                    self.link = 0;
-                    self.jump_opener = false;
-                    if self.phase == Phase::Prepare || self.dir != dir {
-                        self.dir = dir;
+                    let movement = side.map_or(Move::Downcut, CutSide::movement);
+                    self.state.link = Link::Opener;
+                    self.state.jump_opener = false;
+                    if self.phase == Phase::Prepare || self.state.movement != movement {
+                        self.select(movement);
                         self.transition(Phase::Windup { heavy: false }, now);
                     }
                 }
@@ -715,11 +783,11 @@ impl Swing {
             }
             Phase::Prepare => {
                 let Intent::Primary { held, age, feet, side, .. } = self.active else { unreachable!() };
-                let ready = if self.link == 0 { Pose { grip: v3(0.19, 0.30, -0.23), q: guard().q } } else { self.from };
+                let ready = if self.state.link == Link::Opener { Pose { grip: v3(0.19, 0.30, -0.23), q: guard().q } } else { self.from };
                 let now = self.from.toward(ready, ease(self.t / tn.heavy_after));
                 let heavy = age >= tn.heavy_after;
                 if heavy || !held {
-                    self.dir = if heavy { CutSide::Down.direction() } else { self.light_direction(feet, side) };
+                    self.select(if heavy { Move::Overhead } else { self.light_move(feet, side) });
                     self.transition(Phase::Windup { heavy }, now);
                 }
                 now
@@ -733,39 +801,40 @@ impl Swing {
                 let now = self.from.toward(target, windup);
                 if let (false, Intent::Primary { age, side, .. }) = (heavy, self.active) {
                     if age >= tn.heavy_after {
-                        self.dir = CutSide::Down.direction();
+                        self.select(Move::Overhead);
                         self.transition(Phase::Windup { heavy: true }, now);
                         return now;
                     }
                     // A final flick at release can redirect an anticipated opener or return.
-                    if let Some(side) = side.filter(|&s| self.dir != s.direction()) {
-                        self.dir = side.direction();
+                    if let Some(side) = side.filter(|&s| self.state.movement != s.movement()) {
+                        self.select(side.movement());
                         self.transition(Phase::Windup { heavy: false }, now);
                         return now;
                     }
                 }
-                let waiting_for_crest = rising && !heavy && self.dir == CutSide::Down.direction()
+                let waiting_for_crest = rising && !heavy && self.state.movement.vertical()
                     && matches!(self.active, Intent::Primary { feet: Footwork::Airborne, .. });
                 if self.t >= dur && !held && !waiting_for_crest {
                     self.transition(Phase::Strike { heavy }, target);
-                    self.started = Some((self.dir, heavy));
-                    if let Dir::Cut(r, _) = self.dir {
-                        self.downcut_finish = r == 0.0 && !heavy;
-                        if self.downcut_finish { self.next_side = if self.downcut_left { -1.0 } else { 1.0 }; }
-                        else if r != 0.0 { self.next_side = -r.signum(); }
+                    self.started = Some((self.state.movement.direction(), heavy));
+                    self.state.downcut_finish = self.state.movement.vertical() && !heavy;
+                    if self.state.downcut_finish {
+                        self.state.next_side = if self.state.downcut_left { Side::Left } else { Side::Right };
+                    } else if let Some(side) = self.state.movement.side() {
+                        self.state.next_side = side.opposite();
                     }
                     return target;
                 }
                 now
             }
             Phase::Strike { heavy } => {
-                if let Some((left, at)) = self.bite {
+                if let Some((left, at)) = self.state.bite {
                     let left = left - dt;
                     if left <= 0.0 {
                         self.rebound(at);
                         return at;
                     }
-                    self.bite = Some((left, at));
+                    self.state.bite = Some((left, at));
                 }
                 let dur = self.strike_duration(heavy);
                 if self.t >= dur {
@@ -800,7 +869,7 @@ impl Swing {
     }
 
     fn settle(&mut self, end: Pose) {
-        self.transition(if self.block_held { Phase::Block } else { Phase::Recover }, end);
+        self.transition(if self.state.block_held { Phase::Block } else { Phase::Recover }, end);
     }
 }
 
@@ -896,9 +965,9 @@ mod tests {
     #[test]
     fn vertical_cuts_follow_one_continuous_arc_through_forward() {
         let mut swing = Swing::new();
-        swing.dir = OVERHEAD;
+        swing.select(Move::Downcut);
         for (heavy, left) in [(false, false), (false, true), (true, false)] {
-            swing.downcut_left = left;
+            swing.state.downcut_left = left;
             let mut last = swing.strike_pose(heavy, 0.0).q;
             for i in 1..=60 {
                 let q = swing.strike_pose(heavy, i as f32 / 60.0).q;
@@ -1045,7 +1114,7 @@ mod tests {
                 let mut starts = Vec::new();
                 run(&mut swing, 55, |s, _| starts.extend(s.started));
                 let expected = if reversing_at_press { opposite } else { side };
-                assert_eq!(starts, [(expected.direction(), false)]);
+                assert_eq!(starts, [(expected.movement().direction(), false)]);
             }
         }
     }
@@ -1069,7 +1138,7 @@ mod tests {
                         }
                     }
                 }
-                assert_eq!(starts, [(side.direction(), false); 2]);
+                assert_eq!(starts, [(side.movement().direction(), false); 2]);
             }
         }
         let mut held = Swing::new();
@@ -1241,7 +1310,7 @@ mod tests {
                 for _ in 0..held_ticks { s.tick(DT); assert!(s.started.is_none()); }
                 s.release_with_flick(flick);
                 let heavy = held_ticks >= 18;
-                let dir = if heavy { OVERHEAD } else { flick.map_or(Dir::Cut(0.8, 0.6), CutSide::direction) };
+                let dir = if heavy { OVERHEAD } else { flick.map_or(Dir::Cut(0.8, 0.6), |side| side.movement().direction()) };
                 let mut starts = Vec::new();
                 run(&mut s, 80, |s, _| {
                     if let Some(start) = s.started { starts.push((start, s.landing_return())); }
@@ -1421,7 +1490,7 @@ mod tests {
             }
             assert_eq!(sides, [first_from_left, !first_from_left]);
             let return_x = if first_from_left { 0.80 } else { -0.80 };
-            assert_eq!(starts, [opener.direction(), OVERHEAD, OVERHEAD, Dir::Cut(return_x, 0.60)]);
+            assert_eq!(starts, [opener.movement().direction(), OVERHEAD, OVERHEAD, Dir::Cut(return_x, 0.60)]);
         }
     }
 
@@ -1453,8 +1522,8 @@ mod tests {
     fn the_two_diagonal_cuts_trace_different_visible_arcs() {
         let mut swing = Swing::new();
         let tip = |p: Pose| p.grip + p.q.rotate(V3::Z) * 0.9;
-        for (dir, vertical) in [(Dir::Cut(0.8, 0.6), 1.0), (Dir::Cut(-0.6, -0.8), -1.0)] {
-            swing.dir = dir;
+        for (movement, vertical) in [(Move::RisingReturn(Side::Right), 1.0), (Move::DescendingFinish(Side::Left), -1.0)] {
+            swing.select(movement);
             let start = tip(swing.strike_pose(false, 0.0));
             let end = tip(swing.strike_pose(false, 1.0));
             assert!((end.z - start.z) * vertical > 0.55);
@@ -1467,10 +1536,10 @@ mod tests {
     fn both_side_cuts_cross_aim_with_reachable_hilts_and_consistent_wrist_roll() {
         let mut s = Swing::new();
         let mut roll = None;
-        for dir in [FIRST, SECOND] {
-            s.dir = dir;
+        for side in [Side::Left, Side::Right] {
+            s.select(Move::Horizontal(side));
             let mut last = None;
-            let sign = if dir == FIRST { -1.0 } else { 1.0 };
+            let sign = side.sign();
             for i in 0..=60 {
                 let p = s.strike_pose(false, i as f32/60.0);
                 assert!(p.grip.x.abs() < 1.05*p.grip.y && p.grip.z.abs() < 0.85*p.grip.y);
