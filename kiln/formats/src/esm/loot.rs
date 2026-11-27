@@ -72,6 +72,15 @@ pub fn supports(tag: &[u8; 4]) -> bool {
             | b"REFR"
             | b"ACHR"
             | b"KEYM"
+            | b"WEAP"
+            | b"ARMO"
+            | b"AMMO"
+            | b"MISC"
+            | b"ALCH"
+            | b"INGR"
+            | b"BOOK"
+            | b"SCRL"
+            | b"SLGM"
     )
 }
 
@@ -181,7 +190,8 @@ pub fn read(ix: &MergedIndex, id: u32) -> R<LootRecord> {
         b"FACT" => LootKind::Faction(f.faction()?),
         b"GLOB" => LootKind::Global(f.global()?),
         b"REFR" | b"ACHR" => LootKind::Placed(f.placed()?),
-        b"KEYM" => LootKind::Item(f.item()?),
+        b"KEYM" | b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"INGR" | b"BOOK" | b"SCRL"
+        | b"SLGM" => LootKind::Item(f.item()?),
         tag => return Err(EsmError(format!("unsupported loot record {}", latin1(tag)))),
     };
     let raw = all

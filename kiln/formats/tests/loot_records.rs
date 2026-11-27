@@ -243,6 +243,189 @@ fn locks_keep_absence_distinct_from_a_keyless_lock() {
     assert_eq!((k.value, k.weight), (-5, Some(0.25)));
 }
 #[test]
+fn item_layouts_read_named_fields_and_resolve_only_form_unions() {
+    let link = RAW.to_le_bytes();
+    let item = |tag: &[u8; 4], data: &[u8], extra: &[u8]| {
+        let fields = [field(b"DATA", data), extra.to_vec()].concat();
+        let LootKind::Item(i) = read(&index(tag, &fields, &[]), 0x900).unwrap().kind else {
+            panic!()
+        };
+        i
+    };
+    let base = [43u32.to_le_bytes(), 2.5f32.to_le_bytes()].concat();
+    let weapon = item(
+        b"WEAP",
+        &[base.as_slice(), &17u16.to_le_bytes()].concat(),
+        &field(b"EITM", &link),
+    );
+    assert_eq!(
+        (weapon.value, weapon.weight, weapon.enchantment),
+        (43, Some(2.5), Some(GLOBAL))
+    );
+    assert!(matches!(
+        weapon.details,
+        ItemDetails::Weapon { damage: 17, .. }
+    ));
+    let armor = item(
+        b"ARMO",
+        &base,
+        &[
+            field(b"DNAM", &1234i32.to_le_bytes()),
+            field(b"MODL", &link),
+        ]
+        .concat(),
+    );
+    assert!(
+        matches!(armor.details,ItemDetails::Armor{rating_hundredths:1234,armature,..} if armature==[Some(GLOBAL)])
+    );
+    let ammo = [
+        link,
+        2u32.to_le_bytes(),
+        3.5f32.to_le_bytes(),
+        u32::MAX.to_le_bytes(),
+    ]
+    .concat();
+    let a = item(b"AMMO", &ammo, &[]);
+    assert_eq!((a.value, a.weight), (i64::from(u32::MAX), None));
+    assert!(matches!(
+        a.details,
+        ItemDetails::Ammo {
+            damage: 3.5,
+            projectile: Some(GLOBAL),
+            flags: 2
+        }
+    ));
+    assert_eq!(
+        item(
+            b"AMMO",
+            &[ammo, 2.5f32.to_le_bytes().to_vec()].concat(),
+            &[]
+        )
+        .weight,
+        Some(2.5)
+    );
+    assert!(matches!(
+        item(b"MISC", &base, &[]).details,
+        ItemDetails::Misc
+    ));
+    let effect = [
+        field(b"EFID", &link),
+        field(
+            b"EFIT",
+            &[0.5f32.to_le_bytes(), 3u32.to_le_bytes(), 7u32.to_le_bytes()].concat(),
+        ),
+    ]
+    .concat();
+    let en = [
+        (-7i32).to_le_bytes(),
+        2u32.to_le_bytes(),
+        link,
+        0.3f32.to_le_bytes(),
+        link,
+    ]
+    .concat();
+    let p = item(
+        b"ALCH",
+        &2.5f32.to_le_bytes(),
+        &[field(b"ENIT", &en), effect.clone()].concat(),
+    );
+    assert_eq!((p.value, p.weight), (-7, Some(2.5)));
+    assert_eq!(
+        p.effects,
+        [ItemEffect {
+            subrecord: 2,
+            effect: Some(GLOBAL),
+            magnitude: 0.5,
+            area: 3,
+            duration: 7
+        }]
+    );
+    assert!(matches!(
+        p.details,
+        ItemDetails::Ingestible {
+            addiction: Some(GLOBAL),
+            consume_sound: Some(GLOBAL),
+            ..
+        }
+    ));
+    let ing = item(
+        b"INGR",
+        &base,
+        &[field(b"ENIT", &en[..8]), effect.clone()].concat(),
+    );
+    assert!(matches!(
+        ing.details,
+        ItemDetails::Ingredient {
+            effect_value: -7,
+            flags: 2
+        }
+    ));
+    assert_eq!(ing.value, 43);
+    for (flag, teaches) in [
+        (0, Teaches::Nothing),
+        (1, Teaches::Skill(RAW as i32)),
+        (4, Teaches::Spell(Some(GLOBAL))),
+    ] {
+        let book = item(
+            b"BOOK",
+            &[&[flag, 255, 0, 0][..], &link, &base].concat(),
+            &field(b"DESC", &link),
+        );
+        let ItemDetails::Book {
+            teaches: t,
+            kind,
+            flags,
+            text,
+            ..
+        } = book.details
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (t, kind, flags, text),
+            (
+                teaches,
+                255,
+                flag,
+                Some(Text::Localized {
+                    contributor: 1,
+                    id: RAW
+                })
+            )
+        );
+    }
+    let mut spell = [0; 36];
+    spell[32..].copy_from_slice(&link);
+    let scroll = item(b"SCRL", &base, &[field(b"SPIT", &spell), effect].concat());
+    assert!(matches!(
+        scroll.details,
+        ItemDetails::Scroll {
+            half_cost_perk: Some(GLOBAL),
+            ..
+        }
+    ));
+    assert_eq!(scroll.effects[0].duration, 7);
+    let gem = item(
+        b"SLGM",
+        &base,
+        &[
+            field(b"SOUL", &[2]),
+            field(b"SLCP", &[5]),
+            field(b"NAM0", &link),
+        ]
+        .concat(),
+    );
+    assert!(matches!(
+        gem.details,
+        ItemDetails::SoulGem {
+            soul: 2,
+            capacity: 5,
+            linked_gem: Some(GLOBAL),
+            ..
+        }
+    ));
+}
+#[test]
 fn short_fields_inconsistent_counts_and_partial_tails_fail() {
     for b in [
         field(b"LVLO", &[0; 11]),
