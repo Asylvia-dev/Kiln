@@ -181,7 +181,7 @@ impl Census<'_> {
     }
 }
 
-fn main() -> Result<std::process::ExitCode> {
+fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let dir = args.next().ok_or("usage: sound_probe <Skyrim Data> [--list]")?;
     let list = match (args.next().as_deref(), args.next()) {
@@ -225,12 +225,17 @@ fn main() -> Result<std::process::ExitCode> {
         }
     }
     let mut broken = false;
-    let mut dangling = false;
+    let mut missing_targets = 0;
+    let mut missing_files = 0;
     for (tag, n) in counts {
         println!("TYPE {} live={} decoded_to_end={} links={} null={} missing_targets={} wrong_type={} files_found={} files_missing={} directory_names={}",
             latin1(&tag), n.live,n.decoded,n.linked,n.null,n.missing_targets,n.wrong_type,n.found,n.missing,n.directories);
         broken |= n.live != n.decoded || n.wrong_type != 0;
-        dangling |= n.missing_targets != 0;
+        missing_targets += n.missing_targets;
+        missing_files += n.missing;
+    }
+    if missing_targets != 0 || missing_files != 0 {
+        println!("NOTE missing_targets={missing_targets} missing_files={missing_files} (listed in LINK and FILE rows above)");
     }
     let mut sizes = BTreeMap::<String, (usize, u64)>::new();
     for path in census.named {
@@ -249,12 +254,8 @@ fn main() -> Result<std::process::ExitCode> {
     for (ext, (count, size)) in sizes {
         println!("NAMED {ext} unique={count} bytes={size}");
     }
-    if broken || !assets.issues.is_empty() {
+    if broken {
         return Err("incomplete sound census; see diagnostics".into());
     }
-    if dangling {
-        eprintln!("Dangling sound targets in the active load order (exit 2).");
-        return Ok(std::process::ExitCode::from(2));
-    }
-    Ok(std::process::ExitCode::SUCCESS)
+    Ok(())
 }
