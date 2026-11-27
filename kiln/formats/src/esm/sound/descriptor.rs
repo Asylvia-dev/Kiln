@@ -1,0 +1,157 @@
+use super::{Field, RawField, Result};
+
+/// xEdit wbDefinitionsTES5.pas, SNDR. Attenuation is stored in hundredths of a dB.
+#[derive(Debug, Default)]
+pub struct Descriptor {
+    pub kind: Option<u32>,
+    pub category: Option<u32>,
+    pub alternate_for: Option<u32>,
+    pub output_model: Option<u32>,
+    pub files: Vec<String>,
+    pub playback: Option<Playback>,
+    pub levels: Option<Levels>,
+    pub conditions: Vec<RawField>,
+    pub localized_string: Option<Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub struct Playback {
+    /// 0 none, 8 loop, 16 fast envelope, 32 slow envelope.
+    pub looping: u8,
+    pub rumble: u8,
+    pub unknown: [u8; 2],
+}
+
+#[derive(Debug)]
+pub struct Levels {
+    pub frequency_shift_percent: i8,
+    pub frequency_variance_percent: i8,
+    pub priority: u8,
+    pub variance_db: u8,
+    pub attenuation_hundredths_db: u16,
+}
+
+impl Descriptor {
+    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+        match &f.tag {
+            b"CNAM" => self.kind = Some(f.uint()?),
+            b"GNAM" => self.category = Some(f.link()?),
+            b"SNAM" => self.alternate_for = Some(f.link()?),
+            b"ONAM" => self.output_model = Some(f.link()?),
+            b"ANAM" => self.files.push(f.text()?),
+            b"FNAM" => self.localized_string = Some(f.bytes.to_vec()),
+            b"CTDA" | b"CIS1" | b"CIS2" => self.conditions.push(f.raw()),
+            b"LNAM" => {
+                let &[a, looping, b, rumble] = f.fixed()?;
+                self.playback = Some(Playback { looping, rumble, unknown: [a, b] });
+            }
+            b"BNAM" => {
+                let &[shift, spread, priority, variance_db, lo, hi] = f.fixed()?;
+                self.levels = Some(Levels { frequency_shift_percent: shift as i8,
+                    frequency_variance_percent: spread as i8, priority, variance_db,
+                    attenuation_hundredths_db: u16::from_le_bytes([lo, hi]) });
+            }
+            _ => return f.unknown(),
+        }
+        Ok(())
+    }
+}
+
+/// xEdit wbDefinitionsTES5.pas, SOUN. Some markers retain an old FNAM pathname and SNDD.
+#[derive(Debug, Default)]
+pub struct Marker {
+    pub descriptor: Option<u32>,
+    pub bounds: Option<[i16; 6]>,
+    pub legacy_file: Option<String>,
+    pub legacy_data: Option<Vec<u8>>,
+}
+
+impl Field<'_> {
+    pub(super) fn bounds(&self) -> Result<[i16; 6]> {
+        let bytes = self.fixed::<12>()?;
+        Ok(std::array::from_fn(|i| i16::from_le_bytes([bytes[2*i], bytes[2*i+1]])))
+    }
+}
+
+impl Marker {
+    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+        match &f.tag {
+            b"SDSC" => self.descriptor = Some(f.link()?),
+            b"OBND" => self.bounds = Some(f.bounds()?),
+            b"FNAM" => self.legacy_file = Some(f.text()?),
+            b"SNDD" => self.legacy_data = Some(f.bytes.to_vec()),
+            _ => return f.unknown(),
+        }
+        Ok(())
+    }
+}
+
+/// xEdit wbDefinitionsTES5.pas, SOPM. Each input channel routes to L/R/C/LFE/RL/RR/BL/BR.
+#[derive(Debug, Default)]
+pub struct OutputModel {
+    pub flags: Option<u8>,
+    pub reverb_send_percent: Option<u8>,
+    pub kind: Option<u32>,
+    pub routing: Option<[[u8; 8]; 3]>,
+    pub attenuation: Option<Attenuation>,
+    pub legacy_data: Vec<RawField>,
+}
+
+#[derive(Debug)]
+pub struct Attenuation {
+    pub min_distance: f32,
+    pub max_distance: f32,
+    pub curve: [u8; 5],
+}
+
+impl OutputModel {
+    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+        match &f.tag {
+            b"NAM1" => {
+                let &[flags, _, _, send] = f.fixed()?;
+                self.flags = Some(flags);
+                self.reverb_send_percent = Some(send);
+            }
+            b"MNAM" => self.kind = Some(f.uint()?),
+            b"ONAM" => {
+                let bytes = f.fixed::<24>()?;
+                self.routing = Some(std::array::from_fn(|i| bytes[i*8..i*8+8].try_into().unwrap()));
+            }
+            b"ANAM" => {
+                let bytes = f.fixed::<20>()?;
+                self.attenuation = Some(Attenuation {
+                    min_distance: f32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+                    max_distance: f32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+                    curve: bytes[12..17].try_into().unwrap(),
+                });
+            }
+            b"CNAM" | b"SNAM" | b"FNAM" => self.legacy_data.push(f.raw()),
+            _ => return f.unknown(),
+        }
+        Ok(())
+    }
+}
+
+/// xEdit wbDefinitionsTES5.pas, SNCT. The two volume fractions have denominator 65535.
+#[derive(Debug, Default)]
+pub struct Category {
+    pub name_bytes: Option<Vec<u8>>,
+    pub flags: Option<u32>,
+    pub parent: Option<u32>,
+    pub volume: Option<u16>,
+    pub menu_value: Option<u16>,
+}
+
+impl Category {
+    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+        match &f.tag {
+            b"FULL" => self.name_bytes = Some(f.bytes.to_vec()),
+            b"FNAM" => self.flags = Some(f.uint()?),
+            b"PNAM" => self.parent = Some(f.link()?),
+            b"VNAM" => self.volume = Some(f.word()?),
+            b"UNAM" => self.menu_value = Some(f.word()?),
+            _ => return f.unknown(),
+        }
+        Ok(())
+    }
+}

@@ -1,1 +1,86 @@
-//! Sound records: descriptors, markers, output models, categories, music, acoustic spaces, reverbs and regions. Owned by the sound lane.
+//! Skyrim SE sound records in the active load order. All links are session-global FormIDs.
+//! A scalar link is absent (None), explicitly null (Some(0)), or a resolved ID.
+//! Layouts follow the named records in [xEdit's TES5 definitions](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.x/Core/wbDefinitionsTES5.pas).
+use super::{merged_records::checked_subrecords, EsmError, MergedIndex, MergedRecord, REC_DELETED};
+use crate::bin::latin1;
+
+mod descriptor;
+pub use descriptor::*;
+
+type Result<T> = std::result::Result<T, EsmError>;
+
+/// An opaque subrecord, including the tag for condition string parameters.
+#[derive(Debug, PartialEq)]
+pub struct RawField {
+    pub tag: [u8; 4],
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum SoundData {
+    Descriptor(Descriptor),
+    Marker(Marker),
+    Output(OutputModel),
+    Category(Category),
+}
+
+#[derive(Debug)]
+pub struct SoundRecord {
+    pub editor_id: Option<String>,
+    pub data: SoundData,
+}
+
+impl SoundRecord {
+    /// Read one winning live record. The entire subrecord stream must be well framed.
+    pub fn read(index: &MergedIndex, id: u32) -> Result<Self> {
+        let record = index.get(id).filter(|r| r.header.flags & REC_DELETED == 0)
+            .ok_or_else(|| EsmError(format!("missing live sound record {id:08X}")))?;
+        let mut data = match &record.header.tag {
+            b"SNDR" => SoundData::Descriptor(Descriptor::default()),
+            b"SOUN" => SoundData::Marker(Marker::default()),
+            b"SOPM" => SoundData::Output(OutputModel::default()),
+            b"SNCT" => SoundData::Category(Category::default()),
+            tag => return Err(EsmError(format!("unsupported sound record {}", latin1(tag)))),
+        };
+        let mut editor_id = None;
+        let payload = index.data(record)?;
+        for (tag, bytes) in checked_subrecords(&payload)? {
+            let f = Field { tag, bytes, index, record };
+            if tag == *b"EDID" {
+                editor_id = Some(f.text()?);
+                continue;
+            }
+            let result = match &mut data {
+                SoundData::Descriptor(v) => v.field(&f),
+                SoundData::Marker(v) => v.field(&f),
+                SoundData::Output(v) => v.field(&f),
+                SoundData::Category(v) => v.field(&f),
+            };
+            result.map_err(|e| EsmError(format!("{} {id:08X} {}: {e}", latin1(&record.header.tag), latin1(&tag))))?;
+        }
+        Ok(Self { editor_id, data })
+    }
+}
+
+struct Field<'a> {
+    tag: [u8; 4],
+    bytes: &'a [u8],
+    index: &'a MergedIndex,
+    record: &'a MergedRecord,
+}
+
+impl Field<'_> {
+    fn fixed<const N: usize>(&self) -> Result<&[u8; N]> {
+        self.bytes.try_into().map_err(|_| EsmError(format!("expected {N} bytes, got {}", self.bytes.len())))
+    }
+    fn word(&self) -> Result<u16> { Ok(u16::from_le_bytes(*self.fixed()?)) }
+    fn uint(&self) -> Result<u32> { Ok(u32::from_le_bytes(*self.fixed()?)) }
+    fn link(&self) -> Result<u32> { self.index.link(self.record, self.uint()?) }
+    fn text(&self) -> Result<String> {
+        let s = self.bytes.strip_suffix(&[0]).ok_or_else(|| EsmError("unterminated string".into()))?;
+        if s.contains(&0) { return Err(EsmError("embedded NUL in string".into())); }
+        Ok(latin1(s))
+    }
+    fn raw(&self) -> RawField { RawField { tag: self.tag, bytes: self.bytes.to_vec() } }
+    fn unknown(&self) -> Result<()> { Err(EsmError("unrecognized sound field".into())) }
+}
