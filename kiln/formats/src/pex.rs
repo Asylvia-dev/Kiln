@@ -192,3 +192,5 @@ impl Object {
 
 mod instruction;
 pub use instruction::{Arguments, Instruction, OperandRole};
+mod read;
+pub use read::Error;

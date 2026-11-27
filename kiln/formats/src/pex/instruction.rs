@@ -1,4 +1,4 @@
-use super::{StringId, Value};
+use super::{read::{Reader, Result}, Error, StringId, Value};
 
 #[derive(Debug, PartialEq)]
 pub struct Arguments {
@@ -18,24 +18,29 @@ pub enum OperandRole {
 }
 
 trait Operand {
+    fn read(r: &mut Reader<'_>) -> Result<Self> where Self: Sized;
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value));
 }
 impl Operand for Value {
+    fn read(r: &mut Reader<'_>) -> Result<Self> { r.value() }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::Variable, *self);
     }
 }
 impl Operand for StringId {
+    fn read(r: &mut Reader<'_>) -> Result<Self> { r.symbol() }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::Symbol, Value::Identifier(*self));
     }
 }
 impl Operand for i32 {
+    fn read(r: &mut Reader<'_>) -> Result<Self> { r.integer() }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::JumpOffset, Value::Integer(*self));
     }
 }
 impl Operand for Arguments {
+    fn read(r: &mut Reader<'_>) -> Result<Self> { r.arguments() }
     fn visit(&self, f: &mut impl FnMut(OperandRole, Value)) {
         f(OperandRole::ArgumentCount, Value::Integer(self.count));
         for value in &self.values {
@@ -53,6 +58,13 @@ macro_rules! instructions {
             $( $variant { $( $field: $ty ),* } ),*
         }
         impl Instruction {
+            pub(super) fn read(r: &mut Reader<'_>) -> Result<Self> {
+                let at = r.at();
+                Ok(match r.byte()? {
+                    $( $code => Self::$variant { $( $field: <$ty as Operand>::read(r)? ),* } ),*,
+                    op => return Err(Error(format!("unknown opcode {op} at byte {at}"))),
+                })
+            }
             pub const MNEMONICS: &'static [&'static str] = &[$(stringify!($mnemonic)),*];
 
             pub fn opcode(&self) -> u8 {
