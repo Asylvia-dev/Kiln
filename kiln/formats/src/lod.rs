@@ -26,7 +26,7 @@ pub struct TreeRef {
 
 pub fn tree_types(b: &[u8]) -> R<Vec<TreeType>> {
     let mut c = Cur::new(b);
-    let n = c.u32()? as usize;
+    let n = c.u32_count(32)?;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
         let index = c.u32()?;
@@ -41,11 +41,11 @@ pub fn tree_types(b: &[u8]) -> R<Vec<TreeType>> {
 /// The trees of one block. Errors unless the counts account for every byte.
 pub fn tree_refs(b: &[u8]) -> R<Vec<TreeRef>> {
     let mut c = Cur::new(b);
-    let types = c.u32()?;
+    let types = c.u32_count(8)?;
     let mut out = Vec::new();
     for _ in 0..types {
         let kind = c.u32()?;
-        let n = c.u32()?;
+        let n = c.u32_count(32)?;
         for _ in 0..n {
             let pos = c.vec3()?;
             let (rot, scale) = (c.f32()?, c.f32()?);
