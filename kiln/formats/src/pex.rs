@@ -190,5 +190,5 @@ impl Object {
     }
 }
 
-#[derive(Debug)]
-pub enum Instruction {}
+mod instruction;
+pub use instruction::{Arguments, Instruction, OperandRole};
