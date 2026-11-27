@@ -124,12 +124,12 @@ impl Plugin {
     }
 
     pub fn record_data(&self, h: &RecHeader) -> Result<Cow<'_, [u8]>, EsmError> {
-        decode_record(h, &self.data[h.data_start()..h.end()])
+        decode_record(h.flags, &self.data[h.data_start()..h.end()], format_args!("record {:08x}", h.form))
     }
 }
 
-fn decode_record<'a>(h: &RecHeader, raw: &'a [u8]) -> Result<Cow<'a, [u8]>, EsmError> {
-    if h.flags & REC_COMPRESSED == 0 {
+fn decode_record<'a>(flags: u32, raw: &'a [u8], record: impl std::fmt::Display) -> Result<Cow<'a, [u8]>, EsmError> {
+    if flags & REC_COMPRESSED == 0 {
         return Ok(Cow::Borrowed(raw));
     }
     if raw.len() < 4 {
@@ -139,7 +139,7 @@ fn decode_record<'a>(h: &RecHeader, raw: &'a [u8]) -> Result<Cow<'a, [u8]>, EsmE
     let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&raw[4..], n)
         .map_err(|e| EsmError(format!("zlib: {:?}", e.status)))?;
     if out.len() != n {
-        return err(format!("record {:08x}: inflated {} bytes, expected {n}", h.form, out.len()));
+        return err(format!("{record}: inflated {} bytes, expected {n}", out.len()));
     }
     Ok(Cow::Owned(out))
 }

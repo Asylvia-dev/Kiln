@@ -41,7 +41,7 @@ fn payload<'a>(file: &'a Plugin, h: &RecHeader) -> Result<Cow<'a, [u8]>, EsmErro
     {
         return Err(EsmError("record exceeds 256 MiB".into()));
     }
-    decode_record(h, raw)
+    decode_record(h.flags, raw, "record")
 }
 
 pub(super) fn checked_subrecords(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, EsmError> {

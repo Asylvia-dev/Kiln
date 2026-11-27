@@ -2,7 +2,7 @@
 //! Layouts follow Mutagen.Bethesda.Skyrim's Spell, Effect, MagicEffect and Projectile schemas.
 
 use crate::bin::{latin1, Cur};
-use crate::esm::{subrecords, EsmError, Item, Plugin, MergedIndex, RecHeader, G_TOP, REC_DELETED, REC_IGNORED};
+use crate::esm::{subrecords, EsmError, Item, Plugin, MergedIndex, G_TOP, REC_DELETED, REC_IGNORED};
 use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq)]
@@ -71,7 +71,8 @@ impl MagicRecords {
             Item::Group { kind: G_TOP, label, .. } => matches!(&label, b"SPEL" | b"MGEF" | b"PROJ"),
             Item::Record(h) if matches!(&h.tag, b"SPEL" | b"MGEF" | b"PROJ")
                 && h.flags & (REC_DELETED | REC_IGNORED) == 0 && result.is_ok() => {
-                result = plugin.record_data(&h).and_then(|data| records.read_one(h.form, h, &data, Ok));
+                result = plugin.record_data(&h).and_then(|data| records.read_one(h.form, &h.tag, &data, Ok)
+                    .map_err(|e| EsmError(format!("{} {:08x}: {e}", latin1(&h.tag), h.form))));
                 false
             }
             _ => false,
@@ -84,23 +85,27 @@ impl MagicRecords {
         let mut records = Self::default();
         for (id, rec) in index.records() {
             if matches!(&rec.header.tag, b"SPEL" | b"MGEF" | b"PROJ") && rec.header.flags & REC_DELETED == 0 {
-                records.read_one(id, rec.header, &index.data(rec)?, |raw| index.link(rec, raw))?;
+                let tag = &rec.header.tag;
+                index.data(rec).and_then(|data| records.read_one(id, tag, &data, |raw| index.link(rec, raw)))
+                    .map_err(|e| {
+                        let supplier = &index.order().plugins()[rec.contributor].header.name;
+                        EsmError(format!("{supplier} {} {id:08x}: {e}", latin1(tag)))
+                    })?;
             }
         }
         Ok(records)
     }
 
-    fn read_one(&mut self, id: u32, h: RecHeader, data: &[u8],
+    fn read_one(&mut self, id: u32, tag: &[u8; 4], data: &[u8],
         link: impl Fn(u32) -> Result<u32, EsmError>,
     ) -> Result<(), EsmError> {
         let subs = subrecords(data);
         let field = |tag: &[u8; 4]| subs.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
-        let bad = |why: &str| EsmError(format!("{} {:08x}: {why}", latin1(&h.tag), h.form));
         let editor_id = latin1(field(b"EDID").unwrap_or_default());
-        let tag = if &h.tag == b"SPEL" { b"SPIT" } else { b"DATA" };
-        let mut c = Cur::new(field(tag).ok_or_else(|| bad("missing record data"))?);
+        let data_tag = if tag == b"SPEL" { b"SPIT" } else { b"DATA" };
+        let mut c = Cur::new(field(data_tag).ok_or_else(|| EsmError("missing record data".into()))?);
         let read = || -> Result<(), Box<dyn std::error::Error>> {
-            match &h.tag {
+            match tag {
                 b"SPEL" => {
                     let mut spell = Spell {
                         editor_id, stored_cost: c.u32()?, flags: c.u32()?, spell_type: c.u32()?,
@@ -160,6 +165,6 @@ impl MagicRecords {
             }
             Ok(())
         };
-        read().map_err(|e| bad(&e.to_string()))
+        read().map_err(|e| EsmError(e.to_string()))
     }
 }

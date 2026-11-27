@@ -48,8 +48,8 @@ fn words(values: &[u32]) -> Vec<u8> {
 fn patched(profile: &Profile, game: &[u8], small: &[u8], late: &[u8]) -> MergedIndex {
     profile.plugin("Skyrim.esm", 1, &[], game);
     profile.plugin("Small.esl", 0x201, &["Skyrim.esm"], small);
-    // Late's slot 0 is the light master; its slot 1 is Skyrim.
-    profile.plugin("Late.esp", 0, &["Small.esl", "Skyrim.esm"], late);
+    // Late's slots are Small, Skyrim and self. Its HEDR reserves low IDs for Skyrim.
+    profile.plugin_version("Late.esp", 1.70, 0, &["Small.esl", "Skyrim.esm"], late);
     let index = MergedIndex::build(&profile.order("*Small.esl\n*Late.esp")).unwrap();
     assert!(index.issues.is_empty(), "{:?}", index.issues);
     index
@@ -58,7 +58,14 @@ fn patched(profile: &Profile, game: &[u8], small: &[u8], late: &[u8]) -> MergedI
 #[test]
 fn winning_spell_follows_its_effect_projectile_and_art() {
     let profile = Profile::new();
-    let spell = |effect| [field(b"SPIT", &[0; 24]), field(b"EFID", &words(&[effect])), field(b"EFIT", &[0; 12])].concat();
+    let spell = |effects: &[u32]| {
+        let mut fields = field(b"SPIT", &[0; 24]);
+        for &effect in effects {
+            fields.extend(field(b"EFID", &words(&[effect])));
+            fields.extend(field(b"EFIT", &[0; 12]));
+        }
+        fields
+    };
     let effect = |ids: [u32; 4]| {
         let mut data = [0; 100];
         data[72..80].copy_from_slice(&words(&ids[..2]));
@@ -71,12 +78,19 @@ fn winning_spell_follows_its_effect_projectile_and_art() {
         record(b"EXPL", 0, slot | 0x803, &field(b"MODL", path)),
         record(b"ARTO", 0, slot | 0x804, &field(b"MODL", path)),
     ].concat();
-    let index = patched(&profile, &record(b"SPEL", 0, 0x800, &spell(0)),
+    let index = patched(&profile, &[
+        record(b"SPEL", 0, 0x800, &spell(&[0])), record(b"MGEF", 0, 0x731, &effect([0; 4])),
+    ].concat(),
         &records(0x0100_0000, b"old.nif"), &[
-            record(b"SPEL", 0, 0x0100_0800, &spell(0x801)), records(0, b"new.nif"),
+            record(b"SPEL", 0, 0x0100_0800, &spell(&[0x801, 0x0200_0731, 0x0200_0806])),
+            record(b"MGEF", 0, 0x0200_0806, &effect([0; 4])), records(0, b"new.nif"),
             record(b"ARTO", REC_DELETED, 0x805, &[]),
         ].concat());
     let magic = MagicRecords::read_merged(&index).unwrap();
+    let effects = &magic.spells[&0x800].effects;
+    let added = index.order().form("Late.esp", 0x806).unwrap().global;
+    assert_eq!((effects[1].effect, effects[2].effect), (0x731, added));
+    assert!(magic.effects.contains_key(&0x731) && magic.effects.contains_key(&added));
     let id = magic.spells[&0x800].effects[0].effect;
     assert_eq!(id, 0xfe00_0801);
     let effect = &magic.effects[&id];
@@ -86,6 +100,26 @@ fn winning_spell_follows_its_effect_projectile_and_art() {
         assert_eq!(index.art_model(id).unwrap().as_deref(), Some("new.nif"));
     }
     assert!(index.art_model(0xfe00_0805).unwrap().is_none());
+}
+
+#[test]
+fn malformed_magic_winner_reports_its_supplier_and_global_id() {
+    use kiln_formats::esm::REC_COMPRESSED;
+    let profile = Profile::new();
+    profile.plugin("Skyrim.esm", 1, &[], &[]);
+    profile.plugin("Small.esl", 0x201, &["Skyrim.esm"], &record(b"SPEL", 0, 0x0100_0800, &[]));
+    let mut compressed = 2u32.to_le_bytes().to_vec(); // advertises two bytes but inflates to one
+    compressed.extend(miniz_oxide::deflate::compress_to_vec_zlib(&[0], 1));
+    for (flags, payload, cause) in [(0, &[][..], "missing record data"), (REC_COMPRESSED, &compressed, "inflated")] {
+        let winner = record(b"SPEL", flags, 0x0100_0800, payload);
+        profile.plugin("Late.esp", 0, &["Skyrim.esm", "Small.esl"], &winner);
+        let index = MergedIndex::build(&profile.order("*Small.esl\n*Late.esp")).unwrap();
+        let error = MagicRecords::read_merged(&index).err().expect("malformed spell").0;
+        assert!(error.contains("Late.esp SPEL fe000800") && error.contains(cause), "{error}");
+        assert!(!error.contains("01000800"), "{error}");
+        let single = MagicRecords::read(&index.plugin("Late.esp").unwrap()).err().expect("malformed spell").0;
+        assert!(single.contains("01000800") && single.contains(cause), "{single}");
+    }
 }
 
 fn nav_record(id: u32, world: u32, cell_or_grid: u32, target: u32) -> Vec<u8> {
@@ -123,6 +157,27 @@ fn merged_cell_and_range_return_the_same_relocated_navmesh() {
     assert_eq!(Navmesh::in_merged_range(&index, ..=0x820).unwrap(), cell[..1]);
 }
 
+#[test]
+fn old_navmesh_override_uses_the_game_world_and_a_mesh_added_by_its_supplier() {
+    let profile = Profile::new();
+    let game = [
+        record(b"WRLD", 0, 0x3c, &[]),
+        group(0x810, G_CELL_CHILDREN, &nav_record(0x820, 0, 0x810, 0x830)),
+    ].concat();
+    let late = group(0x0100_0810, G_CELL_CHILDREN, &[
+        nav_record(0x0100_0820, 0x0200_003c, 0, 0x0200_0832),
+        nav_record(0x0200_0832, 0, 0x0100_0810, 0x0100_0820),
+    ].concat());
+    let index = patched(&profile, &game, &[], &late);
+    let meshes = Navmesh::in_merged_cell(&index, 0x810).unwrap();
+    assert_eq!(meshes, Navmesh::in_merged_range(&index, ..).unwrap());
+    let added = index.order().form("Late.esp", 0x832).unwrap().global;
+    let mesh = meshes.iter().find(|m| m.form == 0x820).unwrap();
+    assert_eq!(mesh.parent, Parent::Grid { world: 0x3c, x: 0, y: 0 });
+    assert_eq!(mesh.links[0].mesh, added);
+    assert!(meshes.iter().any(|m| m.form == added));
+}
+
 // Minimal SSE furniture NIF with one enabled SIT slot, two units above its placement.
 fn chair_nif() -> Vec<u8> {
     let kind = b"BSFurnitureMarkerNode";
@@ -158,6 +213,7 @@ fn embry_follows_each_winning_record_and_uses_the_active_seat_asset() {
         record(b"WRLD", 0, 0x3c, &field(b"EDID", b"Tamriel")),
         group(0x3c, G_WORLD_CHILDREN, &record(b"CELL", 0, 0x811, &[])),
         record(b"NPC_", 0, 0x840, &[]),
+        record(b"FACT", 0, 0x71, &[]),
     ].concat();
     let small = [
         record(b"RACE", 0, 0x0100_0841, &[field(b"MNAM", &[]), field(b"ANAM", b"skeleton.nif")].concat()),
@@ -180,17 +236,18 @@ fn embry_follows_each_winning_record_and_uses_the_active_seat_asset() {
     let late = [
         group(0x0100_0810, G_CELL_CHILDREN, &[
             placed(b"ACHR", 0x0103_550c, 0x0100_0840, 0),
-            placed(b"REFR", 0x851, 0x845, 0x850), // faction-owned seat, also the package anchor
+            placed(b"REFR", 0x851, 0x845, 0x71), // game faction owns the seat, also the package anchor
             placed(b"REFR", 0x852, 0x848, 0x0100_0840), // NPC-owned idle
         ].concat()),
         record(b"NPC_", 0, 0x0100_0840, &[
             field(b"EDID", b"Embry"), field(b"ACBS", &words(&[0])), field(b"NAM7", &words(&[50f32.to_bits()])),
             field(b"RNAM", &words(&[0x841])), field(b"DOFT", &words(&[0x842])),
-            field(b"SNAM", &words(&[0x850, 1])), field(b"PKID", &words(&[0x846])), field(b"PKID", &words(&[0x84a])),
+            field(b"SNAM", &words(&[0x0200_0071, 1])), field(b"PKID", &words(&[0x846])),
+            field(b"PKID", &words(&[0x84a])), field(b"PKID", &words(&[0x0200_084b])),
         ].concat()),
         record(b"ARMA", 0, 0x844, &[field(b"RNAM", &words(&[0x841])), field(b"MOD2", b"wear.nif")].concat()),
         record(b"FURN", 0, 0x845, &[field(b"MODL", b"chair.nif"), field(b"FNPR", &[1, 0]), field(b"MNAM", &words(&[1]))].concat()),
-        pkg(0x846, 6), pkg(0x84a, 5), record(b"IDLE", 0, 0x849, &field(b"ENAM", b"new")),
+        pkg(0x846, 6), pkg(0x84a, 5), pkg(0x0200_084b, 6), record(b"IDLE", 0, 0x849, &field(b"ENAM", b"new")),
     ].concat();
     let index = patched(&profile, &game, &small, &late);
     let actor = resident::embry_merged(&index).unwrap();
@@ -201,6 +258,8 @@ fn embry_follows_each_winning_record_and_uses_the_active_seat_asset() {
     assert_eq!((chair.form, chair.anchor.form), (0xfe00_0846, 0xfe00_0851));
     assert_eq!(chair.interaction.unwrap().base, 0xfe00_0845);
     assert_eq!(actor.packages[1].idle_events, ["new"]);
+    let added = index.order().form("Late.esp", 0x84b).unwrap().global;
+    assert_eq!(actor.packages[2].form, added);
     let meshes = profile.0.join("Data/Meshes");
     std::fs::create_dir(&meshes).unwrap();
     std::fs::write(meshes.join("chair.nif"), chair_nif()).unwrap();
