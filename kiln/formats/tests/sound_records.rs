@@ -151,6 +151,47 @@ fn marker_and_output_preserve_routing_and_distance_curve() {
 }
 
 #[test]
+fn unknown_output_bytes_and_each_region_sound_header_tail_survive() {
+    let attenuation: Vec<u8> = (1..=20).collect();
+    let nam1 = [1, 42, 137, 9];
+    let region_header = [7, 0, 0, 0, 1, 2];
+    let tail = [0, 0xfe, 0x80, 0];
+    let ix = index(
+        &[
+            record(
+                b"SOPM",
+                0,
+                0x830,
+                &[field(b"NAM1", &nam1), field(b"ANAM", &attenuation)].concat(),
+            ),
+            record(
+                b"REGN",
+                0,
+                0x831,
+                &[
+                    field(b"RDAT", &[&region_header[..], &tail].concat()),
+                    field(b"RDAT", &region_header),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat(),
+    );
+    let SoundData::Output(o) = sound(&ix, 0x830) else {
+        panic!()
+    };
+    assert_eq!(o.unknown_nam1.unwrap(), nam1[1..3]);
+    let a = o.attenuation.unwrap();
+    assert_eq!(a.unknown_prefix, attenuation[..4]);
+    assert_eq!(a.unknown_tail, attenuation[17..]);
+    let SoundData::Region(r) = sound(&ix, 0x831) else {
+        panic!()
+    };
+    assert_eq!(r.entries[0].unknown_tail, tail);
+    assert!(r.entries[1].unknown_tail.is_empty());
+}
+
+#[test]
 fn errors_on_local_id_out_of_range_incomplete_field_or_trailing_byte() {
     let mut trailing = field(b"BNAM", &[0; 6]);
     trailing.push(0xff);

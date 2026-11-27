@@ -100,6 +100,7 @@ impl Marker {
 #[derive(Debug, Default)]
 pub struct OutputModel {
     pub flags: Option<u8>,
+    pub unknown_nam1: Option<[u8; 2]>,
     pub reverb_send_percent: Option<u8>,
     pub kind: Option<u32>,
     pub routing: Option<[[u8; 8]; 3]>,
@@ -109,9 +110,11 @@ pub struct OutputModel {
 
 #[derive(Debug)]
 pub struct Attenuation {
+    pub unknown_prefix: [u8; 4],
     pub min_distance: f32,
     pub max_distance: f32,
     pub curve: [u8; 5],
+    pub unknown_tail: [u8; 3],
 }
 
 impl OutputModel {
@@ -119,8 +122,9 @@ impl OutputModel {
         match &f.tag {
             b"NAM1" => {
                 if !f.repeated(self.flags.is_some()) {
-                    let &[flags, _, _, send] = f.fixed()?;
+                    let &[flags, a, b, send] = f.fixed()?;
                     self.flags = Some(flags);
+                    self.unknown_nam1 = Some([a, b]);
                     self.reverb_send_percent = Some(send);
                 }
             }
@@ -132,9 +136,11 @@ impl OutputModel {
             b"ANAM" => f.set(&mut self.attenuation, |f| {
                 let bytes = f.fixed::<20>()?;
                 Ok(Attenuation {
+                    unknown_prefix: bytes[..4].try_into().unwrap(),
                     min_distance: f32::from_le_bytes(bytes[4..8].try_into().unwrap()),
                     max_distance: f32::from_le_bytes(bytes[8..12].try_into().unwrap()),
                     curve: bytes[12..17].try_into().unwrap(),
+                    unknown_tail: bytes[17..].try_into().unwrap(),
                 })
             })?,
             b"CNAM" | b"SNAM" | b"FNAM" => {

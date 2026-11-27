@@ -81,6 +81,8 @@ pub struct RegionAudio {
 pub struct RegionSoundEntry {
     pub flags: u8,
     pub priority: u8,
+    /// All bytes following the six-byte sound RDAT header.
+    pub unknown_tail: Vec<u8>,
     pub music: Option<u32>,
     pub sounds: Vec<RegionSound>,
 }
@@ -104,6 +106,7 @@ impl RegionAudio {
                     self.entries.push(RegionSoundEntry {
                         flags: b[4],
                         priority: b[5],
+                        unknown_tail: f.bytes[6..].to_vec(),
                         music: None,
                         sounds: Vec::new(),
                     });
