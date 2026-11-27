@@ -2,6 +2,16 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Build the spine before more breadth, and pause the other provinces
+
+A whole-project review found the world layer general (any exterior cell, any interior, every walled city) and everything about actors, combat and game state built for one case: one bandit, one resident, the player's sword inside the bandit's physics world, only `Skyrim.esm` loaded, and a 2,450-line `main.rs` that every lane edits. The owner chose to fix that first: load order wired into the game, an actor runtime, one physics world per area, and `main.rs` split into game state and a mode registry.
+
+Morrowind, Oblivion and Hammerfell wait until that spine exists. The owner wants every province to end up in one world, and how they live together is decided when two regions actually run. Their checks moved from the per-merge gate to `tools/check.sh --provinces`, so a merge needs only the Skyrim SE install. Run the province checks before any work that touches `tes3`, `tes4` or the province scenes.
+
+## 2026-11-26 — Run swarms through one script and one short guide
+
+The first overnight swarm merged about a dozen lanes, and its costs were in the process: a marginal memory bound failed four merges that then went in on a rerun, the full gate ran in the lane and again on `master` after each merge, and advisor consultations were counted as if the count were quality. `tools/swarm.sh` now starts a lane in its own worktree, reports every lane in one line, gates a lane on the tree that will land and merges only that stamped tree. The coordinator's guide is the `swarm` skill (`.claude/skills/swarm/`), and the rules every lane works by are prepended to its brief. The coordinator's brief is a lane's approach consult and the coordinator's review of the diff is its consult before done, so a lane asks Fable again only when it departs from the brief or is stuck.
+
 ## 2026-11-26 — Measure road memory by live ownership at a drained return
 
 The road gate once saw a 936.3 MiB working-set increase while private commit grew 0.6 MiB. During a twelve-return soak, every drained return held 19,920 GPU buffers, 838 textures and 3,398.2 MiB of tracked world data. The Vulkan device held 79–84 backing allocations and Windows charged the process 5,881–6,211 MiB of GPU commit. The decoded cache held 379.5 MiB throughout. The Riverwood texture upgrade uploaded 1,247.2 MiB beside the live tile before the worker retired the spare.

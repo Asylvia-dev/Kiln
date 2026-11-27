@@ -24,6 +24,7 @@ Several chats work in this checkout at once.
 - Build with your own `CARGO_TARGET_DIR`, such as `$TEMP/kiln-target-<name>`.
 - Edit `DECISIONS.md` and `ENGINE.md` in small pieces, re-reading first. Never rewrite them whole.
 - Contracts and hand-over notes go in the shared notes folder your brief names.
+- A swarm runs through `tools/swarm.sh`. Its coordinator follows the `swarm` skill in `.claude/skills/swarm/`.
 
 ## Tools
 

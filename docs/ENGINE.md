@@ -59,7 +59,7 @@ WhiterunWorld uses the same door transition. Its exterior source shares the plug
 
 ## Installed TES3 and TES4 exterior checks
 
-The `tes3` and `tes4` modules in `kiln-formats` read the Steam base masters and matching mesh archives. The two probe examples print the edition, data directory, plugin, archive, placement, face counts and seam measurements. The full `tools/check.sh` uses `MORROWIND_DATA` and `OBLIVION_DATA` for alternate installs. Pass each probe its title's data directory.
+The `tes3` and `tes4` modules in `kiln-formats` read the Steam base masters and matching mesh archives. The two probe examples print the edition, data directory, plugin, archive, placement, face counts and seam measurements. `tools/check.sh --provinces` runs both titles' checks and uses `MORROWIND_DATA` and `OBLIVION_DATA` for alternate installs. Pass each probe its title's data directory.
 
 | App check | Asset source and landmark | Decoded neighbourhood |
 |---|---|---|
@@ -194,7 +194,7 @@ The window latches equipment, presses, releases and sword gestures until the nex
 
 | Command | What it proves |
 |---|---|
-| `tools/check.sh` | Runs tripwires, Rust tests, the install probe, `--walk`, `--road-crossing`, the whole road, the regional audits and `--body`. Pass `--quick` for tripwires and Rust tests only. |
+| `tools/check.sh` | The per-merge gate: tripwires, Rust tests, the Skyrim SE install probe, `--walk`, the interior, resident and Whiterun trips, `--road-crossing`, the whole road, the regional audits, magic, `--body` and `--gait`. Pass `--quick` for tripwires and Rust tests only, or `--provinces` for the paused Morrowind and Oblivion checks alone. |
 | `kiln/build.sh test` | core: determinism, movement, combat |
 | `kiln/build.sh run --release -p kiln-formats --example probe -- "<Data>"` | every archive indexes fully; `Skyrim.esm` walks to EOF; terrain seams match; meshes parse with no layout mismatch; every texture is found |
 | `kiln-app --walk` | on Riverwood's geometry: standing is stable, walking stays grounded, you can leave spawn, a wall stops you, the bridge deck holds you, walking under it keeps you under, jumps land, a mountainside sprint never sinks you into the terrain |

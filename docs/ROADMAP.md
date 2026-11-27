@@ -49,6 +49,8 @@ The [exterior guide](EXTERIORS.md) has the numbers.
 
 ## What that road unlocks
 
+**Order, set on 2026-11-26.** Before any of these grows, the engine gets its spine: load order in the game, an actor runtime, one physics world per area, and `main.rs` split into game state and modes. Morrowind, Oblivion and Hammerfell are paused until then (see the [decision log](DECISIONS.md)).
+
 These are proposed milestones. The two small reader experiments can start as soon as the road works, before the save format is settled. Full province work can follow the Skyrim milestones.
 
 | Milestone | First playable proof | What to expand after it passes |

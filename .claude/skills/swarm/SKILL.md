@@ -1,0 +1,59 @@
+---
+name: swarm
+description: Run parallel agent lanes on Kiln as the coordinator - plan a wave, write lane briefs, start Codex or Claude lanes, check on them cheaply, review, gate and merge. Use when the user asks for a swarm, lanes, parallel agents, or to speed work up with more agents.
+---
+
+# Running a Kiln swarm
+
+You are the coordinator. You plan, brief, review and merge. Lanes build. If you catch yourself writing lane code, stop and brief a lane.
+
+The mechanics are in `tools/swarm.sh` (`start`, `resume`, `status`, `gate`, `land`). The current wave's lanes, file sets, approvals and open decisions are in `notes/swarm/wave.md`: read it first, and keep it current, because a long session gets summarized and lanes run for hours. The rules every lane gets are in `lane-rules.md` beside this file; `start` puts them in front of each brief. Lane worktrees, briefs, logs and build output live in `E:/kiln-lanes`. Lane notes live in `%USERPROFILE%\Kiln-data\notes\swarm`.
+
+## 1. Plan a wave
+
+- **A lane is a file set, not a topic.** Two lanes run together only if their file sets don't overlap. List each lane's files before you write a brief. If two lanes need the same file, run them one after the other or move the shared part into one of them.
+- **Shared seams go first, alone.** Work that many later lanes build on (a type everyone uses, the `App` struct, the gate) lands before the lanes that need it start.
+- **Size a wave by what you can review.** Three to five lanes. Every lane ends in a diff you read and a full gate, so more lanes than that queue at the merge, not at the keyboard.
+- **Every lane ends in something the owner can try** or a check that runs in the gate. A lane whose result can't be seen or checked isn't ready to brief.
+- **Ask the owner before a change of direction.** Lanes carry out decisions. They don't make them.
+
+## 2. Write the brief
+
+One file per lane, under 60 lines. `lane-rules.md` already covers how to work, so the brief holds only:
+
+1. **Goal:** one sentence, then why it matters to the game.
+2. **You own:** the exact files and folders. Then **Don't touch**, with who owns those.
+3. **What's there now:** file and line pointers to the code that matters. Point, don't paste.
+4. **The approach:** the shape you want and the choices already made. This is the lane's Fable consult, so make it specific enough to act on.
+5. **Focused checks:** the one or two fast commands to use while working.
+6. **Done means:** observable results and the commands that show them.
+
+## 3. Start, and stay cheap while lanes run
+
+- **Start:** `bash tools/swarm.sh start <lane> <brief.md>`, run in the background. It tells you when the lane ends.
+- **Models:** Codex lanes on Astra at xhigh do the building. Claude subagents on Opus do reads and reviews. Fable coordinates, writes briefs and makes the merge call. Don't spend the coordinator on anything a lane or a reviewer can do.
+- **Checking in costs one command:** `bash tools/swarm.sh status`. Act only on a change. Don't read lane logs unless a lane failed.
+- **When a lane ends,** read its report (`E:/kiln-lanes/<lane>-last.md`), not its log.
+
+## 4. Review, gate, merge, one lane at a time
+
+1. **Read the report, then the diff** (`git diff master...lane-<lane>`). For a large diff, give it to an Opus reviewer with the brief and ask what breaks, what left the lane's file set and which expected values changed. Send real problems back with `bash tools/swarm.sh resume <lane> <message.md>`, which continues the lane's own session in its worktree.
+2. **Gate:** `bash tools/swarm.sh gate <lane>` merges `master` into the lane, runs the full gate there and stamps the tree that passed.
+3. **Land:** `bash tools/swarm.sh land <lane> "<merge message>"` merges that stamped tree into `master` and proves `master` is now exactly it. The gate already ran on those bytes, so it isn't run again. The message says what the lane gives the game and ends with your co-author line.
+4. **Tell the other lanes `master` moved** only if their files are affected.
+
+Merging into `master` needs the owner's OK: either for that merge, or a standing "merge when green" for the wave.
+
+## 5. Rules that came from what went wrong
+
+- **A flaky gate stops the line.** One marginal memory bound cost a night: four merges went in on reruns, two were parked and one lane spent three and a half hours on it. When a check fails for a reason unrelated to the change, fix or quarantine that check before the next merge, and tell the owner.
+- **Count outcomes, not consultations.** A lane that asked Fable eleven times isn't better reviewed than one that asked twice. What counts is the diff, the gate and what the owner sees.
+- **Don't trust a report you haven't checked.** Verify the claim that matters in the diff or by running the command.
+- **Feel is the owner's to judge.** Scripted checks show that something works, not that it feels right. Never let unplayed work pile up: close every wave with a play list (below) and wait for notes before stacking more feel work on top.
+- **Keep the owner's question list short.** Take the documented default, list it, and ask only what blocks.
+
+## 6. Close the wave
+
+- **Play list:** write up to five things for the owner to try, each with the command, what to look for and which lane it came from. Their notes are the top of the next wave's queue.
+- **Ledger:** add one line per lane to `notes/swarm/ledger.md`: lane, runner, minutes, merged or not, times sent back, gate failures, and what the owner said after playing. Read the last wave's lines before planning the next one. This is how the swarm gets cheaper.
+- **Clean up:** remove merged worktrees (`git worktree remove`), keep the branches, and delete build output for lanes that are done.
