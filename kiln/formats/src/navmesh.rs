@@ -159,8 +159,9 @@ impl Navmesh {
         }
         c.skip(8).map_err(e)?;
         let bounds = (c.vec3().map_err(e)?, c.vec3().map_err(e)?);
-        let mut cells = Vec::with_capacity((divisor * divisor) as usize);
-        for _ in 0..divisor * divisor {
+        let squares = c.check_count((divisor * divisor) as usize, 4).map_err(e)?;
+        let mut cells = Vec::with_capacity(squares);
+        for _ in 0..squares {
             let n = count(&mut c, 2, "grid triangles")?;
             let mut cell = Vec::with_capacity(n);
             for _ in 0..n {

@@ -1,7 +1,7 @@
 //! Spell ingredients and their delivery records, in Skyrim's native units.
 //! Layouts follow Mutagen.Bethesda.Skyrim's Spell, Effect, MagicEffect and Projectile schemas.
 
-use crate::bin::{latin1, Cur, Eof};
+use crate::bin::{latin1, Cur};
 use crate::esm::{subrecords, EsmError, Item, Plugin, RecHeader, G_TOP, REC_DELETED, REC_IGNORED};
 use std::collections::BTreeMap;
 
@@ -87,7 +87,7 @@ impl MagicRecords {
         let editor_id = latin1(field(b"EDID").unwrap_or_default());
         let tag = if &h.tag == b"SPEL" { b"SPIT" } else { b"DATA" };
         let mut c = Cur::new(field(tag).ok_or_else(|| bad("missing record data"))?);
-        let read = || -> Result<(), Eof> {
+        let read = || -> Result<(), Box<dyn std::error::Error>> {
             match &h.tag {
                 b"SPEL" => {
                     let mut spell = Spell {
@@ -103,14 +103,15 @@ impl MagicRecords {
                                 effect: effect_id.take().unwrap(), magnitude: e.f32()?, area_ft: e.u32()?,
                                 duration_s: e.u32()?, conditional: false,
                             }),
-                            b"EFID" | b"EFIT" => return Err(Eof(bytes.len())),
+                            b"EFID" => return Err("second EFID before EFIT".into()),
+                            b"EFIT" => return Err("EFIT without preceding EFID".into()),
                             b"CTDA" => {
                                 if let Some(last) = spell.effects.last_mut() { last.conditional = true; }
                             }
                             _ => {}
                         }
                     }
-                    if effect_id.is_some() { return Err(Eof(data.len())); }
+                    if effect_id.is_some() { return Err("missing EFIT after EFID".into()); }
                     self.spells.insert(h.form, spell);
                 }
                 b"MGEF" => {
