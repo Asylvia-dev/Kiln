@@ -18,8 +18,8 @@ pub(super) struct Tiles {
 }
 
 impl Tiles {
-    pub(super) fn load(ld: &mut Loader, ix: &esm::Index) -> Self {
-        let mut forms: Vec<_> = ix.ltex_txst.keys().copied().chain([0]).collect();
+    pub(super) fn load(ld: &mut Loader, ix: &esm::MergedIndex) -> Self {
+        let mut forms: Vec<_> = ix.ltex_txst().keys().copied().chain([0]).collect();
         forms.sort_unstable();
         forms.dedup();
         let mut ids = HashMap::new();

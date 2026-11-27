@@ -20,7 +20,7 @@ impl Stands {
         }
         if !files.visible(r) {
             self.hidden.insert(r.form);
-        } else if files.ix.base_tag.get(&r.base) == Some(b"TREE") {
+        } else if files.ix.base_tag().get(&r.base) == Some(b"TREE") {
             self.trees.entry(r.base).or_default().push((r.form, placement(r)));
         }
         true
@@ -29,9 +29,9 @@ impl Stands {
     pub(super) fn upload(&mut self, ld: &mut Loader, files: &WorldFiles) -> HashSet<u32> {
         let mut matched = HashSet::new();
         for (base, trees) in std::mem::take(&mut self.trees) {
-            let Some(model) = files.ix.models.get(&base) else { continue };
-            let snow = files.ix.dir_material.get(&base).and_then(|&(_, material)| {
-                files.ix.materials.get(&material).and_then(|m| Snow::from_mato(&m.data))
+            let Some(model) = files.ix.models().get(&base) else { continue };
+            let snow = files.ix.dir_material().get(&base).and_then(|&(_, material)| {
+                files.ix.materials().get(&material).and_then(|m| Snow::from_mato(&m.data))
             });
             let Some(shapes) = ld.model(model, false, true, true, snow, surf::TREE_STAND) else { continue };
             if shapes.is_empty() || shapes.iter().any(|&i| ld.parts[i].texture == 0) {
@@ -61,7 +61,7 @@ mod tests {
         let mut verified = 0;
         for card in cards {
             let Some(r) = refs.iter().find(|r| r.form == card.form && files.visible(r)) else { continue };
-            let model = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models[&r.base]));
+            let model = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models()[&r.base]));
             let mut shapes = HashSet::new();
             let mut atlas = false;
             let root = game_to_render().transform_point3(Vec3::from(card.pos));

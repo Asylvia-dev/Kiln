@@ -434,7 +434,7 @@ pub fn run_smoothness(arch: &kiln_formats::bsa::Archives, w: &crate::world::Worl
 /// Riverwood's navigation mesh, shared by every fighter the checks build.
 static NAV: std::sync::OnceLock<std::sync::Arc<crate::nav::Nav>> = std::sync::OnceLock::new();
 
-/// Every NAVM in Skyrim.esm read exactly, Riverwood's joined into one mesh, its heights checked
+/// Every winning NAVM read exactly, Riverwood's joined into one mesh, its heights checked
 /// against the terrain they lie on.
 fn nav_survey(data: &std::path::Path, w: &crate::world::WorldData, ground: &Collision) -> (Option<std::sync::Arc<crate::nav::Nav>>, bool) {
     let nav = match crate::nav::Nav::load(data, w.centre, 3) {
@@ -455,7 +455,7 @@ fn nav_survey(data: &std::path::Path, w: &crate::world::WorldData, ground: &Coll
     let median = diffs.get(diffs.len() / 2).copied().unwrap_or(f32::MAX);
     let near = diffs.iter().filter(|d| **d < 0.02).count() as f32 / diffs.len().max(1) as f32;
     let pass = nav.read > 15_000 && nav.broken <= 100 && nav.kept > 0 && near > 0.2;
-    println!("{} Skyrim's navigation meshes: {} NAVM records read exactly from the whole file in {:.1} s ({} edges in {} meshes name a neighbour that does not share them, left unjoined); around Riverwood {} meshes, {} triangles, {} links between them joined and {} dropped (not meeting their edge); {:.0}% of the vertices over terrain lie on it within 2 cm (the rest on floors, rocks and steps; median {:.2} m)", verdict(pass), nav.read, nav.seconds, nav.broken, nav.broken_meshes, nav.kept, m.tris.len(), nav.joined, nav.dropped, near * 100.0, median);
+    println!("{} Skyrim's navigation meshes: {} NAVM records read exactly from the active load order in {:.1} s ({} edges in {} meshes name a neighbour that does not share them, left unjoined); around Riverwood {} meshes, {} triangles, {} links between them joined and {} dropped (not meeting their edge); {:.0}% of the vertices over terrain lie on it within 2 cm (the rest on floors, rocks and steps; median {:.2} m)", verdict(pass), nav.read, nav.seconds, nav.broken, nav.broken_meshes, nav.kept, m.tris.len(), nav.joined, nav.dropped, near * 100.0, median);
     (Some(std::sync::Arc::new(nav)), pass)
 }
 
@@ -497,7 +497,7 @@ pub fn run(data: &std::path::Path, arch: &kiln_formats::bsa::Archives, w: &crate
     let t0 = std::time::Instant::now();
     // Both bodies walking and sprinting, drawn at render rate: nothing may jump between frames.
     let mut ok = run_smoothness(arch, w, ground, f0, yaw0, shot);
-    // Skyrim's own navigation meshes, read exactly from the whole file.
+    // Skyrim's own navigation meshes, read exactly from the active load order.
     let (nav, nav_ok) = nav_survey(data, w, ground);
     ok &= nav_ok;
     if let Some(n) = &nav { let _ = NAV.set(n.clone()); }

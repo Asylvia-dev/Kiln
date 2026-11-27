@@ -480,7 +480,7 @@ impl Game {
         let files = self.files.as_ref().ok_or("no city cell source")?;
         check(files.world_id() == CITY, "stream is reading the wrong worldspace")?;
         let mut terrain = BTreeMap::new();
-        for &(w, x, y) in files.index().cells.keys() {
+        for ((w, x, y), _) in files.index().cells() {
             if w == CITY {
                 let land = files
                     .source_land((x, y))?

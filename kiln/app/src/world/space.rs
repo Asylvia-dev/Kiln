@@ -9,10 +9,10 @@ pub(super) const NO_LOD_WATER: u8 = 0x08;
 pub(super) const NO_GRASS: u8 = 0x80;
 
 type Cell = (i32, i32);
-type Group = (usize, usize);
 
 pub(super) struct Landscape {
-    pub(super) groups: HashMap<Cell, Group>,
+    /// Grid coordinate to the CELL supplying its landscape, including inherited terrain.
+    pub(super) cells: HashMap<Cell, u32>,
     // Keys identify one vertex shared by up to four cells. Only child worlds
     // with inherited LAND need this index.
     edge_heights: HashMap<(i32, i32), f32>,
@@ -24,29 +24,17 @@ fn boundary() -> impl Iterator<Item = (usize, usize)> {
 }
 
 impl Landscape {
-    pub(super) fn read(ix: &esm::Index, plugin: &esm::Plugin, world: u32, inherited: Option<&Self>) -> Result<Self, esm::EsmError> {
-        let mut groups = HashMap::new();
+    pub(super) fn read(ix: &esm::MergedIndex, world: u32, inherited: Option<&Self>) -> Result<Self, esm::EsmError> {
+        let mut cells = HashMap::new();
         let mut child_grids = BTreeMap::new();
-        for (&(w, x, y), cell) in &ix.cells {
-            if w != world || cell.flags & (esm::REC_DELETED | esm::REC_IGNORED) != 0 { continue; }
+        for ((w, x, y), cell) in ix.cells() {
+            if w != world { continue; }
             let key = (x, y);
-            let mut local = false;
-            if let Some(group) = cell.children {
-                plugin.walk(group.0 + 24, group.1, &mut |item| {
-                    if let esm::Item::Record(h) = item {
-                        local |= h.tag == *b"LAND" && h.flags & (esm::REC_DELETED | esm::REC_IGNORED) == 0;
-                    }
-                    true
-                })?;
-                if local {
-                    groups.insert(key, group);
-                    if inherited.is_some() { child_grids.insert(key, group); }
-                }
-            }
-            if !local {
-                if let Some(group) = inherited.and_then(|land| land.groups.get(&key)) {
-                    groups.insert(key, *group);
-                }
+            if ix.children(cell.form).iter().any(|&id| ix.get(id).is_some_and(|r| r.header.tag == *b"LAND")) {
+                cells.insert(key, cell.form);
+                if inherited.is_some() { child_grids.insert(key, cell.form); }
+            } else if let Some(&source) = inherited.and_then(|land| land.cells.get(&key)) {
+                cells.insert(key, source);
             }
         }
         let mut edge_heights = HashMap::new();
@@ -55,9 +43,9 @@ impl Landscape {
             // The adjacent inherited grid still has Tamriel's height. Publish the
             // sculpted height to every copy, including a diagonal neighbor at corners.
             // Ordered cells also give a stable owner if two edits share a vertex.
-            for ((x, y), group) in child_grids {
-                let Some(child) = esm::Index::land(plugin, group)? else { continue };
-                let parent = parent.land(plugin, (x, y))?;
+            for ((x, y), cell) in child_grids {
+                let Some(child) = ix.land(cell)? else { continue };
+                let parent = parent.land(ix, (x, y))?;
                 for (i, j) in boundary() {
                     let h = child.heights[j * 33 + i];
                     if parent.as_ref().is_none_or(|p| p.heights[j * 33 + i] != h) {
@@ -66,12 +54,12 @@ impl Landscape {
                 }
             }
         }
-        Ok(Self { groups, edge_heights })
+        Ok(Self { cells, edge_heights })
     }
 
-    pub(super) fn land(&self, plugin: &esm::Plugin, (x, y): Cell) -> Result<Option<esm::Land>, esm::EsmError> {
-        let Some(&group) = self.groups.get(&(x, y)) else { return Ok(None) };
-        let mut land = esm::Index::land(plugin, group)?;
+    pub(super) fn land(&self, ix: &esm::MergedIndex, (x, y): Cell) -> Result<Option<esm::Land>, esm::EsmError> {
+        let Some(&cell) = self.cells.get(&(x, y)) else { return Ok(None) };
+        let mut land = ix.land(cell)?;
         if let Some(land) = land.as_mut().filter(|_| !self.edge_heights.is_empty()) {
             for (i, j) in boundary() {
                 if let Some(&h) = self.edge_heights.get(&(x * 32 + i as i32, y * 32 + j as i32)) {
@@ -85,18 +73,18 @@ impl Landscape {
 
 impl WorldFiles {
     pub(crate) fn child_world(self: &Arc<Self>, edid: &str) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
-        let &world = self.ix.world_by_edid.get(edid).ok_or_else(|| format!("missing worldspace {edid}"))?;
-        if self.ix.world_parent.get(&world) != Some(&self.world) {
+        let &world = self.ix.world_by_edid().get(edid).ok_or_else(|| format!("missing worldspace {edid}"))?;
+        if self.ix.world_parent().get(&world) != Some(&self.world) {
             return Err(format!("{edid} does not belong to the active parent worldspace").into());
         }
-        let flags = self.ix.world_parent_flags.get(&world).copied().unwrap_or(0);
+        let flags = self.ix.world_parent_flags().get(&world).copied().unwrap_or(0);
         if flags & USE_LOD == 0 {
             return Err(format!("{edid} needs its own distant asset set").into());
         }
         let inherited = (flags & USE_LAND != 0).then_some(&self.landscape);
-        let landscape = Landscape::read(&self.ix, &self.plugin, world, inherited)?;
+        let landscape = Landscape::read(&self.ix, world, inherited)?;
         let mut child = Self {
-            arch: self.arch.clone(), plugin: self.plugin.clone(), ix: self.ix.clone(), world,
+            arch: self.arch.clone(), ix: self.ix.clone(), world,
             parent: Some(self.clone()), landscape, city: Default::default(), persistent: Default::default(),
             persistent_ids: Default::default(), disabled: self.disabled.clone(), overrides: self.overrides.clone(),
             texture_cache: self.texture_cache.clone(),
@@ -106,8 +94,8 @@ impl WorldFiles {
     }
 
     pub(super) fn index_persistent(&mut self) -> Result<(), esm::EsmError> {
-        if let Some(&group) = self.ix.persistent.get(&self.world) {
-            for r in esm::Index::references(&self.plugin, group)? {
+        if let Some(&cell) = self.ix.persistent_cells.get(&self.world) {
+            for r in self.ix.placements(cell)? {
                 let key = ((r.pos[0] / 4096.0).floor() as i32, (r.pos[1] / 4096.0).floor() as i32);
                 if self.persistent_ids.insert(r.form) { self.persistent.entry(key).or_default().push(r); }
             }
@@ -115,7 +103,7 @@ impl WorldFiles {
         Ok(())
     }
 
-    pub(crate) fn has_land(&self, cell: Cell) -> bool { self.landscape.groups.contains_key(&cell) }
+    pub(crate) fn has_land(&self, cell: Cell) -> bool { self.landscape.cells.contains_key(&cell) }
 
     /// The renderer marks a published square ready for objects. In a child
     /// world every cell in that square must actually replace its parent's LOD.
@@ -133,18 +121,18 @@ impl WorldFiles {
 
     pub(crate) fn persistent_doors(&self) -> impl Iterator<Item = &esm::Reference> {
         self.persistent.values().flatten().filter(|r| {
-            r.teleport.is_some() && self.ix.base_tag.get(&r.base) == Some(b"DOOR") && self.visible(r)
+            r.teleport.is_some() && self.ix.base_tag().get(&r.base) == Some(b"DOOR") && self.visible(r)
         })
     }
 
-    pub(super) fn flags(&self) -> u8 { self.ix.world_flags.get(&self.world).copied().unwrap_or(0) }
+    pub(super) fn flags(&self) -> u8 { self.ix.world_flags().get(&self.world).copied().unwrap_or(0) }
 
     pub(super) fn default_water(&self) -> Option<f32> {
-        let flags = self.ix.world_parent_flags.get(&self.world).copied().unwrap_or(0);
+        let flags = self.ix.world_parent_flags().get(&self.world).copied().unwrap_or(0);
         if let Some(parent) = self.parent.as_ref().filter(|_| flags & USE_WATER != 0) {
             return parent.default_water();
         }
-        self.ix.world_water.get(&self.world).copied()
+        self.ix.world_water().get(&self.world).copied()
     }
 
     pub(super) fn lod_source(&self) -> &Self {
@@ -183,11 +171,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "checks the local Whiterun LAND overrides and water against Skyrim.esm"]
+    #[ignore = "checks the local Whiterun LAND overrides and water against the installed load order"]
     fn child_inherits_only_missing_land_and_preserves_its_water() {
         let parent = Arc::new(WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap());
         let city = parent.child_world("WhiterunWorld").unwrap();
-        assert!(Arc::ptr_eq(&parent.plugin, &city.plugin));
+        assert!(Arc::ptr_eq(&parent.ix, &city.ix));
         assert!(std::ptr::eq(city.lod_source(), parent.as_ref()));
         assert!(city.flags() & NO_GRASS != 0 && city.flags() & NO_LOD_WATER != 0);
         assert_eq!(city.default_water(), Some(-14000.0));
@@ -197,8 +185,8 @@ mod tests {
         let mut checked = 0;
         let mut inherited = 0;
         for (x, y) in city.land_cells() {
-            let cell = city.ix.cells[&(city.world, x, y)];
-            let raw = cell.children.and_then(|g| esm::Index::land(&city.plugin, g).unwrap());
+            let cell = city.ix.cell_at(city.world, x, y).unwrap();
+            let raw = city.ix.land(cell.form).unwrap();
             let expected = raw.unwrap_or_else(|| {
                 inherited += 1;
                 parent.source_land((x, y)).unwrap().expect("inherited parent LAND")

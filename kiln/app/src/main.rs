@@ -220,7 +220,7 @@ fn main() {
     let visits = if a.world.is_none() && ((live && !a.road_bench) || loaded.is_some()) {
         let f = files.as_ref().unwrap();
         let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
-        match interiors::Visits::open(f, &data, save) {
+        match interiors::Visits::open(f, save) {
             Ok(v) => Some(v),
             Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required place", e),
             Err(e) => { eprintln!("kiln: Skyrim interactions unavailable: {e}"); None }
@@ -672,7 +672,7 @@ impl ApplicationHandler for App {
         surface.configure(&gpu.device, &config);
         let files = self.game.files.clone();
         if let Some(files) = files.as_ref().filter(|_| self.game.replay.is_none()) {
-            match live_magic::LiveMagic::load(&mut gpu, files.plugin(), files.archives(), self.game.body.feet(1.0)) {
+            match live_magic::LiveMagic::load(&mut gpu, files.index(), files.archives(), self.game.body.feet(1.0)) {
                 Ok(magic) => self.game.magic = Some(magic),
                 Err(e) => { self.game.failure = Some(format!("load spell ingredients: {e}")); el.exit(); return; }
             }

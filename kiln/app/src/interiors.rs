@@ -1,4 +1,4 @@
-//! Resolve the playable doors once against Skyrim.esm. The XTEL on the door being
+//! Resolve the playable doors once against the installed records. The XTEL on the door being
 //! used owns the destination transform, in the other place's coordinate frame.
 mod play;
 mod avatar;
@@ -11,7 +11,6 @@ use glam::Vec3;
 use kiln_formats::esm::{self, Reference};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
-use std::path::Path;
 use std::sync::Arc;
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -38,17 +37,16 @@ pub(super) struct Visits {
 }
 
 impl Visits {
-    pub fn open(files: &Arc<WorldFiles>, data: &Path, save: Save) -> Result<Self> {
+    pub fn open(files: &Arc<WorldFiles>, save: Save) -> Result<Self> {
         let ix = files.index();
-        let names = ix.item_names(files.archives(), data, files.plugin())?;
+        let names = files.item_names()?;
         let exterior = Place::world(files.world_id());
         let mut objects = BTreeMap::from([(exterior, Vec::new())]);
         for edid in ["RiverwoodRiverwoodTrader", "RiverwoodSleepingGiantInn"] {
-            let &cell = ix.interior_by_edid.get(edid).ok_or_else(|| format!("missing {edid}"))?;
+            let &cell = ix.interior_by_edid().get(edid).ok_or_else(|| format!("missing {edid}"))?;
             let inside = Place::interior(cell);
-            let group = ix.interiors[&cell].children.ok_or_else(|| format!("no references in {edid}"))?;
             let mut contents = Vec::new();
-            for r in esm::Index::references(files.plugin(), group)?.into_iter().filter(|r| files.visible(r)) {
+            for r in ix.placements(cell)?.into_iter().filter(|r| files.visible(r)) {
                 if let Some(link) = r.teleport {
                     // An interior door can also open into another interior. Only a reciprocal
                     // reference in Tamriel establishes an exterior destination.

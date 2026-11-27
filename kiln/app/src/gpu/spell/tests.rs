@@ -4,9 +4,9 @@ use super::*;
 #[ignore = "checks installed Fireball and Ice Spike art and requires a GPU"]
 fn installed_spell_depth_and_light() {
     let data = crate::world::find_data_dir(None).unwrap();
-    let plugin = Plugin::open(&data.join("Skyrim.esm")).unwrap();
+    let index = crate::world::WorldFiles::records(&data).unwrap();
     let archives = Archives::open_data_dir(&data).unwrap();
-    let records = MagicRecords::read(&plugin).unwrap();
+    let records = MagicRecords::read_merged(&index).unwrap();
     let fire = crate::magic_data::ingredient(&records, "Fireball", "FireDamageFFAimedArea").unwrap();
     let frost = crate::magic_data::ingredient(&records, "IceSpike", "FrostDamageFFAimed").unwrap();
     let effects = [fire.effect, frost.effect];
@@ -14,7 +14,7 @@ fn installed_spell_depth_and_light() {
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
     for projectile in [fire.missile.form, frost.missile.form] {
-        gpu.load_spell_art(&plugin, &archives, &records, &effects, projectile).unwrap();
+        gpu.load_spell_art(&index, &archives, &records, &effects, projectile).unwrap();
         assert!(!gpu.spells.art[&Art::Projectile(projectile)].is_empty());
     }
     for e in effects { assert!(!gpu.spells.art[&Art::Cast(e.id)].is_empty()); }

@@ -485,9 +485,9 @@ fn quadrant_blend(land: &esm::Land, q: usize) -> Vec<Vec<(u32, f32)>> {
         .collect()
 }
 
-fn land_texture_paths(ix: &esm::Index, ltex: u32) -> (Option<String>, Option<String>) {
-    match ix.ltex_txst.get(&ltex) {
-        Some(t) => (ix.txst_diffuse.get(t).cloned(), ix.txst_normal.get(t).cloned()),
+fn land_texture_paths(ix: &esm::MergedIndex, ltex: u32) -> (Option<String>, Option<String>) {
+    match ix.ltex_txst().get(&ltex) {
+        Some(t) => (ix.txst_diffuse().get(t).cloned(), ix.txst_normal().get(t).cloned()),
         None => (Some("landscape\\dirt02.dds".into()), Some("landscape\\dirt02_n.dds".into())),
     }
 }
@@ -1165,8 +1165,7 @@ impl CellRect {
 
 pub(crate) struct WorldFiles {
     arch: Arc<Archives>,
-    plugin: Arc<esm::Plugin>,
-    ix: Arc<esm::Index>,
+    ix: Arc<esm::MergedIndex>,
     city: city::Architecture,
     world: u32,
     landscape: space::Landscape,
@@ -1203,21 +1202,15 @@ impl WorldFiles {
 
     pub(crate) fn open(data: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let arch = Archives::open_data_dir(data)?;
-        let records = Self::records(data)?;
-        let plugin = records.plugin("Skyrim.esm").ok_or("Skyrim.esm missing from active load order")?;
-        let ix = esm::Index::build(&plugin)?;
-        let world = *ix.world_by_edid.get("Tamriel").ok_or("no Tamriel worldspace")?;
+        let ix = Self::records(data)?;
+        let world = *ix.world_by_edid().get("Tamriel").ok_or("no Tamriel worldspace")?;
         // Enable parents may be in another cell, including outside the current near area.
-        let mut disabled = HashSet::new();
-        plugin.walk(0, plugin.data.len(), &mut |item| {
-            if let esm::Item::Record(h) = item {
-                if h.flags & esm::REC_DISABLED != 0 { disabled.insert(h.form); }
-            }
-            true
-        })?;
-        let landscape = space::Landscape::read(&ix, &plugin, world, None)?;
+        let disabled = ix.records().filter_map(|(id, rec)| {
+            (rec.header.flags & esm::REC_DISABLED != 0 && rec.header.flags & esm::REC_DELETED == 0).then_some(id)
+        }).collect();
+        let landscape = space::Landscape::read(&ix, world, None)?;
         let mut files = Self {
-            arch: Arc::new(arch), plugin, ix: Arc::new(ix), world,
+            arch: Arc::new(arch), ix, world,
             parent: None, landscape, city: Default::default(), persistent: Default::default(),
             persistent_ids: Default::default(), disabled: Arc::new(disabled),
             overrides: Overrides::open().map(Arc::new), texture_cache: Default::default(),
@@ -1238,8 +1231,8 @@ impl WorldFiles {
         let mut refs = Vec::new();
         for y in area.lo.1..=area.hi.1 {
             for x in area.lo.0..=area.hi.0 {
-                if let Some(g) = self.ix.cells.get(&(self.world, x, y)).and_then(|c| c.children) {
-                    refs.extend(esm::Index::references(&self.plugin, g)?.into_iter().filter(|r| !self.persistent_ids.contains(&r.form)));
+                if let Some(cell) = self.ix.cell_at(self.world, x, y) {
+                    refs.extend(self.ix.placements(cell.form)?.into_iter().filter(|r| !self.persistent_ids.contains(&r.form)));
                 }
                 if let Some(placed) = self.persistent.get(&(x, y)) { refs.extend_from_slice(placed); }
             }
@@ -1248,7 +1241,7 @@ impl WorldFiles {
     }
 
     fn cell_water(&self, (x, y): (i32, i32)) -> Option<f32> {
-        let cell = self.ix.cells.get(&(self.world, x, y))?;
+        let cell = self.ix.cell_at(self.world, x, y)?;
         cell.water.or_else(|| self.default_water().filter(|_| cell.has_water))
     }
 
@@ -1257,11 +1250,11 @@ impl WorldFiles {
     }
 
     pub(crate) fn source_land(&self, cell: (i32, i32)) -> Result<Option<esm::Land>, Box<dyn std::error::Error>> {
-        Ok(self.landscape.land(&self.plugin, cell)?)
+        Ok(self.landscape.land(&self.ix, cell)?)
     }
 
     pub(crate) fn land_cells(&self) -> Vec<(i32, i32)> {
-        let mut cells: Vec<_> = self.landscape.groups.keys().copied().collect();
+        let mut cells: Vec<_> = self.landscape.cells.keys().copied().collect();
         cells.sort_unstable();
         cells
     }
@@ -1340,14 +1333,14 @@ fn place_references<'a>(files: &'a WorldFiles, refs: &[esm::Reference], render: 
     let (mut placed, mut hidden, mut no_model) = (0, 0, 0);
     for r in refs {
         if !files.visible(r) { hidden += 1; continue; }
-        let Some(model) = ix.models.get(&r.base) else { no_model += 1; continue };
+        let Some(model) = ix.models().get(&r.base) else { no_model += 1; continue };
         let lm = model.to_ascii_lowercase();
         if hidden_model(&lm) { continue; }
-        let tag = ix.base_tag.get(&r.base).copied().unwrap_or(*b"STAT");
+        let tag = ix.base_tag().get(&r.base).copied().unwrap_or(*b"STAT");
         let solid_kind = matches!(&tag, b"STAT" | b"TREE" | b"FURN" | b"DOOR" | b"CONT" | b"ACTI" | b"MSTT")
             || (interior_instances.is_some() && esm::interior::takeable(&tag));
         let foliage = &tag == b"TREE" || [r"landscape\plants", r"landscape\grass", r"landscape\trees"].iter().any(|p| lm.starts_with(p)) || lm.contains(r"plants\");
-        let snow = ix.dir_material.get(&r.base).and_then(|&(_, mato)| ix.materials.get(&mato).and_then(|m| Snow::from_mato(&m.data)));
+        let snow = ix.dir_material().get(&r.base).and_then(|&(_, mato)| ix.materials().get(&mato).and_then(|m| Snow::from_mato(&m.data)));
         let role = if files.city.proxies.contains(&r.form) { surf::COLLISION_ONLY } else { 0 };
         let Some(parts) = ld.model(model, solid_kind, foliage, &tag == b"TREE", snow, role) else { continue };
         let m = placement(r);
@@ -1627,7 +1620,7 @@ fn hash(x: i32, y: i32, k: u32) -> f32 {
     (h & 0x00ff_ffff) as f32 / 16_777_216.0
 }
 
-fn grow_grass(ld: &mut Loader, ix: &esm::Index, lands: &HashMap<(i32, i32), esm::Land>, shared: &LandBlends, centre: (i32, i32), radius: i32) -> String {
+fn grow_grass(ld: &mut Loader, ix: &esm::MergedIndex, lands: &HashMap<(i32, i32), esm::Land>, shared: &LandBlends, centre: (i32, i32), radius: i32) -> String {
     let c = game_to_render();
     let cell = 4096.0f32;
     let mut placed: HashMap<u32, Vec<Mat4>> = HashMap::new();
@@ -1659,9 +1652,9 @@ fn grow_grass(ld: &mut Loader, ix: &esm::Index, lands: &HashMap<(i32, i32), esm:
                 let total: f32 = w.iter().map(|p| p.1).sum();
                 let mut pick = hash(kx, ky, 3) * total;
                 let Some(&(ltex, _)) = w.iter().find(|p| { pick -= p.1; pick <= 0.0 }) else { continue };
-                let Some(list) = ix.ltex_grass.get(&ltex) else { continue };
+                let Some(list) = ix.ltex_grass().get(&ltex) else { continue };
                 let gform = list[((hash(kx, ky, 4) * list.len() as f32) as usize).min(list.len() - 1)];
-                let Some(gr) = ix.grass.get(&gform) else { continue };
+                let Some(gr) = ix.grass().get(&gform) else { continue };
                 if hash(kx, ky, 5) * 100.0 >= gr.density as f32 {
                     continue;
                 }
@@ -1693,7 +1686,7 @@ fn grow_grass(ld: &mut Loader, ix: &esm::Index, lands: &HashMap<(i32, i32), esm:
     let mut kinds: Vec<u32> = placed.keys().copied().collect();
     kinds.sort();
     for g in &kinds {
-        let model = ix.grass[g].model.clone();
+        let model = ix.grass()[g].model.clone();
         let Some(ids) = ld.model(&model, false, true, false, None, 0) else { continue };
         let inst = &placed[g];
         count += inst.len();
@@ -1739,17 +1732,17 @@ fn scenery_kind(path: &str) -> Option<SceneryKind> {
 /// instances of a shape share mesh and material buffers; the GPU submits only nearby batches.
 fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::Stands, loaded: impl Fn(i32, i32) -> bool) -> Result<(usize, usize, HashSet<(i32, i32)>), esm::EsmError> {
     let mut models: BTreeMap<u32, Vec<Mat4>> = BTreeMap::new();
-    let candidates: HashMap<_,_> = files.ix.scenery_without_lod.iter().filter_map(|(&id,&dims)| {
-        let path = kiln_formats::norm_path(&files.ix.models[&id]);
+    let candidates: HashMap<_,_> = files.ix.scenery_without_lod().iter().filter_map(|(&id,&dims)| {
+        let path = kiln_formats::norm_path(&files.ix.models()[&id]);
         Some((id, (scenery_kind(&path)?,dims)))
     }).collect();
-    let city_stand_ins: HashSet<u32> = files.ix.models.iter().filter_map(|(&id, model)| {
+    let city_stand_ins: HashSet<u32> = files.ix.models().iter().filter_map(|(&id, model)| {
         let path = kiln_formats::norm_path(model);
         (path.starts_with(r"architecture\") && path.ends_with("lod.nif")).then_some(id)
     }).collect();
     let mut districts = HashSet::new();
-    let mut cells: Vec<_> = files.ix.cells.keys().filter(|k| k.0 == files.world)
-        .map(|k| (k.1, k.2)).chain(files.persistent.keys().copied()).collect();
+    let mut cells: Vec<_> = files.ix.cells()
+        .filter_map(|((w, x, y), _)| (w == files.world).then_some((x, y))).chain(files.persistent.keys().copied()).collect();
     cells.sort_unstable();
     cells.dedup();
     for (x, y) in cells {
@@ -1774,12 +1767,12 @@ fn settlement_landmarks(ld: &mut Loader, files: &WorldFiles, trees: &mut tree::S
     let (mut landmarks, mut scenery) = (0,0);
     for (base, instances) in models {
         let (kind,_) = candidates[&base];
-        let path = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models[&base]));
+        let path = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models()[&base]));
         let Some(mesh) = ld.arch.read(&path).ok().flatten().and_then(|b| nif::parse(&b).ok()) else { continue };
         if kind == SceneryKind::Building { landmarks += instances.len(); } else { scenery += instances.len(); }
         let plant = kind == SceneryKind::Plant;
-        let tree = files.ix.base_tag.get(&base) == Some(b"TREE");
-        let snow = files.ix.dir_material.get(&base).and_then(|&(_, mato)| files.ix.materials.get(&mato).and_then(|m| Snow::from_mato(&m.data)));
+        let tree = files.ix.base_tag().get(&base) == Some(b"TREE");
+        let snow = files.ix.dir_material().get(&base).and_then(|&(_, mato)| files.ix.materials().get(&mato).and_then(|m| Snow::from_mato(&m.data)));
         for (si, sh) in mesh.shapes.iter().enumerate() {
             if sh.alpha_blend || sh.indices.is_empty() { continue; }
             let edge = if kind == SceneryKind::Building { 128 } else { 256 };
@@ -1832,7 +1825,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
     if cutout.is_none() {
         // A walk can start at any edge. Include every authored LAND and its neighbouring LOD,
         // even if it is farther from the initial camera than the static screenshot horizon.
-        for &(x, y) in files.landscape.groups.keys() {
+        for &(x, y) in files.landscape.cells.keys() {
             bounds = (bounds.0.min(x - 8), bounds.1.max(x + 8), bounds.2.min(y - 8), bounds.3.max(y + 8));
         }
     }
@@ -1877,8 +1870,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
         let tiles = &tiles;
         let chunks: Vec<_> = cells.chunks(cells.len().div_ceil(threads).max(1)).map(|ch| {
             sc.spawn(move || ch.iter().filter_map(|&(x, y, l)| {
-                let g = *files.landscape.groups.get(&(x, y))?;
-                let land = esm::Index::land(&files.plugin, g).ok()??;
+                let land = files.landscape.land(ix, (x, y)).ok()??;
                 let plants = if grass { vegetation::sample(files, (x, y), &land, l.clamp(1, 8) as usize) } else { Vec::new() };
                 let paint = (l > 0).then(|| tiles.cell(&land, surface::steps(l)));
                 Some(((x, y), land.heights, paint, plants))
@@ -2194,7 +2186,7 @@ mod streaming_tests {
         ] {
             let refs = files.references(CellRect::square(cell.0, cell.1, 0)).unwrap();
             let r = refs.iter().find(|r| r.form == form).expect("native Whiterun placement");
-            let path = format!(r"meshes\{}|distant", kiln_formats::norm_path(&files.ix.models[&r.base]));
+            let path = format!(r"meshes\{}|distant", kiln_formats::norm_path(&files.ix.models()[&r.base]));
             let mut matched = HashSet::new();
             for part in scene.parts.iter().filter(far) {
                 let Some((mesh, shape)) = &part.mesh_key else { continue };
@@ -2226,11 +2218,11 @@ mod streaming_tests {
     }
 
     #[test]
-    #[ignore = "audits reference ownership in the installed Skyrim.esm"]
+    #[ignore = "audits reference ownership in the installed Skyrim load order"]
     fn tamriel_reference_ownership() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
-        let cells: HashSet<_> = files.ix.cells.keys().filter(|k| k.0 == files.world)
-            .map(|k| (k.1, k.2)).chain(files.persistent.keys().copied()).collect();
+        let cells: HashSet<_> = files.ix.cells()
+            .filter_map(|((w, x, y), _)| (w == files.world).then_some((x, y))).chain(files.persistent.keys().copied()).collect();
         let mut seen = HashSet::new();
         for (x, y) in cells {
             for r in files.references(CellRect::square(x, y, 0)).unwrap() {

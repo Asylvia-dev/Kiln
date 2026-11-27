@@ -15,10 +15,10 @@ pub(super) struct Clump {
     variation: f32,
 }
 
-fn tundra_list(ix: &esm::Index, ltex: u32) -> Option<&[u32]> {
-    let list = ix.ltex_grass.get(&ltex)?;
-    let txst = ix.ltex_txst.get(&ltex)?;
-    let texture = ix.txst_diffuse.get(txst)?.rsplit(['\\', '/']).next()?;
+fn tundra_list(ix: &esm::MergedIndex, ltex: u32) -> Option<&[u32]> {
+    let list = ix.ltex_grass().get(&ltex)?;
+    let txst = ix.ltex_txst().get(&ltex)?;
+    let texture = ix.txst_diffuse().get(txst)?.rsplit(['\\', '/']).next()?;
     (texture.eq_ignore_ascii_case("tundra01.dds")
         || texture.eq_ignore_ascii_case("tundra02.dds")
         || texture.eq_ignore_ascii_case("fieldgrass01.dds")
@@ -86,7 +86,7 @@ pub(super) fn sample(files: &WorldFiles, cell: (i32, i32), land: &esm::Land, str
                 }
                 let Some(list) = tundra_list(ix, ltex) else { continue };
                 let form = list[(hash(kx, ky, 4) * list.len() as f32) as usize];
-                let Some(grass) = ix.grass.get(&form) else { continue };
+                let Some(grass) = ix.grass().get(&form) else { continue };
                 let (east, north) =
                     ((cell.0 as f32 * 32.0 + x) * 128.0 * UNIT_M, (cell.1 as f32 * 32.0 + y) * 128.0 * UNIT_M);
                 let meadow = patch(east / 14.0 + north / 48.0, north / 8.5);
@@ -122,7 +122,7 @@ pub(super) fn sample(files: &WorldFiles, cell: (i32, i32), land: &esm::Land, str
     result
 }
 
-pub(super) fn append(ld: &mut Loader, ix: &esm::Index, plants: Vec<Clump>) -> usize {
+pub(super) fn append(ld: &mut Loader, ix: &esm::MergedIndex, plants: Vec<Clump>) -> usize {
     if std::env::var("KILN_DEBUG").is_ok_and(|v| v.split(',').any(|s| s.trim() == "nomeadow")) {
         return 0;
     }
@@ -136,7 +136,7 @@ pub(super) fn append(ld: &mut Loader, ix: &esm::Index, plants: Vec<Clump>) -> us
     let mut count = 0;
     for ((form, _), plants) in batches {
         let source = art.entry(form).or_insert_with(|| {
-            let model = &ix.grass.get(&form)?.model;
+            let model = &ix.grass().get(&form)?.model;
             let path = format!(r"meshes\{}", kiln_formats::norm_path(model));
             let mesh = nif::parse(&ld.arch.read(&path).ok()??).ok()?;
             let shape = mesh.shapes.iter().find(|s| s.diffuse.is_some() && !s.positions.is_empty())?;
@@ -204,20 +204,20 @@ mod tests {
     fn native_grass_lists_keep_bare_tundra_snow_and_steep_banks_clear() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
         let cell = (7, -5);
-        let grassy = files.ix.ltex_txst.keys().copied().find(|&t| tundra_list(&files.ix, t).is_some()).unwrap();
-        let txst = files.ix.ltex_txst[&grassy];
-        let diffuse = &files.ix.txst_diffuse[&txst];
+        let grassy = files.ix.ltex_txst().keys().copied().find(|&t| tundra_list(&files.ix, t).is_some()).unwrap();
+        let txst = files.ix.ltex_txst()[&grassy];
+        let diffuse = &files.ix.txst_diffuse()[&txst];
         let bare = files
             .ix
-            .ltex_txst
+            .ltex_txst()
             .iter()
             .find_map(|(&t, &s)| {
                 (files
                     .ix
-                    .txst_diffuse
+                    .txst_diffuse()
                     .get(&s)
                     .is_some_and(|p| p.eq_ignore_ascii_case(diffuse))
-                    && !files.ix.ltex_grass.contains_key(&t))
+                    && !files.ix.ltex_grass().contains_key(&t))
                 .then_some(t)
             })
             .expect("bare and vegetated versions of the same native diffuse");
@@ -240,9 +240,9 @@ mod tests {
             *h += (i % 33) as f32 * 1024.0;
         }
         assert!(sample(&files, cell, &land, 4).is_empty());
-        assert!(files.ix.ltex_txst.iter().all(|(&t, s)| files
+        assert!(files.ix.ltex_txst().iter().all(|(&t, s)| files
             .ix
-            .txst_diffuse
+            .txst_diffuse()
             .get(s)
             .is_none_or(
                 |path| !path.to_ascii_lowercase().contains("snow") || tundra_list(&files.ix, t).is_none()
