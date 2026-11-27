@@ -450,11 +450,16 @@ fn outcome_walk_terminates_on_self_and_mutual_cycles_and_keeps_distinct_leaves()
     ]
     .concat();
     let ix = index(b"LVLI", &entries, &tree);
-    assert_eq!(outcomes(&ix, 0x900).unwrap(), [GLOBAL + 1, GLOBAL + 2]);
+    assert_eq!(
+        outcomes(&ix, 0x900).unwrap().values,
+        [GLOBAL + 1, GLOBAL + 2]
+    );
     assert!(outcomes(&ix, GLOBAL + 1).is_err());
-    assert!(outcomes(&index(b"LVLN", &lvlo(RAW, 1, 1), &[]), 0x900).is_err());
+    let missing = outcomes(&index(b"LVLN", &lvlo(RAW, 1, 1), &[]), 0x900).unwrap();
+    assert!(missing.values.is_empty() && missing.issues.iter().any(|s| s.contains("FE000901")));
     assert!(outcomes(&index(b"LVLN", &lvlo(0x900, 1, 1), &[]), 0x900)
         .unwrap()
+        .values
         .is_empty());
 }
 #[test]
@@ -575,7 +580,7 @@ fn actor_template_categories_and_links_survive_a_cyclic_nested_list() {
     assert!(template_flags.uses(TemplateFlags::FACTIONS | TemplateFlags::INVENTORY));
     assert!(!template_flags.uses(TemplateFlags::TRAITS));
     assert_eq!(template, Some(GLOBAL + 1));
-    assert_eq!(outcomes(&ix, 0x900).unwrap(), [GLOBAL + 2]);
+    assert_eq!(outcomes(&ix, 0x900).unwrap().values, [GLOBAL + 2]);
 }
 
 #[test]
@@ -605,13 +610,67 @@ fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
 }
 
 #[test]
-fn short_fields_inconsistent_counts_and_partial_tails_fail() {
-    for b in [
-        field(b"LVLO", &[0; 11]),
-        field(b"LLCT", &[1]),
-        field(b"COED", &[0; 12]),
-        [lvlo(0, 1, 1), vec![1]].concat(),
+fn malformed_entries_and_counts_report_issues_but_truncated_framing_fails() {
+    for (bad, message) in [
+        (field(b"LVLO", &[0; 11]), "LVLO has 11 bytes"),
+        (field(b"LLCT", &[0]), "LLCT declares 0 entries"),
+        (field(b"COED", &[0; 12]), "COED without preceding LVLO"),
     ] {
-        assert!(read(&index(b"LVLI", &b, &[]), 0x900).is_err());
+        let fields = [bad, lvlo(RAW, 1, 1)].concat();
+        let r = read(&index(b"LVLI", &fields, &[]), 0x900).unwrap();
+        assert!(r.issues.iter().any(|s| s.contains(message)));
+        assert!(
+            matches!(r.kind,LootKind::Leveled(l) if l.entries.len()==1 && l.entries[0].form==Some(GLOBAL))
+        );
+    }
+    assert!(read(
+        &index(b"LVLI", &[lvlo(0, 1, 1), vec![1]].concat(), &[]),
+        0x900
+    )
+    .is_err());
+}
+
+#[test]
+fn bad_owners_counts_and_dead_targets_preserve_the_other_outcomes() {
+    let fields = [
+        field(b"LLCT", &[9]),
+        lvlo(RAW, 1, 1),
+        field(
+            b"COED",
+            &[
+                RAW.to_le_bytes(),
+                0xdeadbeefu32.to_le_bytes(),
+                0.5f32.to_le_bytes(),
+            ]
+            .concat(),
+        ),
+        lvlo(RAW + 1, 1, 1),
+        lvlo(RAW + 2, 1, 1),
+        lvlo(RAW + 3, 1, 1),
+    ]
+    .concat();
+    let siblings = [
+        record(b"MISC", 0, RAW, &[]),
+        record(b"WEAP", kiln_formats::esm::REC_DELETED, RAW + 2, &[]),
+        record(b"BOOK", 0, RAW + 3, &[]),
+    ]
+    .concat();
+    let ix = index(b"LVLI", &fields, &siblings);
+    let r = read(&ix, 0x900).unwrap();
+    let LootKind::Leveled(l) = r.kind else {
+        panic!()
+    };
+    assert_eq!(
+        l.entries[0].extra.as_ref().unwrap().requirement,
+        OwnerRequirement::Unknown(0xdeadbeef)
+    );
+    let walk = outcomes(&ix, 0x900).unwrap();
+    assert_eq!(walk.values, [GLOBAL, GLOBAL + 3]);
+    for clue in ["LLCT declares", "owner FE000901", "FE000902", "FE000903"] {
+        assert!(
+            walk.issues.iter().any(|s| s.contains(clue)),
+            "{clue}: {:?}",
+            walk.issues
+        );
     }
 }

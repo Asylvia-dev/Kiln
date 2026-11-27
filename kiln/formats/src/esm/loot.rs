@@ -15,6 +15,7 @@ use super::{
     merged_records::checked_subrecords, sub, EsmError, MergedIndex, MergedRecord, REC_DELETED,
 };
 use crate::bin::latin1;
+use std::cell::RefCell;
 
 pub type Link = Option<u32>;
 type R<T> = Result<T, EsmError>;
@@ -45,6 +46,8 @@ pub struct SupportingLink {
 
 #[derive(Debug)]
 pub struct LootRecord {
+    /// Recoverable problems in this record, in addition to the readable fields.
+    pub issues: Vec<String>,
     pub supporting_links: Vec<SupportingLink>,
     pub editor_id: Option<String>,
     pub name: Option<Text>,
@@ -107,6 +110,7 @@ struct Fields<'a> {
     rec: &'a MergedRecord,
     all: &'a [([u8; 4], &'a [u8])],
     visit: &'a dyn Fn(Link) -> R<()>,
+    issues: RefCell<Vec<String>>,
 }
 
 impl Fields<'_> {
@@ -176,14 +180,22 @@ fn float(b: &[u8], at: usize) -> f32 {
     f32::from_bits(num(b, at))
 }
 
-fn check_count(tag: &[u8; 4], declared: Option<usize>, actual: usize) -> R<()> {
-    if let Some(n) = declared.filter(|n| *n != actual) {
-        return Err(EsmError(format!(
-            "{} declares {n} entries, found {actual}",
-            latin1(tag)
-        )));
+/// Values recovered from a query, with diagnostics for skipped or inconsistent data.
+#[derive(Debug, Default)]
+pub struct LootValues<T> {
+    pub values: Vec<T>,
+    pub issues: Vec<String>,
+}
+
+impl Fields<'_> {
+    fn check_count(&self, tag: &[u8; 4], declared: Option<usize>, actual: usize) {
+        if let Some(n) = declared.filter(|n| *n != actual) {
+            self.issues.borrow_mut().push(format!(
+                "{} declares {n} entries, found {actual}",
+                latin1(tag)
+            ));
+        }
     }
-    Ok(())
 }
 
 /// Decode one live winning record. Validate subrecord framing through the last byte,
@@ -228,6 +240,7 @@ fn with_fields<T>(
         ix,
         rec,
         all: &all,
+        issues: RefCell::default(),
         visit,
     })
 }
@@ -275,6 +288,7 @@ impl Fields<'_> {
                 .transpose()?,
             raw,
             kind,
+            issues: self.issues.take(),
         })
     }
 }

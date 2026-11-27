@@ -4,7 +4,7 @@ use kiln_formats::{
     bin::latin1,
     esm::{
         loot::{self, LootKind},
-        EsmError, MergedIndex, REC_DELETED,
+        MergedIndex, REC_DELETED,
     },
     loadorder::LoadOrder,
 };
@@ -124,6 +124,8 @@ fn rows(tag: [u8; 4], kind: &LootKind) -> Vec<Row> {
 struct Count {
     ok: usize,
     bad: usize,
+    issues: usize,
+    missing: Cell<usize>,
     tags: BTreeMap<loot::TagIssue, (usize, u32)>,
     links: Cell<usize>,
     nulls: Cell<usize>,
@@ -161,9 +163,14 @@ fn main() -> R<()> {
                         .get(target)
                         .is_some_and(|r| r.header.flags & REC_DELETED == 0)
                     {
-                        return Err(EsmError(format!("missing or deleted target {target:08X}")));
+                        count.missing.set(count.missing.get() + 1);
+                        eprintln!(
+                            "FAIL {} {id:08X} missing or deleted target {target:08X}",
+                            latin1(&tag)
+                        );
+                    } else {
+                        count.links.set(count.links.get() + 1);
                     }
-                    count.links.set(count.links.get() + 1);
                 } else {
                     count.nulls.set(count.nulls.get() + 1);
                 }
@@ -178,6 +185,11 @@ fn main() -> R<()> {
         match result {
             Ok(record) => {
                 count.ok += 1;
+                for issue in record.issues {
+                    eprintln!("FAIL {} {id:08X} {issue}", latin1(&tag));
+                    count.issues += 1;
+                    failures += 1;
+                }
                 if let Some(want) = expected.remove(&id) {
                     let actual = rows(tag, &record.kind);
                     if actual != want {
@@ -210,6 +222,7 @@ fn main() -> R<()> {
         failures += 1;
     }
     for (tag, c) in counts {
+        failures += c.missing.get();
         for (issue, (n, first)) in &c.tags {
             eprintln!(
                 "FAIL {} {issue} occurrences={n} first={first:08X}",
@@ -217,12 +230,14 @@ fn main() -> R<()> {
             );
         }
         println!(
-            "{} decoded={} links={} explicit-null={} errors={} tag-issues={}",
+            "{} decoded={} links={} explicit-null={} errors={} record-issues={} missing-targets={} tag-issues={}",
             latin1(&tag),
             c.ok,
             c.links.get(),
             c.nulls.get(),
             c.bad,
+            c.issues,
+            c.missing.get(),
             c.tags.values().map(|(n, _)| n).sum::<usize>()
         );
     }

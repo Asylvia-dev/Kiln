@@ -78,8 +78,13 @@ pub struct Placed {
 }
 
 /// Read KSIZ/KWDA on any winning record, including types outside the loot module.
-pub fn keywords(ix: &MergedIndex, id: u32) -> R<Vec<Link>> {
-    with_fields(ix, id, &|_| Ok(()), |f| f.keywords())
+pub fn keywords(ix: &MergedIndex, id: u32) -> R<LootValues<Link>> {
+    with_fields(ix, id, &|_| Ok(()), |f| {
+        Ok(LootValues {
+            values: f.keywords()?,
+            issues: f.issues.take(),
+        })
+    })
 }
 
 impl Fields<'_> {
@@ -101,11 +106,11 @@ impl Fields<'_> {
                 out.push(self.link(num(id, 0))?);
             }
         }
-        check_count(
+        self.check_count(
             b"KSIZ",
             self.integer(b"KSIZ")?.map(|n| n as usize),
             out.len(),
-        )?;
+        );
         Ok(out)
     }
     pub(super) fn memberships(&self) -> R<Vec<Membership>> {
