@@ -1,35 +1,23 @@
 //! Only the active recipe's PROJ, ARTO and EXPL records are resolved. GPU parts own their
 //! installed geometry and source DDS, so no plugin or archive borrow survives startup.
 use super::*;
-use kiln_formats::{bin::latin1, dds, esm, nif};
+use kiln_formats::{dds, nif};
 
-pub(super) fn load(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, records: &MagicRecords, effects: &[Effect], projectile: u32) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, records: &MagicRecords, effects: &[Effect], projectile: u32) -> Result<(), Box<dyn std::error::Error>> {
     let mut paths = Vec::new();
     if let Some(path) = records.projectiles.get(&projectile).and_then(|p| p.model.as_ref()) {
         paths.push((Art::Projectile(projectile), path.clone()));
     }
-    let mut links = Vec::new();
     for e in effects {
-        if let Some(mgef) = records.effects.get(&e.id) {
-            links.extend([(mgef.casting_art, *b"ARTO", Art::Cast(e.id)), (mgef.hit_art, *b"ARTO", Art::Hit(e.id)),
-                (mgef.explosion, *b"EXPL", Art::Explosion(e.id))].into_iter().filter(|(id, _, _)| *id != 0));
-        }
-    }
-    let mut headers = Vec::new();
-    plugin.walk(0, plugin.data.len(), &mut |item| match *item {
-        esm::Item::Group { kind: esm::G_TOP, label, .. } => matches!(&label, b"ARTO" | b"EXPL"),
-        esm::Item::Record(h) if h.flags & (esm::REC_DELETED | esm::REC_IGNORED) == 0 => {
-            for &(id, tag, key) in &links {
-                if h.form == id && h.tag == tag { headers.push((key, h)); }
+        let Some(mgef) = records.effects.get(&e.id) else { continue };
+        for (id, tag, key) in [
+            (mgef.casting_art, *b"ARTO", Art::Cast(e.id)),
+            (mgef.hit_art, *b"ARTO", Art::Hit(e.id)),
+            (mgef.explosion, *b"EXPL", Art::Explosion(e.id)),
+        ] {
+            if index.get(id).is_some_and(|rec| rec.header.tag == tag) {
+                if let Some(path) = index.art_model(id)? { paths.push((key, path)); }
             }
-            false
-        }
-        _ => false,
-    })?;
-    for (key, header) in headers {
-        let data = plugin.record_data(&header)?;
-        if let Some((_, path)) = esm::subrecords(&data).into_iter().find(|(tag, _)| tag == b"MODL") {
-            paths.push((key, latin1(path)));
         }
     }
     let uploader = gpu.stream_uploader();

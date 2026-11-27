@@ -40,7 +40,7 @@ pub(super) fn departure(records: &[Navmesh], form: u32, place: u32, marker: [f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiln_formats::esm::{Index, Plugin};
+    use crate::world::WorldFiles;
     use std::path::PathBuf;
 
     #[test]
@@ -48,16 +48,15 @@ mod tests {
     fn installed_inn_approaches_use_the_doors_xndp_faces() {
         let data = std::env::var_os("SKYRIM_DATA").map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("E:/SteamLibrary/steamapps/common/Skyrim Special Edition/Data"));
-        let plugin = Plugin::open(&data.join("Skyrim.esm")).unwrap();
-        let index = Index::build(&plugin).unwrap();
-        let inside = index.interiors[&0x133c6].children.unwrap();
-        let outside = index.cells[&(0x3c, 5, -11)].children.unwrap();
+        let index = WorldFiles::records(&data).unwrap();
+        let inside = index.interior(0x133c6).unwrap().form;
+        let outside = index.cell_at(0x3c, 5, -11).unwrap().form;
         // Each REFR's independent XNDP names its own NAVM and triangle within that record.
-        for (group, place, door, origin, mesh, local, distance) in [
+        for (cell, place, door, origin, mesh, local, distance) in [
             (inside, 0x133c6, 0x13419, [-255.7761, -422.4723, 0.0], 0x539f3, 176, 0.429),
             (outside, 0x3c, 0x13424, [23320.47, -44530.21, -8.2548], 0x5c3b1, 441, 0.450),
         ] {
-            let records = Navmesh::in_cell(&plugin, group).unwrap();
+            let records = Navmesh::in_merged_cell(&index, cell).unwrap();
             let face = departure(&records, door, place, origin).unwrap();
             let base: usize = records.iter().take_while(|r| r.form != mesh).map(|r| r.tris.len()).sum();
             assert_eq!(face.tri as usize, base + local);

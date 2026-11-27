@@ -32,11 +32,11 @@ impl App {
             KeyCode::F5 => {
                 let save = self.game.snapshot();
                 validate_feet(&self.game.ground, &save)?;
-                save.write(slot)?;
+                save.write(slot, self.game.save_order())?;
                 self.notice("Game saved");
             }
             KeyCode::F9 => {
-                self.restore(Save::read(slot)?)?;
+                self.restore(Save::read(slot, self.game.save_order())?)?;
                 self.notice("Game loaded");
             }
             _ => return Err("expected a save or load action".into()),
@@ -102,9 +102,9 @@ impl App {
 
     /// Stage and validate the destination before retiring the currently playable place.
     /// Dropping the worker joins it, so a queued exterior result cannot reach an interior.
-    pub(crate) fn restore(&mut self, next: Save) -> Result<()> {
+    pub(crate) fn restore(&mut self, mut next: Save) -> Result<()> {
         let visits = self.game.visits.as_ref().ok_or("no active place")?;
-        visits.validate(&next)?;
+        super::Visits::reconcile(&visits.objects, &mut next)?;
         let tick = self.game.resident.as_ref().map(|r| r.restore_tick(next.resident)).transpose()?;
         let files = visits.files_for(next.place).clone();
         let unopposed = visits.unopposed(next.place);
@@ -206,6 +206,10 @@ impl App {
 }
 
 impl Game {
+    pub(crate) fn save_order(&self) -> &kiln_formats::loadorder::LoadOrder {
+        self.files.as_ref().expect("playable Skyrim install").index().order()
+    }
+
     pub(crate) fn snapshot(&self) -> Save {
         let mut save = self.visits.as_ref().expect("playable visits").save.clone();
         save.position = self.body.feet(1.0).into();

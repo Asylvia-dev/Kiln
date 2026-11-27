@@ -1,14 +1,14 @@
 //! Skyrim's own navigation meshes for the cells around a spot, joined into one mesh the bandit
-//! can search (`kiln_core::nav`). Read once from the installed Skyrim.esm.
+//! can search (`kiln_core::nav`).
 //!
-//! Every NAVM in the file is read exactly as it loads (`kiln_formats::navmesh`), so the layout is
+//! Each winning NAVM is read exactly as it loads (`kiln_formats::navmesh`), so the layout is
 //! checked against the whole install each time; the cells within `radius` of the centre are kept.
 //! Links between meshes are joined only where the edge really meets the other mesh's triangle.
 
 use glam::Vec3;
 use kiln_core::m::{v3, V3};
 use kiln_core::nav::{NavMesh, NONE};
-use kiln_formats::esm::Plugin;
+use crate::world::WorldFiles;
 use kiln_formats::navmesh::{Navmesh, Parent};
 use kiln_formats::UNIT_M;
 use std::collections::HashMap;
@@ -22,14 +22,15 @@ const LINK_TOLERANCE: f32 = 0.25;
 
 pub struct Nav {
     pub mesh: NavMesh,
-    /// NAVM records read in the whole file, meshes kept, links joined and links dropped.
+    /// Winning NAVM records read in the active load order, meshes kept, links joined and links dropped.
     pub read: usize,
     pub kept: usize,
     pub joined: usize,
     pub dropped: usize,
-    /// Neighbours named across an edge they do not share, in the whole file and in how many
+    /// Neighbours named across an edge they do not share, across the active order and in how many
     /// meshes (left unjoined).
     pub broken: usize,
+    pub internal: usize,
     pub broken_meshes: usize,
     pub seconds: f32,
 }
@@ -54,21 +55,22 @@ fn seg_dist(p: V3, a: V3, b: V3) -> f32 {
 impl Nav {
     pub fn load(data: &Path, centre: (i32, i32), radius: i32) -> Result<Nav, String> {
         let start = std::time::Instant::now();
-        let plugin = Plugin::open(&data.join("Skyrim.esm")).map_err(|e| e.to_string())?;
-        let all = Navmesh::in_range(&plugin, 0, plugin.data.len()).map_err(|e| e.to_string())?;
+        let index = WorldFiles::records(data).map_err(|e| e.to_string())?;
+        let all = Navmesh::in_merged_range(&index, ..).map_err(|e| e.to_string())?;
         let read = all.len();
         let broken = all.iter().map(|m| m.broken.len()).sum();
+        let internal = all.iter().flat_map(|m| &m.tris)
+            .map(|t| (0..3).filter(|&k| !t.external(k) && t.edge[k] >= 0).count()).sum();
         let broken_meshes = all.iter().filter(|m| !m.broken.is_empty()).count();
-        drop(plugin);
         let near = |p: &Parent| matches!(*p, Parent::Grid { world, x, y } if world == TAMRIEL && (x as i32 - centre.0).abs() <= radius && (y as i32 - centre.1).abs() <= radius);
         let meshes: Vec<&Navmesh> = all.iter().filter(|m| near(&m.parent)).collect();
         let kept = meshes.len();
         let (mesh, joined, dropped) = assemble(&meshes);
-        Ok(Nav { mesh, read, kept, joined, dropped, broken, broken_meshes, seconds: start.elapsed().as_secs_f32() })
+        Ok(Nav { mesh, read, kept, joined, dropped, broken, internal, broken_meshes, seconds: start.elapsed().as_secs_f32() })
     }
 }
 
-/// Join installed meshes in file order. Interior cells and bounded exterior routes use
+/// Join meshes in contributor and file order. Interior cells and bounded exterior routes use
 /// the same link and clearance rules as the bandit's exterior search.
 pub(super) fn assemble(meshes: &[&Navmesh]) -> (NavMesh, usize, usize) {
         // Every kept mesh's triangles get one index range, in file order.

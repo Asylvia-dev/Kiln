@@ -124,9 +124,9 @@ impl App {
             Vec3::from(save.position).distance(marker) < 0.6,
             format!("missed WhiterunMarketplaceMarker: {:?}", save.position),
         )?;
-        let path = Save::new(Place::world(TAMRIEL), start.into(), 0.).write_trip()?;
+        let path = Save::new(Place::world(TAMRIEL), start.into(), 0.).write_trip(self.game.save_order())?;
         self.visit_slot(KeyCode::F5, &path)?;
-        check(Save::read(&path)? == save, "F5 did not store the live Whiterun spot")?;
+        check(Save::read(&path, self.game.save_order())? == save, "F5 did not store the live Whiterun spot")?;
         println!("{POSE_LINE}{}", pose_bits(&save));
         println!("{SAVE_LINE}{}", path.display());
         Ok(())
@@ -166,7 +166,7 @@ impl App {
         self.game.settle_whiterun_stream(&mut self.state.as_mut().ok_or("live renderer missing")?.gpu)?;
         self.game.city_memory(&mut self.state.as_mut().ok_or("no live renderer")?.gpu, "outside the Whiterun gate")?;
         let outside = self.game.snapshot();
-        let outside_slot = outside.write_trip()?;
+        let outside_slot = outside.write_trip(self.game.save_order())?;
         let city_slot = std::env::var_os(CITY_SLOT).ok_or("no original city slot")?;
         self.visit_slot(KeyCode::F9, Path::new(&city_slot))?;
         check(
@@ -480,7 +480,7 @@ impl Game {
         let files = self.files.as_ref().ok_or("no city cell source")?;
         check(files.world_id() == CITY, "stream is reading the wrong worldspace")?;
         let mut terrain = BTreeMap::new();
-        for &(w, x, y) in files.index().cells.keys() {
+        for ((w, x, y), _) in files.index().cells() {
             if w == CITY {
                 let land = files
                     .source_land((x, y))?
