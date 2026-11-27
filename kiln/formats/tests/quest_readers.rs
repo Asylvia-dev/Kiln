@@ -160,6 +160,34 @@ fn vmad_resolves_object_arrays_in_supplier_and_checks_fragment_boundary() {
 }
 
 #[test]
+fn vmad_keeps_all_four_bytes_of_quest_stage_and_scene_phase_indices() {
+    use kiln_formats::esm::script::{phase_flags, Trigger};
+    use profile::field;
+
+    let stage = 0x8123_4567u32;
+    let mut quest = vec![5, 0, 2, 0, 0, 0, 2, 1, 0, 0, 0]; // One fragment, empty filename.
+    quest.extend(stage.to_le_bytes());
+    quest.extend(3i32.to_le_bytes()); // Log entry.
+    quest.extend([0xab, 1, 0, b'S', 1, 0, b'F', 0, 0]); // Unknown byte, names, zero aliases.
+    with_reader(b"QUST", &field(b"VMAD", &quest), |r| {
+        let vm = r.quest(0x800).unwrap().scripts.unwrap();
+        let fragments = vm.fragments.unwrap();
+        assert_eq!(fragments.entries[0].trigger, Trigger::Stage { stage, log: 3 });
+    });
+
+    let phase = 0x9234_5678u32;
+    let flags = phase_flags::ON_COMPLETION;
+    let mut scene = vec![5, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, flags]; // One phase fragment.
+    scene.extend(phase.to_le_bytes());
+    scene.extend([0xcd, 1, 0, b'S', 1, 0, b'F']); // Unknown byte, script and function names.
+    with_reader(b"SCEN", &field(b"VMAD", &scene), |r| {
+        let vm = r.scene(0x800).unwrap().scripts.unwrap();
+        let fragments = vm.fragments.unwrap();
+        assert_eq!(fragments.entries[0].trigger, Trigger::Phase { phase, flags });
+    });
+}
+
+#[test]
 fn conditions_resolve_global_and_both_parameter_kinds_and_keep_string_scope() {
     use kiln_formats::esm::condition::{Argument, Comparison, Condition, Operator, RunOn};
     let (_p, ix) = override_index(b"INFO");

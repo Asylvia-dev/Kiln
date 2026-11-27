@@ -122,11 +122,11 @@ pub struct Script {
 
 #[derive(Debug, PartialEq)]
 pub enum Trigger {
-    Stage { stage: u16, log: i32 },
+    Stage { stage: u32, log: i32 },
     Begin,
     End,
     Change,
-    Phase { phase: u8, flags: u8 },
+    Phase { phase: u32, flags: u8 },
     Perk { index: u16 },
 }
 #[derive(Debug, PartialEq)]
@@ -271,8 +271,8 @@ impl MergedIndex {
                 let count = c.u16()?;
                 filename = string(&mut c)?;
                 for _ in 0..count {
-                    let stage = c.u16()?;
-                    c.skip(2)?;
+                    // https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbDefinitionsTES5.pas#L2836
+                    let stage = c.u32()?;
                     let log = c.i32()?;
                     c.skip(1)?;
                     entries.push(fragment(&mut c, Trigger::Stage { stage, log })?);
@@ -331,8 +331,9 @@ impl MergedIndex {
                 if rec.header.tag == *b"SCEN" {
                     for _ in 0..c.u16()? {
                         let flags = c.u8()?;
-                        let phase = c.u8()?;
-                        c.skip(4)?;
+                        // https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbDefinitionsTES5.pas#L2897-L2898
+                        let phase = c.u32()?;
+                        c.skip(1)?;
                         entries.push(fragment(&mut c, Trigger::Phase { phase, flags })?);
                     }
                 }
