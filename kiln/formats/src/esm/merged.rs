@@ -34,7 +34,7 @@ macro_rules! metadata_maps {
     };
 }
 
-impl MergedIndex<'_> {
+impl MergedIndex {
     metadata_maps! {
         models: u32 => String,
         base_tag: u32 => [u8; 4],
@@ -53,6 +53,14 @@ impl MergedIndex<'_> {
         world_flags: u32 => u8,
         world_water: u32 => f32,
         interior_by_edid: String => u32,
+    }
+
+    /// The winning ARTO or EXPL model for a magic effect's art link.
+    pub fn art_model(&self, id: u32) -> Result<Option<String>, EsmError> {
+        let Some(rec) = self.get(id).filter(|r| matches!(&r.header.tag, b"ARTO" | b"EXPL")
+            && r.header.flags & REC_DELETED == 0) else { return Ok(None) };
+        let data = self.data(rec)?;
+        Ok(sub(&checked_subrecords(&data)?, b"MODL").map(latin1))
     }
 
     pub fn cell_at(&self, world: u32, x: i32, y: i32) -> Option<MergedCell> {
@@ -77,7 +85,7 @@ impl MergedIndex<'_> {
         record: MergedRecord,
         fields: &[([u8; 4], &[u8])],
     ) -> Result<(), EsmError> {
-        let order = self.order();
+        let order = &self.order;
         let resolve = |raw| global(order, record.contributor, raw);
         let h = record.header;
         match &h.tag {

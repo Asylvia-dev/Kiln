@@ -18,7 +18,10 @@ impl Profile {
         Self(dir)
     }
     pub fn plugin(&self, name: &str, flags: u32, masters: &[&str], records: &[u8]) {
-        let mut hedr = 1.71_f32.to_le_bytes().to_vec();
+        self.plugin_version(name, 1.71, flags, masters, records);
+    }
+    pub fn plugin_version(&self, name: &str, version: f32, flags: u32, masters: &[&str], records: &[u8]) {
+        let mut hedr = version.to_le_bytes().to_vec();
         hedr.extend([0; 8]);
         let mut fields = field(b"HEDR", &hedr);
         for m in masters {

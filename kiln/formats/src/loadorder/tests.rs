@@ -74,18 +74,51 @@ fn compact_slots_do_not_change_precedence_or_master_indices() {
 fn old_header_redirects_low_object_ids_to_the_game_master() {
     let mut old = header("Old.esl", 0x201, &["Skyrim.esm"]);
     old.0.version = 1.70;
+    let mut old_solo = header("OldSolo.esl", 0x201, &[]);
+    old_solo.0.version = 1.70;
     let order = LoadOrder::assemble(
         Path::new(""),
         vec![
             header("Skyrim.esm", 1, &[]),
             old,
             header("New.esl", 0x201, &["Skyrim.esm"]),
+            old_solo,
+            header("NewSolo.esl", 0x201, &[]),
         ],
     )
     .unwrap();
     assert_eq!(order.resolve(1, 0x0100_003c).unwrap().unwrap().global, 0x3c);
     assert_eq!(order.resolve(2, 0x0100_003c).unwrap().unwrap().global, 0xfe00_103c);
     assert_eq!(order.resolve(2, 0x0000_003c).unwrap().unwrap().plugin, "Skyrim.esm");
+    for (contributor, entry) in order.plugins().iter().enumerate().skip(1) {
+        let name = &entry.header.name;
+        let self_slot = (entry.header.masters.len() as u32) << 24;
+        for local in [0x14, 0x7ff, 0x800] {
+            let decoded = order.resolve(contributor, self_slot | local).unwrap().unwrap();
+            let named = order.form(name, local).unwrap();
+            assert_eq!(named, decoded, "{name} object {local:06x}");
+            let expected_owner = if local >= 0x800 || name == "New.esl" { name.as_str() } else { "Skyrim.esm" };
+            assert_eq!(named.plugin, expected_owner);
+            let saved = order.identity(named.global).unwrap();
+            assert_eq!(saved, decoded.identity());
+            assert_eq!(saved.global(&order).unwrap(), decoded.global);
+        }
+    }
+}
+
+#[test]
+fn a_low_id_injected_by_a_newer_supplier_keeps_its_saved_owner() {
+    let mut old = header("Old.esm", 1, &["Skyrim.esm"]);
+    old.0.version = 1.70;
+    let order = LoadOrder::assemble(Path::new(""), vec![
+        header("Skyrim.esm", 1, &[]), old, header("New.esp", 0, &["Skyrim.esm", "Old.esm"]),
+    ]).unwrap();
+    let injected = order.resolve(2, 0x0100_0014).unwrap().unwrap();
+    assert_eq!(injected.plugin, "Old.esm");
+    let saved = order.identity(injected.global).unwrap();
+    assert_eq!(saved, FormId::new("Old.esm", 0x14));
+    assert_eq!(saved.global(&order).unwrap(), injected.global);
+    assert_eq!(order.form("Old.esm", 0x14).unwrap().plugin, "Skyrim.esm");
 }
 
 #[test]

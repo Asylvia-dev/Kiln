@@ -71,8 +71,9 @@ impl FormId {
         &self.plugin
     }
 
+    /// Restore the owning slot from a save, including forms injected by another plugin.
     pub fn global(&self, order: &LoadOrder) -> Result<u32, EsmError> {
-        Ok(order.form(&self.plugin, self.local)?.global)
+        Ok(LoadOrder::owned_form(order.named_plugin(&self.plugin)?, self.local)?.global)
     }
 }
 
@@ -82,7 +83,7 @@ impl Form<'_> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Header {
     pub name: String,
     pub flags: u32,
@@ -162,7 +163,7 @@ impl Header {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub header: Header,
     pub prefix: Prefix,
@@ -170,7 +171,13 @@ pub struct Entry {
     origins: Vec<usize>,
 }
 
-#[derive(Debug)]
+impl Entry {
+    fn hardcoded(&self, slot: usize, local: u32) -> bool {
+        local < 0x800 && (slot == 0 || self.header.version < 1.71 || self.header.masters.is_empty())
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct LoadOrder {
     data: PathBuf,
     plugins: Vec<Entry>,
@@ -375,14 +382,31 @@ impl LoadOrder {
         &self.data
     }
 
-    pub fn form(&self, plugin: &str, local: u32) -> Result<Form<'_>, EsmError> {
+    /// Recover a save identity from a session FormID. Null, dynamic and inactive slots have no owner.
+    pub fn identity(&self, global: u32) -> Option<FormId> {
+        let (prefix, local) = match (global >> 24) as u8 {
+            _ if global == 0 => return None,
+            0xff => return None,
+            0xfe => (Prefix::Light(((global >> 12) & 0xfff) as u16), global & 0xfff),
+            full => (Prefix::Full(full), global & 0xff_ffff),
+        };
+        let owner = self.plugins.iter().find(|entry| entry.prefix == prefix)?;
+        Some(FormId::new(&owner.header.name, local))
+    }
+
+    fn named_plugin(&self, plugin: &str) -> Result<&Entry, EsmError> {
         let key = plugin.to_lowercase();
-        let entry = self
-            .plugins
+        self.plugins
             .iter()
             .find(|e| e.header.name.to_lowercase() == key)
-            .ok_or_else(|| EsmError(format!("inactive plugin {plugin}")))?;
-        Self::owned_form(entry, local)
+            .ok_or_else(|| EsmError(format!("inactive plugin {plugin}")))
+    }
+
+    /// Interpret a plugin's self-slot object number. Legacy and masterless low IDs belong to Skyrim.
+    pub fn form(&self, plugin: &str, local: u32) -> Result<Form<'_>, EsmError> {
+        let entry = self.named_plugin(plugin)?;
+        let owner = if entry.hardcoded(entry.header.masters.len(), local) { &self.plugins[0] } else { entry };
+        Self::owned_form(owner, local)
     }
 
     fn owned_form(entry: &Entry, local: u32) -> Result<Form<'_>, EsmError> {
@@ -411,7 +435,7 @@ impl LoadOrder {
         let local = raw & 0xff_ffff;
         let slot = (raw >> 24) as usize;
         let owner =
-            if raw < 0x800 || (local < 0x800 && (entry.header.version < 1.71 || entry.header.masters.is_empty())) {
+            if entry.hardcoded(slot, local) {
                 0 // hardcoded forms in the game master
             } else {
                 // xEdit's FixedFormID clamps excess file indices to self. The shipped

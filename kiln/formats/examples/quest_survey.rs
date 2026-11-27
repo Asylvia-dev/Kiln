@@ -37,7 +37,7 @@ fn summary(counts: &Counts) -> String {
 }
 
 struct Db<'a> {
-    ix: &'a MergedIndex<'a>,
+    ix: &'a MergedIndex,
     named_types: std::cell::RefCell<Set<Tag>>,
     assets: Assets,
     tables: HashMap<(usize, String), HashMap<u32, String>>,
