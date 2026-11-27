@@ -6,6 +6,8 @@ Newest first. One entry per real choice, with the reason.
 
 Use the vertex descriptor, triangle count and block boundary to read geometry when an exporter writes a stale byte count. Each texture slot has its own length, so a short texture list can still supply the diffuse and normal maps. The shipped mesh digest records the resulting geometry and materials before these changes.
 
+The install has 524 nonempty SSE particle arrays in 350 mesh files. Each stores six 16-bit words per vertex and three per triangle. A nonzero field enables the arrays, so their schema counts locate the next field even when an exporter misstates the size. [niftools BSTriShape definition](https://github.com/niftools/nifxml/blob/develop/nif.xml#L7497-L7516)
+
 ## 2026-11-26 — First spine wave: four changes a player can't see
 
 Each lane had to leave every result line of the gate unchanged, so the wave could land before anyone played the work under it.

@@ -470,12 +470,18 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 bump(&mut mesh.skipped, "no geometry");
                 continue;
             }
-            // SSE particle vertices and triangle indices are counted in 16-bit words.
-            let particle_end = c.u32().and_then(|words| {
-                let words = words as usize;
-                if words != 0 && words != nvert * 6 + ntri * 3 { return Err(Eof(c.p)); }
-                c.entries(words, 2)
-            });
+            // niftools/nifxml BSTriShape: nonzero enables two HalfVector3s per vertex
+            // and three ushort indices per triangle. Those counts locate the next field.
+            let particle_end = if bs == 100 {
+                c.u32().and_then(|stored| {
+                    if stored == 0 { return Ok(()); }
+                    let words = nvert * 6 + ntri * 3;
+                    if stored as usize != words {
+                        mesh.size_mismatches.push(format!("particle size {stored} differs from {words} words in block {bi}"));
+                    }
+                    c.entries(words, 2).map(|_| ())
+                })
+            } else { Ok(()) };
             if particle_end.is_err() {
                 mesh.size_mismatches.push(format!("unreadable particle data in block {bi}"));
                 // A dynamic shape needs its trailing positions; other shapes already have geometry.
@@ -1152,4 +1158,46 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
         rag.constraints.push(RagConstraint { a, b, joint });
     }
     Ok(rag)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "surveys particle arrays in the installed Skyrim archives"]
+fn installed_particle_sizes() {
+    use crate::bsa::Archives;
+    use std::path::PathBuf;
+    let data = PathBuf::from(std::env::var_os("SKYRIM_DATA").expect("set SKYRIM_DATA"));
+    let mut files = 0;
+    let mut arrays = 0;
+    let mut with_particles = 0;
+    for archive in Archives::open_data_dir(&data).unwrap().list {
+        for path in archive.names().filter(|p| [".nif", ".bto", ".btr"].iter().any(|e| p.ends_with(e))) {
+            let bytes = archive.read(path).unwrap().unwrap();
+            let h = read_header(&bytes).unwrap();
+            files += 1;
+            if h.bs != 100 { continue; }
+            let before = arrays;
+            for block in h.blocks {
+                if !matches!(&*block.kind, "BSTriShape" | "BSDynamicTriShape" | "BSSubIndexTriShape" | "BSMeshLODTriShape") { continue; }
+                let mut c = Cur::new(block.data);
+                read_av(&mut c).unwrap();
+                c.skip(16 + 12).unwrap();
+                let stride = (c.u64().unwrap() as usize & 15) * 4;
+                let triangles = usize::from(c.u16().unwrap());
+                let vertices = usize::from(c.u16().unwrap());
+                if c.u32().unwrap() != 0 {
+                    c.entries(vertices, stride).unwrap();
+                    c.entries(triangles, 6).unwrap();
+                }
+                let words = c.u32().unwrap() as usize;
+                if words == 0 { continue; }
+                arrays += 1;
+                assert_eq!(words, vertices * 6 + triangles * 3, "{path}");
+                c.entries(words, 2).unwrap();
+                if &*block.kind == "BSTriShape" { assert_eq!(c.left(), 0, "{path}"); }
+            }
+            if arrays > before { with_particles += 1; }
+        }
+    }
+    eprintln!("{arrays} nonempty particle arrays in {with_particles} of {files} mesh files");
 }

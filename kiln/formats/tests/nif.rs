@@ -215,3 +215,20 @@ fn short_optional_tails_leave_both_siblings_drawable() {
         assert!(mesh.size_mismatches.iter().any(|m| m.contains(diagnostic)));
     }
 }
+
+#[test]
+fn nonempty_particle_arrays_end_at_the_segment_table() {
+    for stored in [21, 1] { // 3 vertices * 6 words + 1 triangle * 3 words
+        let mut tri = triangle(1);
+        let size = tri.len() - 4;
+        put(&mut tri, size, stored);
+        tri.extend([0xa5; 42]); // two half-vector arrays and triangle indices
+        tri.extend(1u32.to_le_bytes());
+        tri.extend([0; 5]); // flags and first index
+        tri.extend(1u32.to_le_bytes());
+        let mesh = nif::parse(&blocks(&[("BSSubIndexTriShape", tri),
+            ("BSLightingShaderProperty", lighting(u32::MAX))])).unwrap();
+        assert_eq!(mesh.shapes[0].segments, [0..3]);
+        assert_eq!(mesh.size_mismatches.is_empty(), stored == 21);
+    }
+}
