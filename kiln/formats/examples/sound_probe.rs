@@ -1,4 +1,7 @@
 //! Census of live Skyrim sound forms and the sound fields of REGN/CELL/WRLD.
+//! NAMED totals count each winning file's uncompressed bytes once. Dialogue paths are
+//! derived from response and voice metadata and belong to a separate inventory.
+//! --list emits individual records, links and paths for comparison with quest_survey.
 use kiln_formats::bin::latin1;
 use kiln_formats::bsa::{Archives, Assets};
 use kiln_formats::esm::{
@@ -6,7 +9,11 @@ use kiln_formats::esm::{
     MergedIndex, REC_DELETED,
 };
 use kiln_formats::loadorder::LoadOrder;
-use std::{collections::BTreeMap, error::Error, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    path::Path,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const TYPES: [&[u8; 4]; 11] = [
@@ -103,6 +110,7 @@ struct Census<'a> {
     index: &'a MergedIndex,
     assets: &'a Assets,
     list: bool,
+    named: BTreeSet<String>,
 }
 
 impl Census<'_> {
@@ -163,6 +171,7 @@ impl Census<'_> {
                 if self.list {
                     println!("FILE {id:08X} {field} found {found}");
                 }
+                self.named.insert(found);
             } else {
                 n.missing += 1;
                 println!("FILE {id:08X} {field} missing {path}");
@@ -195,6 +204,7 @@ fn main() -> Result<std::process::ExitCode> {
         index: &index,
         assets: &assets,
         list,
+        named: BTreeSet::new(),
     };
     let mut counts: BTreeMap<_, _> = TYPES.iter().map(|&&tag| (tag, Counts::default())).collect();
     let mut ids: Vec<_> = index
@@ -221,6 +231,23 @@ fn main() -> Result<std::process::ExitCode> {
             latin1(&tag), n.live,n.decoded,n.linked,n.null,n.missing_targets,n.wrong_type,n.found,n.missing,n.directories);
         broken |= n.live != n.decoded || n.wrong_type != 0;
         dangling |= n.missing_targets != 0;
+    }
+    let mut sizes = BTreeMap::<String, (usize, u64)>::new();
+    for path in census.named {
+        let bytes = assets
+            .read(&path)?
+            .ok_or_else(|| format!("asset disappeared: {path}"))?;
+        let entry = sizes
+            .entry(path.rsplit_once('.').map_or("", |(_, ext)| ext).to_owned())
+            .or_default();
+        entry.0 += 1;
+        entry.1 += bytes.len() as u64;
+    }
+    for ext in ["wav", "xwm", "fuz"] {
+        sizes.entry(ext.to_owned()).or_default();
+    }
+    for (ext, (count, size)) in sizes {
+        println!("NAMED {ext} unique={count} bytes={size}");
     }
     if broken || !assets.issues.is_empty() {
         return Err("incomplete sound census; see diagnostics".into());
