@@ -420,6 +420,37 @@ fn topic_infos_replay_pnam_at_load_and_keep_deleted_anchors_out_of_evaluation() 
 }
 
 #[test]
+fn topic_preserves_an_unlinked_override_moves_a_linked_one_and_appends_a_new_info() {
+    use fixture::{group, record};
+    use kiln_formats::esm::quest::QuestReader;
+    use profile::field;
+
+    let topic = 0x900;
+    let dial = |infos: Vec<u8>| {
+        let mut records = record(b"DIAL", 0, topic, &[]);
+        records.extend(group(topic, 7, &infos));
+        group(u32::from_le_bytes(*b"DIAL"), 0, &records)
+    };
+    let [first, middle, moved, last] = [0x901, 0x902, 0x903, 0x904u32];
+    let new = 0x01000800;
+    let p = Profile::new();
+    let base = [first, middle, moved, last]
+        .into_iter()
+        .flat_map(|id| record(b"INFO", 0, id, &[]))
+        .collect();
+    p.plugin("Skyrim.esm", 1, &[], &dial(base));
+    let mut patch = record(b"INFO", 0, middle, &field(b"EDID", b"Updated"));
+    patch.extend(record(b"INFO", 0, moved, &field(b"PNAM", &last.to_le_bytes())));
+    patch.extend(record(b"INFO", 0, new, &[]));
+    p.plugin("Story.esp", 0, &["Skyrim.esm"], &dial(patch));
+    let order = p.order("*Story.esp\n");
+    let ix = MergedIndex::build(&order).unwrap();
+    let reader = QuestReader::new(&ix, &Archives::from_load_order(&order).unwrap(), "English").unwrap();
+    assert_eq!(reader.topic_infos(topic), &[first, middle, last, moved, new]);
+    assert_eq!(reader.info(middle).unwrap().editor_id, "Updated");
+}
+
+#[test]
 fn reader_preserves_unknown_fields_and_continues_at_the_next_boundary() {
     use kiln_formats::esm::{condition::Condition, quest::QuestReader, script::Value};
     use profile::field;

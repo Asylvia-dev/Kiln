@@ -1488,8 +1488,9 @@ impl DialogueIndex {
 
     /// xEdit wbImplementation.pas, TwbGroupRecord.Sort / DoInsertRecord:
     /// https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbImplementation.pas#L28606-L28615
-    /// Each contributor splices in file order. A missing PNAM appends; a present
-    /// PNAM with no loaded target inserts at the head.
+    /// For a new entry xEdit appends when PNAM is absent, and inserts at the head
+    /// for an explicit null. A same-topic override needs no insertion unless it
+    /// supplies PNAM.
     fn place_info(&mut self, index: &MergedIndex, contributor: usize, group: u32, header: super::RecHeader) -> R<()> {
         let Some(id) = index.order().resolve(contributor, header.form)?.map(|f| f.global) else {
             return Ok(());
@@ -1510,6 +1511,9 @@ impl DialogueIndex {
             .map(|(_, b)| -> R<Link> { Ok(index.resolve(&version, u32_field(b)?)?.map(|f| f.global)) })
             .transpose()?;
         if let Some(old_topic) = self.parents.insert(id, parent) {
+            if old_topic == parent && previous.is_none() {
+                return Ok(());
+            }
             if let Some(members) = self.topic_infos.get_mut(&old_topic) {
                 members.retain(|entry| *entry != id);
             }
