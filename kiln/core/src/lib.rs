@@ -18,6 +18,9 @@ pub mod tune;
 pub mod world;
 
 #[cfg(test)]
+mod replay;
+
+#[cfg(test)]
 mod tests {
     use crate::{DT, TICK_HZ};
     use crate::player::{step_player, PState};
