@@ -126,44 +126,44 @@ pub fn frame(cast: &Casting, palms: [Input; 2], alpha: f32) -> SpellFrame {
 
 impl App {
     pub fn spell_key(&mut self, key: KeyCode) -> bool {
-        let Some(m) = &mut self.magic else { return false };
+        let Some(m) = &mut self.game.magic else { return false };
         let was_open = m.book.open;
         let handled = m.book.key(key, &mut m.cast);
         if was_open != m.book.open {
             self.keys.clear();
-            self.jump_queued = false;
+            self.game.jump_queued = false;
             self.slash_gesture = Default::default();
         }
         handled
     }
 
     pub fn hand_button(&mut self, button: MouseButton, state: ElementState) {
-        if self.magic.as_ref().is_some_and(|m| m.book.open) { return; }
+        if self.game.magic.as_ref().is_some_and(|m| m.book.open) { return; }
         let down = state == ElementState::Pressed;
         let key = |k| i32::from(self.keys.contains(&k));
         let feet = Footwork::at_press(key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyW) - key(KeyCode::KeyS),
-            self.body.cur.on_ground > 0.5);
+            self.game.body.cur.on_ground > 0.5);
         let hand = match button {
             MouseButton::Left => 1, MouseButton::Right => 0,
             MouseButton::Middle if down => {
-                if let Some(m) = &mut self.magic { m.cast.queue(Edge::Jab); }
-                else { self.slash_gesture = Default::default(); self.swing.thrust_press(self.last_pose); }
+                if let Some(m) = &mut self.game.magic { m.cast.queue(Edge::Jab); }
+                else { self.slash_gesture = Default::default(); self.game.swing.thrust_press(self.game.last_pose); }
                 return;
             }
             _ => return,
         };
         let flick = if hand == 0 { None } else if down {
-            self.slash_gesture.press(self.input_epoch.elapsed().as_millis() as u64, self.tune.value.swing_dead_zone)
+            self.slash_gesture.press(self.input_epoch.elapsed().as_millis() as u64, self.game.tune.value.swing_dead_zone)
         } else { self.slash_gesture.release() };
-        if let Some(m) = &mut self.magic {
+        if let Some(m) = &mut self.game.magic {
             m.cast.queue(Edge::Button { hand, down, flick, feet });
         } else if hand == 0 {
             self.slash_gesture = Default::default();
-            self.swing.set_block(down, self.last_pose);
+            self.game.swing.set_block(down, self.game.last_pose);
         } else if down {
-            self.swing.primary_with_flick(self.last_pose, feet, flick);
+            self.game.swing.primary_with_flick(self.game.last_pose, feet, flick);
         } else {
-            self.swing.release_with_flick(flick);
+            self.game.swing.release_with_flick(flick);
         }
     }
 }

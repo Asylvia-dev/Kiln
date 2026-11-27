@@ -14,7 +14,8 @@ kiln/
     examples/  probe (format checks vs the install), nifinfo, water
   core/      shared simulation at one TICK_HZ (60): movement (generic over any Ground), physics, combat, AI, magic, schedules
   app/       the game: world loading, collision, renderer (wgpu), window (winit), controller
-             main.rs holds startup and the App; args.rs the flags, modes.rs the modes that finish before the world loads,
+             main.rs holds startup and the window App, game.rs the playable session,
+             args.rs the flags, modes.rs the modes that finish before the world loads,
              movement.rs the fixed-step player body, capture.rs shots and film strips, walk_check.rs and body_check.rs those suites
   build.sh   short build dir, GNU tools on PATH, locked dependencies
 play.ps1     checks the incremental release build, then runs it from the project root
@@ -184,7 +185,7 @@ The original offscreen renderer took 3.8–8.9 ms per frame at 3840×2160 on an 
 - **Collision** (`app/src/collision.rs`): the world's own triangles, from terrain and solid opaque meshes, about 1.1 M around Riverwood, in a 4 m grid. Alpha-tested shapes are excluded.
 - **Floor:** the highest walkable surface (normal Y ≥ 0.45) no higher than feet + 0.45 m, and never below the terrain whatever its slope. You walk under bridges and roofs and step up kerbs; steep slopes push back like walls.
 - **Walls:** two stacked spheres above the step height, pushed out of steep triangles.
-- **Movement:** `kiln_core::player::step_player`, generic over a `Ground` trait. The procedural test world and the Skyrim world run the same code. It runs at a fixed 60 Hz, and the camera interpolates between ticks.
+- **Movement:** `kiln_core::player::step_player`, generic over a `Ground` trait. The procedural test world and the Skyrim world run the same code. It runs at a fixed 60 Hz, and the camera interpolates between ticks. Play and the scripted trips call the same Game::tick for player movement, resident time, casting and combat. App::update spends frame time and hit-stop, delivers fight feedback, validates replay progress and interpolates the camera.
 
 ## Magic
 

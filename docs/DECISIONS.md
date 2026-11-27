@@ -10,6 +10,10 @@ For NIFs, the first use of each linked block or name is covered by its stored by
 
 The install has 524 nonempty SSE particle arrays in 350 mesh files. Each stores six 16-bit words per vertex and three per triangle. A nonzero field enables the arrays, so their schema counts locate the next field even when an exporter misstates the size. [niftools BSTriShape definition](https://github.com/niftools/nifxml/blob/develop/nif.xml#L7497-L7516)
 
+## 2026-11-26 — The session owns the commands consumed by simulation
+
+Game owns queued jumps, shoves and resets alongside the bodies they affect. App turns raw keyboard and timed mouse gestures into those commands, owns the sound variation seed, and selects static preload during window setup. Scripted trips use the same session as play.
+
 ## 2026-11-26 — First spine wave: four changes a player can't see
 
 Each lane had to leave every result line of the gate unchanged, so the wave could land before anyone played the work under it.
