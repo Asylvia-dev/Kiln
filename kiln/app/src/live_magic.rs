@@ -48,6 +48,33 @@ impl LiveMagic {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{optional_feature, test_install::{group, record, Profile}};
+    use kiln_formats::{esm, navmesh::Navmesh};
+
+    #[test]
+    fn rejected_mod_records_leave_other_features_available() {
+        let install = Profile::new();
+        let cell = 0x801;
+        let nav = group(cell, esm::G_CELL_CHILDREN, &record(b"NAVM", 0, 0x01000802, &[]));
+        install.plugin("Skyrim.esm", 1, &[], &record(b"KYWD", 0, 0x800, &[]));
+        for tag in [b"SPEL", b"MGEF", b"PROJ"] {
+            let records = [record(tag, 0, 0x01000803, &[]), nav.clone()].concat();
+            install.plugin("Broken.esp", 0, &["Skyrim.esm"], &records);
+            let index = MergedIndex::build(&install.order("*Broken.esp")).unwrap();
+            let magic = MagicRecords::read_merged(&index);
+            assert!(magic.as_ref().err().unwrap().to_string().contains("Broken.esp"));
+            assert!(optional_feature("spellcasting", magic).is_none());
+            let mesh = Navmesh::in_merged_cell(&index, cell);
+            assert!(mesh.as_ref().err().unwrap().to_string().contains("NAVM"));
+            assert!(optional_feature("Riverwood resident", mesh).is_none());
+            assert!(index.get(0x800).is_some());
+        }
+    }
+}
+
 /// Ease the chase camera across the equipped shoulder so the back cannot hide the spell.
 pub fn shoulder_side(cast: &Casting) -> f32 {
     if matches!(cast.caster.hands[0].equipped(), Equipped::Spell(_)) { -0.78 }

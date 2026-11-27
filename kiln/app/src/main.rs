@@ -204,6 +204,10 @@ pub fn char_model(feet_render: Vec3, yaw: f32) -> glam::Mat4 {
     world::game_to_render() * glam::Mat4::from_translation(g) * glam::Mat4::from_rotation_z(yaw)
 }
 
+fn optional_feature<T, E: std::fmt::Display>(name: &str, result: Result<T, E>) -> Option<T> {
+    result.map_err(|e| eprintln!("kiln: {name} unavailable: {e}")).ok()
+}
+
 fn main() {
     let started = std::time::Instant::now();
     let mut a: Args = args();
@@ -380,9 +384,8 @@ fn main() {
         let (g, q) = b.sword.pose(&b.rd, 1.0);
         sword::unplace(to_local(b.rd.origin, body.eye(1.0)), sword::view_basis(cam.yaw, cam.pitch), g, q)
     });
-    let resident = visits.as_ref().map(|v|
-        resident::ResidentPlay::open(&v.tamriel, v, a.start_hour, a.show_clock, &tune.value)
-    ).transpose().unwrap_or_else(|e| interiors::start_error("load Riverwood resident", e));
+    let resident = visits.as_ref().and_then(|v| optional_feature("Riverwood resident",
+        resident::ResidentPlay::open(&v.tamriel, v, a.start_hour, a.show_clock, &tune.value)));
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
         game: Game {
@@ -682,10 +685,8 @@ impl ApplicationHandler for App {
         surface.configure(&gpu.device, &config);
         let files = self.game.files.clone();
         if let Some(files) = files.as_ref().filter(|_| self.game.replay.is_none()) {
-            match live_magic::LiveMagic::load(&mut gpu, files.index(), files.archives(), self.game.body.feet(1.0)) {
-                Ok(magic) => self.game.magic = Some(magic),
-                Err(e) => { self.game.failure = Some(format!("load spell ingredients: {e}")); el.exit(); return; }
-            }
+            self.game.magic = optional_feature("spellcasting", live_magic::LiveMagic::load(
+                &mut gpu, files.index(), files.archives(), self.game.body.feet(1.0)));
         }
         let mut uploader = gpu.stream_uploader();
         if self.game.body.interior {
