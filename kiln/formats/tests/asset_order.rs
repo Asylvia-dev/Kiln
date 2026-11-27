@@ -141,10 +141,8 @@ fn invalid_index_counts_offsets_and_sizes_are_rejected_before_payload_reads() {
         (8, 0),
         (16, u32::MAX),
         (20, u32::MAX),
-        (24, u32::MAX),
         (28, u32::MAX),
         (44, 2),
-        (52, 0),
         (76, 1 << 28),
         (80, 0),
     ] {
@@ -158,6 +156,35 @@ fn invalid_index_counts_offsets_and_sizes_are_rejected_before_payload_reads() {
     no_terminator[name_end] = b'!';
     fs::write(&path, no_terminator).unwrap();
     assert!(Bsa::open(&path).is_err());
+}
+
+#[test]
+fn folder_offsets_allow_gaps_and_packed_archives_can_have_stale_hints() {
+    let f = Fixture::new();
+    let path = f.data().join("layout.bsa");
+    for version in [104, 105] {
+        let first_block = if version == 105 { 60 } else { 52 };
+        let offset_at = if version == 105 { 52 } else { 48 };
+        let original = archive(version, 3, b"data");
+        let gap = b"unused";
+        let mut spaced = original.clone();
+        for at in [offset_at, first_block + 20] {
+            let old = u32::from_le_bytes(spaced[at..at + 4].try_into().unwrap());
+            spaced[at..at + 4].copy_from_slice(&(old + gap.len() as u32).to_le_bytes());
+        }
+        spaced.splice(first_block..first_block, gap.iter().copied());
+        fs::write(&path, spaced).unwrap();
+        let archives = Archives::open_data_dir(&f.data()).unwrap();
+        assert_eq!(archives.read(KEY).unwrap().unwrap(), b"data");
+        drop(archives);
+
+        for (at, value) in [(24, u32::MAX), (offset_at, 0)] {
+            let mut packed = original.clone();
+            packed[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            fs::write(&path, packed).unwrap();
+            assert_eq!(Bsa::open(&path).unwrap().read(KEY).unwrap().unwrap(), b"data");
+        }
+    }
 }
 
 #[test]
@@ -178,7 +205,7 @@ fn embedded_name_is_skipped_within_entry_bounds() {
 }
 
 #[test]
-fn zero_padding_after_declared_file_names_is_accepted() {
+fn spare_bytes_after_declared_file_names_are_ignored() {
     let f = Fixture::new();
     let path = f.data().join("padded.bsa");
     let mut bytes = archive(105, 3, b"data");
@@ -189,9 +216,12 @@ fn zero_padding_after_declared_file_names_is_accepted() {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     let at = bytes.len() - 4;
-    bytes.splice(at..at, [0; 9]);
-    fs::write(&path, bytes).unwrap();
-    assert_eq!(Bsa::open(&path).unwrap().read(KEY).unwrap().unwrap(), b"data");
+    for fill in [0, 0x7f] {
+        let mut padded = bytes.clone();
+        padded.splice(at..at, [fill; 9]);
+        fs::write(&path, padded).unwrap();
+        assert_eq!(Bsa::open(&path).unwrap().read(KEY).unwrap().unwrap(), b"data");
+    }
 }
 
 fn read_body(path: &Path, version: u32, bytes: &[u8]) -> std::io::Result<Option<Vec<u8>>> {
