@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Preserve the owning slot of injected forms
+
+A plugin's HEDR and master list determine how to read its self-slot object numbers. A save records the resolved owner. Restoring that owner's prefix directly preserves low IDs that a newer plugin injects into an older master's slot.
+
 ## 2026-11-26 — Share a load-order snapshot with streaming
 
 The merged index owns the small plugin naming and master tables. Keeping them with the winning headers lets a worker resolve links after discovery returns and lets saves recover the owning plugin from a full or light slot. The snapshot also retains immutable plugin bytes and shares each plugin by filename through an Arc so the game can reuse its 250 MiB Skyrim master. A file lock per plugin made sixteen-thread placement reads take 24.65 ms across 1,000 populated cells. Shared bytes reduced that to 0.66 ms on the same records.

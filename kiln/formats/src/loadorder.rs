@@ -71,8 +71,9 @@ impl FormId {
         &self.plugin
     }
 
+    /// Restore the owning slot from a save, including forms injected by another plugin.
     pub fn global(&self, order: &LoadOrder) -> Result<u32, EsmError> {
-        Ok(order.form(&self.plugin, self.local)?.global)
+        Ok(LoadOrder::owned_form(order.named_plugin(&self.plugin)?, self.local)?.global)
     }
 }
 
@@ -168,6 +169,12 @@ pub struct Entry {
     pub prefix: Prefix,
     // Slot in this file's MAST table -> position in the precedence list, followed by self.
     origins: Vec<usize>,
+}
+
+impl Entry {
+    fn hardcoded(&self, slot: usize, local: u32) -> bool {
+        local < 0x800 && (slot == 0 || self.header.version < 1.71 || self.header.masters.is_empty())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -387,14 +394,19 @@ impl LoadOrder {
         Some(FormId::new(&owner.header.name, local))
     }
 
-    pub fn form(&self, plugin: &str, local: u32) -> Result<Form<'_>, EsmError> {
+    fn named_plugin(&self, plugin: &str) -> Result<&Entry, EsmError> {
         let key = plugin.to_lowercase();
-        let entry = self
-            .plugins
+        self.plugins
             .iter()
             .find(|e| e.header.name.to_lowercase() == key)
-            .ok_or_else(|| EsmError(format!("inactive plugin {plugin}")))?;
-        Self::owned_form(entry, local)
+            .ok_or_else(|| EsmError(format!("inactive plugin {plugin}")))
+    }
+
+    /// Interpret a plugin's self-slot object number. Legacy and masterless low IDs belong to Skyrim.
+    pub fn form(&self, plugin: &str, local: u32) -> Result<Form<'_>, EsmError> {
+        let entry = self.named_plugin(plugin)?;
+        let owner = if entry.hardcoded(entry.header.masters.len(), local) { &self.plugins[0] } else { entry };
+        Self::owned_form(owner, local)
     }
 
     fn owned_form(entry: &Entry, local: u32) -> Result<Form<'_>, EsmError> {
@@ -423,7 +435,7 @@ impl LoadOrder {
         let local = raw & 0xff_ffff;
         let slot = (raw >> 24) as usize;
         let owner =
-            if raw < 0x800 || (local < 0x800 && (entry.header.version < 1.71 || entry.header.masters.is_empty())) {
+            if entry.hardcoded(slot, local) {
                 0 // hardcoded forms in the game master
             } else {
                 // xEdit's FixedFormID clamps excess file indices to self. The shipped
