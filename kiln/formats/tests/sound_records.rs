@@ -20,6 +20,39 @@ fn index(records: &[u8]) -> MergedIndex {
 }
 
 #[test]
+fn extensions_and_duplicate_scalars_preserve_the_record_and_report_their_bytes() {
+    use kiln_formats::esm::sound::{FieldIssue, RawField};
+    let fields = [
+        field(b"EDID", b"original\0"),
+        field(b"ANAM", b"first.wav\0"),
+        field(b"MODX", &[0xfa, 0x04]),
+        field(b"GNAM", &0u32.to_le_bytes()),
+        field(b"GNAM", &0x810u32.to_le_bytes()),
+        field(b"EDID", b"replacement\0"),
+        field(b"ANAM", b"second.wav\0"),
+    ]
+    .concat();
+    let ix = index(&record(b"SNDR", 0, 0x820, &fields));
+    let form = SoundRecord::read(&ix, 0x820).unwrap();
+    assert_eq!(form.editor_id.as_deref(), Some("original"));
+    let SoundData::Descriptor(d) = form.data else { panic!() };
+    assert_eq!(d.category, Some(0));
+    assert_eq!(d.files, ["first.wav", "second.wav"]);
+    let raw = |tag, bytes: &[u8]| RawField {
+        tag,
+        bytes: bytes.to_vec(),
+    };
+    assert_eq!(
+        form.issues,
+        [
+            FieldIssue::Unknown(raw(*b"MODX", &[0xfa, 0x04])),
+            FieldIssue::RepeatedScalar(raw(*b"GNAM", &0x810u32.to_le_bytes())),
+            FieldIssue::RepeatedScalar(raw(*b"EDID", b"replacement\0")),
+        ]
+    );
+}
+
+#[test]
 fn descriptor_override_uses_its_own_master_table_and_keeps_sound_controls() {
     let p = Profile::new();
     let descriptor = |fields| group(u32::from_le_bytes(*b"SNDR"), G_TOP, &record(b"SNDR", 0, 0x850, fields));

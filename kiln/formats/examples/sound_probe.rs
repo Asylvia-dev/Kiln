@@ -5,7 +5,7 @@
 use kiln_formats::bin::latin1;
 use kiln_formats::bsa::{Archives, Assets};
 use kiln_formats::esm::{
-    sound::{AudioDirectory, SoundData, SoundRecord},
+    sound::{AudioDirectory, FieldIssue, SoundData, SoundRecord},
     MergedIndex, REC_DELETED,
 };
 use kiln_formats::loadorder::LoadOrder;
@@ -24,6 +24,7 @@ const TYPES: [&[u8; 4]; 11] = [
 struct Counts {
     live: usize,
     decoded: usize,
+    field_issues: usize,
     linked: usize,
     null: usize,
     missing_targets: usize,
@@ -117,6 +118,14 @@ impl Census<'_> {
     fn inspect(&mut self, id: u32, tag: &str, form: &SoundRecord, n: &mut Counts) -> Result<()> {
         if self.list {
             println!("RECORD {id:08X} {tag} {}", form.editor_id.as_deref().unwrap_or(""));
+        }
+        for issue in &form.issues {
+            let (reason, field) = match issue {
+                FieldIssue::Unknown(f) => ("unknown", f),
+                FieldIssue::RepeatedScalar(f) => ("repeated scalar", f),
+            };
+            println!("FIELD-ISSUE {tag} {id:08X} {} {reason}", latin1(&field.tag));
+            n.field_issues += 1;
         }
         let refs = References::of(&form.data);
         for (field, target, types) in refs.links {
@@ -228,14 +237,16 @@ fn main() -> Result<()> {
     let mut missing_targets = 0;
     let mut missing_files = 0;
     for (tag, n) in counts {
-        println!("TYPE {} live={} decoded_to_end={} links={} null={} missing_targets={} wrong_type={} files_found={} files_missing={} directory_names={}",
-            latin1(&tag), n.live,n.decoded,n.linked,n.null,n.missing_targets,n.wrong_type,n.found,n.missing,n.directories);
-        broken |= n.live != n.decoded || n.wrong_type != 0;
+        println!("TYPE {} live={} decoded_to_end={} field_issues={} links={} null={} missing_targets={} wrong_type={} files_found={} files_missing={} directory_names={}",
+            latin1(&tag), n.live,n.decoded,n.field_issues,n.linked,n.null,n.missing_targets,n.wrong_type,n.found,n.missing,n.directories);
+        broken |= n.live != n.decoded || n.wrong_type != 0 || n.field_issues != 0;
         missing_targets += n.missing_targets;
         missing_files += n.missing;
     }
     if missing_targets != 0 || missing_files != 0 {
-        println!("NOTE missing_targets={missing_targets} missing_files={missing_files} (listed in LINK and FILE rows above)");
+        println!(
+            "NOTE missing_targets={missing_targets} missing_files={missing_files} (listed in LINK and FILE rows above)"
+        );
     }
     let mut sizes = BTreeMap::<String, (usize, u64)>::new();
     for path in census.named {

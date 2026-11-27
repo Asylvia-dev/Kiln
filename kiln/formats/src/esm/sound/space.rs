@@ -10,13 +10,13 @@ pub struct AcousticSpace {
 }
 
 impl AcousticSpace {
-    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         match &f.tag {
-            b"OBND" => self.bounds = Some(f.bounds()?),
-            b"SNAM" => self.ambient = Some(f.link()?),
-            b"RDAT" => self.region = Some(f.link()?),
-            b"BNAM" => self.reverb = Some(f.link()?),
-            _ => return f.unknown(),
+            b"OBND" => f.set(&mut self.bounds, Field::bounds)?,
+            b"SNAM" => f.set(&mut self.ambient, Field::link)?,
+            b"RDAT" => f.set(&mut self.region, Field::link)?,
+            b"BNAM" => f.set(&mut self.reverb, Field::link)?,
+            _ => f.unknown(),
         }
         Ok(())
     }
@@ -45,26 +45,28 @@ pub struct ReverbParameters {
 }
 
 impl Reverb {
-    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         if &f.tag != b"DATA" {
-            return f.unknown();
+            f.unknown();
+            return Ok(());
         }
-        let b = f.fixed::<14>()?;
-        self.parameters = Some(ReverbParameters {
-            decay_ms: u16::from_le_bytes([b[0], b[1]]),
-            hf_reference_hz: u16::from_le_bytes([b[2], b[3]]),
-            room_filter: b[4] as i8,
-            room_hf_filter: b[5] as i8,
-            reflections: b[6] as i8,
-            reverb_amplitude: b[7] as i8,
-            decay_hf_ratio_percent: b[8],
-            scaled_reflect_delay: b[9],
-            reverb_delay_ms: b[10],
-            diffusion_percent: b[11],
-            density_percent: b[12],
-            unknown: b[13],
-        });
-        Ok(())
+        f.set(&mut self.parameters, |f| {
+            let b = f.fixed::<14>()?;
+            Ok(ReverbParameters {
+                decay_ms: u16::from_le_bytes([b[0], b[1]]),
+                hf_reference_hz: u16::from_le_bytes([b[2], b[3]]),
+                room_filter: b[4] as i8,
+                room_hf_filter: b[5] as i8,
+                reflections: b[6] as i8,
+                reverb_amplitude: b[7] as i8,
+                decay_hf_ratio_percent: b[8],
+                scaled_reflect_delay: b[9],
+                reverb_delay_ms: b[10],
+                diffusion_percent: b[11],
+                density_percent: b[12],
+                unknown: b[13],
+            })
+        })
     }
 }
 
@@ -92,7 +94,7 @@ pub struct RegionSound {
 }
 
 impl RegionAudio {
-    pub(super) fn field(&mut self, f: &Field<'_>, in_sound_entry: &mut bool) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>, in_sound_entry: &mut bool) -> Result<()> {
         match &f.tag {
             b"RDAT" => {
                 // xEdit leaves the trailing bytes unspecified; the first six are the header.
@@ -114,7 +116,7 @@ impl RegionAudio {
                     .filter(|_| *in_sound_entry)
                     .ok_or_else(|| EsmError("region sound outside a sound RDAT".into()))?;
                 if &f.tag == b"RDMO" {
-                    entry.music = Some(f.link()?);
+                    f.set(&mut entry.music, Field::link)?;
                 } else {
                     for b in f.entries::<12>()? {
                         entry.sounds.push(RegionSound {
@@ -140,10 +142,10 @@ pub struct CellAudio {
 }
 
 impl CellAudio {
-    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         match &f.tag {
-            b"XCAS" => self.acoustic_space = Some(f.link()?),
-            b"XCMO" => self.music = Some(f.link()?),
+            b"XCAS" => f.set(&mut self.acoustic_space, Field::link)?,
+            b"XCMO" => f.set(&mut self.music, Field::link)?,
             b"XCLR" => f.links(&mut self.regions)?,
             _ => {}
         }

@@ -20,6 +20,14 @@ pub struct RawField {
     pub bytes: Vec<u8>,
 }
 
+/// A well-framed field retained alongside the typed record, in encounter order.
+#[derive(Debug, PartialEq)]
+pub enum FieldIssue {
+    Unknown(RawField),
+    /// The typed value comes from the first occurrence. This holds the later occurrence.
+    RepeatedScalar(RawField),
+}
+
 #[derive(Debug)]
 pub enum SoundData {
     Descriptor(Descriptor),
@@ -42,6 +50,7 @@ pub enum SoundData {
 pub struct SoundRecord {
     pub editor_id: Option<String>,
     pub data: SoundData,
+    pub issues: Vec<FieldIssue>,
 }
 
 impl SoundRecord {
@@ -67,39 +76,45 @@ impl SoundRecord {
         };
         let mut in_sound_entry = false;
         let mut editor_id = None;
+        let mut issues = Vec::new();
         let payload = index.data(record)?;
         for (tag, bytes) in checked_subrecords(&payload)? {
-            let f = Field {
+            let mut f = Field {
                 tag,
                 bytes,
                 index,
                 record,
+                issues: &mut issues,
             };
             if tag == *b"EDID" {
-                editor_id = Some(f.text()?);
+                f.set(&mut editor_id, Field::text)?;
                 continue;
             }
             let result = match &mut data {
-                SoundData::Cell(v) => v.field(&f),
+                SoundData::Cell(v) => v.field(&mut f),
                 SoundData::World { music } => {
                     if &tag == b"ZNAM" {
-                        *music = Some(f.link()?);
+                        f.set(music, Field::link)?;
                     }
                     Ok(())
                 }
-                SoundData::Space(v) => v.field(&f),
-                SoundData::Reverb(v) => v.field(&f),
-                SoundData::Region(v) => v.field(&f, &mut in_sound_entry),
-                SoundData::Music(v) => v.field(&f),
-                SoundData::Track(v) => v.field(&f),
-                SoundData::Descriptor(v) => v.field(&f),
-                SoundData::Marker(v) => v.field(&f),
-                SoundData::Output(v) => v.field(&f),
-                SoundData::Category(v) => v.field(&f),
+                SoundData::Space(v) => v.field(&mut f),
+                SoundData::Reverb(v) => v.field(&mut f),
+                SoundData::Region(v) => v.field(&mut f, &mut in_sound_entry),
+                SoundData::Music(v) => v.field(&mut f),
+                SoundData::Track(v) => v.field(&mut f),
+                SoundData::Descriptor(v) => v.field(&mut f),
+                SoundData::Marker(v) => v.field(&mut f),
+                SoundData::Output(v) => v.field(&mut f),
+                SoundData::Category(v) => v.field(&mut f),
             };
             result.map_err(|e| EsmError(format!("{} {id:08X} {}: {e}", latin1(&record.header.tag), latin1(&tag))))?;
         }
-        Ok(Self { editor_id, data })
+        Ok(Self {
+            editor_id,
+            data,
+            issues,
+        })
     }
 }
 
@@ -108,6 +123,7 @@ struct Field<'a> {
     bytes: &'a [u8],
     index: &'a MergedIndex,
     record: &'a MergedRecord,
+    issues: &'a mut Vec<FieldIssue>,
 }
 
 impl Field<'_> {
@@ -158,8 +174,20 @@ impl Field<'_> {
             bytes: self.bytes.to_vec(),
         }
     }
-    fn unknown(&self) -> Result<()> {
-        Err(EsmError("unrecognized sound field".into()))
+    fn unknown(&mut self) {
+        self.issues.push(FieldIssue::Unknown(self.raw()));
+    }
+    fn repeated(&mut self, already_present: bool) -> bool {
+        if already_present {
+            self.issues.push(FieldIssue::RepeatedScalar(self.raw()));
+        }
+        already_present
+    }
+    fn set<T>(&mut self, slot: &mut Option<T>, read: impl FnOnce(&Self) -> Result<T>) -> Result<()> {
+        if !self.repeated(slot.is_some()) {
+            *slot = Some(read(self)?);
+        }
+        Ok(())
     }
 }
 

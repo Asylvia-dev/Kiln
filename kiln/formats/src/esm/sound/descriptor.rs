@@ -32,34 +32,34 @@ pub struct Levels {
 }
 
 impl Descriptor {
-    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         match &f.tag {
-            b"CNAM" => self.kind = Some(f.uint()?),
-            b"GNAM" => self.category = Some(f.link()?),
-            b"SNAM" => self.alternate_for = Some(f.link()?),
-            b"ONAM" => self.output_model = Some(f.link()?),
+            b"CNAM" => f.set(&mut self.kind, Field::uint)?,
+            b"GNAM" => f.set(&mut self.category, Field::link)?,
+            b"SNAM" => f.set(&mut self.alternate_for, Field::link)?,
+            b"ONAM" => f.set(&mut self.output_model, Field::link)?,
             b"ANAM" => self.files.push(f.text()?),
-            b"FNAM" => self.localized_string = Some(f.bytes.to_vec()),
+            b"FNAM" => f.set(&mut self.localized_string, |f| Ok(f.bytes.to_vec()))?,
             b"CTDA" | b"CIS1" | b"CIS2" => self.conditions.push(f.raw()),
-            b"LNAM" => {
+            b"LNAM" => f.set(&mut self.playback, |f| {
                 let &[a, looping, b, rumble] = f.fixed()?;
-                self.playback = Some(Playback {
+                Ok(Playback {
                     looping,
                     rumble,
                     unknown: [a, b],
-                });
-            }
-            b"BNAM" => {
+                })
+            })?,
+            b"BNAM" => f.set(&mut self.levels, |f| {
                 let &[shift, spread, priority, variance_db, lo, hi] = f.fixed()?;
-                self.levels = Some(Levels {
+                Ok(Levels {
                     frequency_shift_percent: shift as i8,
                     frequency_variance_percent: spread as i8,
                     priority,
                     variance_db,
                     attenuation_hundredths_db: u16::from_le_bytes([lo, hi]),
-                });
-            }
-            _ => return f.unknown(),
+                })
+            })?,
+            _ => f.unknown(),
         }
         Ok(())
     }
@@ -84,13 +84,13 @@ impl Field<'_> {
 }
 
 impl Marker {
-    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         match &f.tag {
-            b"SDSC" => self.descriptor = Some(f.link()?),
-            b"OBND" => self.bounds = Some(f.bounds()?),
-            b"FNAM" => self.legacy_file = Some(f.text()?),
-            b"SNDD" => self.legacy_data = Some(f.bytes.to_vec()),
-            _ => return f.unknown(),
+            b"SDSC" => f.set(&mut self.descriptor, Field::link)?,
+            b"OBND" => f.set(&mut self.bounds, Field::bounds)?,
+            b"FNAM" => f.set(&mut self.legacy_file, Field::text)?,
+            b"SNDD" => f.set(&mut self.legacy_data, |f| Ok(f.bytes.to_vec()))?,
+            _ => f.unknown(),
         }
         Ok(())
     }
@@ -115,28 +115,34 @@ pub struct Attenuation {
 }
 
 impl OutputModel {
-    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         match &f.tag {
             b"NAM1" => {
-                let &[flags, _, _, send] = f.fixed()?;
-                self.flags = Some(flags);
-                self.reverb_send_percent = Some(send);
+                if !f.repeated(self.flags.is_some()) {
+                    let &[flags, _, _, send] = f.fixed()?;
+                    self.flags = Some(flags);
+                    self.reverb_send_percent = Some(send);
+                }
             }
-            b"MNAM" => self.kind = Some(f.uint()?),
-            b"ONAM" => {
+            b"MNAM" => f.set(&mut self.kind, Field::uint)?,
+            b"ONAM" => f.set(&mut self.routing, |f| {
                 let bytes = f.fixed::<24>()?;
-                self.routing = Some(std::array::from_fn(|i| bytes[i * 8..i * 8 + 8].try_into().unwrap()));
-            }
-            b"ANAM" => {
+                Ok(std::array::from_fn(|i| bytes[i * 8..i * 8 + 8].try_into().unwrap()))
+            })?,
+            b"ANAM" => f.set(&mut self.attenuation, |f| {
                 let bytes = f.fixed::<20>()?;
-                self.attenuation = Some(Attenuation {
+                Ok(Attenuation {
                     min_distance: f32::from_le_bytes(bytes[4..8].try_into().unwrap()),
                     max_distance: f32::from_le_bytes(bytes[8..12].try_into().unwrap()),
                     curve: bytes[12..17].try_into().unwrap(),
-                });
+                })
+            })?,
+            b"CNAM" | b"SNAM" | b"FNAM" => {
+                if !f.repeated(self.legacy_data.iter().any(|field| field.tag == f.tag)) {
+                    self.legacy_data.push(f.raw());
+                }
             }
-            b"CNAM" | b"SNAM" | b"FNAM" => self.legacy_data.push(f.raw()),
-            _ => return f.unknown(),
+            _ => f.unknown(),
         }
         Ok(())
     }
@@ -153,14 +159,14 @@ pub struct Category {
 }
 
 impl Category {
-    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+    pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         match &f.tag {
-            b"FULL" => self.name_bytes = Some(f.bytes.to_vec()),
-            b"FNAM" => self.flags = Some(f.uint()?),
-            b"PNAM" => self.parent = Some(f.link()?),
-            b"VNAM" => self.volume = Some(f.word()?),
-            b"UNAM" => self.menu_value = Some(f.word()?),
-            _ => return f.unknown(),
+            b"FULL" => f.set(&mut self.name_bytes, |f| Ok(f.bytes.to_vec()))?,
+            b"FNAM" => f.set(&mut self.flags, Field::uint)?,
+            b"PNAM" => f.set(&mut self.parent, Field::link)?,
+            b"VNAM" => f.set(&mut self.volume, Field::word)?,
+            b"UNAM" => f.set(&mut self.menu_value, Field::word)?,
+            _ => f.unknown(),
         }
         Ok(())
     }
