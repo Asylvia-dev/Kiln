@@ -454,8 +454,8 @@ fn nav_survey(data: &std::path::Path, w: &crate::world::WorldData, ground: &Coll
     diffs.sort_by(f32::total_cmp);
     let median = diffs.get(diffs.len() / 2).copied().unwrap_or(f32::MAX);
     let near = diffs.iter().filter(|d| **d < 0.02).count() as f32 / diffs.len().max(1) as f32;
-    let pass = nav.read > 15_000 && nav.broken <= 100 && nav.kept > 0 && near > 0.2;
-    println!("{} Skyrim's navigation meshes: {} NAVM records read exactly from the active load order in {:.1} s ({} edges in {} meshes name a neighbour that does not share them, left unjoined); around Riverwood {} meshes, {} triangles, {} links between them joined and {} dropped (not meeting their edge); {:.0}% of the vertices over terrain lie on it within 2 cm (the rest on floors, rocks and steps; median {:.2} m)", verdict(pass), nav.read, nav.seconds, nav.broken, nav.broken_meshes, nav.kept, m.tris.len(), nav.joined, nav.dropped, near * 100.0, median);
+    let pass = nav.read > 15_000 && nav.internal > 0 && nav.broken <= nav.internal / 10_000 && nav.kept > 0 && near > 0.2;
+    println!("{} Skyrim's navigation meshes: {} NAVM records read exactly from the active load order in {:.1} s ({} of {} internal neighbour entries malformed ({:.3} per 10,000 in {} meshes), left unjoined); around Riverwood {} meshes, {} triangles, {} links between them joined and {} dropped (not meeting their edge); {:.0}% of the vertices over terrain lie on it within 2 cm (the rest on floors, rocks and steps; median {:.2} m)", verdict(pass), nav.read, nav.seconds, nav.broken, nav.internal, nav.broken as f64 * 10_000.0 / nav.internal as f64, nav.broken_meshes, nav.kept, m.tris.len(), nav.joined, nav.dropped, near * 100.0, median);
     (Some(std::sync::Arc::new(nav)), pass)
 }
 

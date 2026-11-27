@@ -30,6 +30,7 @@ pub struct Nav {
     /// Neighbours named across an edge they do not share, across the active order and in how many
     /// meshes (left unjoined).
     pub broken: usize,
+    pub internal: usize,
     pub broken_meshes: usize,
     pub seconds: f32,
 }
@@ -58,12 +59,14 @@ impl Nav {
         let all = Navmesh::in_merged_range(&index, ..).map_err(|e| e.to_string())?;
         let read = all.len();
         let broken = all.iter().map(|m| m.broken.len()).sum();
+        let internal = all.iter().flat_map(|m| &m.tris)
+            .map(|t| (0..3).filter(|&k| !t.external(k) && t.edge[k] >= 0).count()).sum();
         let broken_meshes = all.iter().filter(|m| !m.broken.is_empty()).count();
         let near = |p: &Parent| matches!(*p, Parent::Grid { world, x, y } if world == TAMRIEL && (x as i32 - centre.0).abs() <= radius && (y as i32 - centre.1).abs() <= radius);
         let meshes: Vec<&Navmesh> = all.iter().filter(|m| near(&m.parent)).collect();
         let kept = meshes.len();
         let (mesh, joined, dropped) = assemble(&meshes);
-        Ok(Nav { mesh, read, kept, joined, dropped, broken, broken_meshes, seconds: start.elapsed().as_secs_f32() })
+        Ok(Nav { mesh, read, kept, joined, dropped, broken, internal, broken_meshes, seconds: start.elapsed().as_secs_f32() })
     }
 }
 
