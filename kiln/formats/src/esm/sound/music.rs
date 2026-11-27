@@ -16,8 +16,8 @@ impl MusicType {
             b"FNAM" => self.flags = Some(f.uint()?),
             b"PNAM" => {
                 let &[p, q, d, e] = f.fixed()?;
-                self.priority = Some(u16::from_le_bytes([p,q]));
-                self.ducking_hundredths_db = Some(u16::from_le_bytes([d,e]));
+                self.priority = Some(u16::from_le_bytes([p, q]));
+                self.ducking_hundredths_db = Some(u16::from_le_bytes([d, e]));
             }
             b"WNAM" => self.fade_seconds = Some(f.float()?),
             b"TNAM" => f.links(&mut self.tracks)?,
@@ -65,7 +65,9 @@ impl MusicTrack {
                     count: u32::from_le_bytes(bytes[8..].try_into().unwrap()),
                 });
             }
-            b"FNAM" => self.cue_points.extend(f.entries()?.iter().copied().map(f32::from_le_bytes)),
+            b"FNAM" => self
+                .cue_points
+                .extend(f.entries()?.iter().copied().map(f32::from_le_bytes)),
             b"SNAM" => f.links(&mut self.palette)?,
             b"CITC" => self.condition_count = Some(f.uint()?),
             b"CTDA" | b"CIS1" | b"CIS2" => self.conditions.push(f.raw()),

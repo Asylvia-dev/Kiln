@@ -33,7 +33,9 @@ pub enum SoundData {
     Region(RegionAudio),
     Cell(CellAudio),
     /// Worldspace music from ZNAM (xEdit wbDefinitionsTES5.pas, WRLD).
-    World { music: Option<u32> },
+    World {
+        music: Option<u32>,
+    },
 }
 
 #[derive(Debug)]
@@ -45,7 +47,9 @@ pub struct SoundRecord {
 impl SoundRecord {
     /// Read one winning live record. The entire subrecord stream must be well framed.
     pub fn read(index: &MergedIndex, id: u32) -> Result<Self> {
-        let record = index.get(id).filter(|r| r.header.flags & REC_DELETED == 0)
+        let record = index
+            .get(id)
+            .filter(|r| r.header.flags & REC_DELETED == 0)
             .ok_or_else(|| EsmError(format!("missing live sound record {id:08X}")))?;
         let mut data = match &record.header.tag {
             b"CELL" => SoundData::Cell(CellAudio::default()),
@@ -65,7 +69,12 @@ impl SoundRecord {
         let mut editor_id = None;
         let payload = index.data(record)?;
         for (tag, bytes) in checked_subrecords(&payload)? {
-            let f = Field { tag, bytes, index, record };
+            let f = Field {
+                tag,
+                bytes,
+                index,
+                record,
+            };
             if tag == *b"EDID" {
                 editor_id = Some(f.text()?);
                 continue;
@@ -73,7 +82,9 @@ impl SoundRecord {
             let result = match &mut data {
                 SoundData::Cell(v) => v.field(&f),
                 SoundData::World { music } => {
-                    if &tag == b"ZNAM" { *music = Some(f.link()?); }
+                    if &tag == b"ZNAM" {
+                        *music = Some(f.link()?);
+                    }
                     Ok(())
                 }
                 SoundData::Space(v) => v.field(&f),
@@ -101,14 +112,26 @@ struct Field<'a> {
 
 impl Field<'_> {
     fn fixed<const N: usize>(&self) -> Result<&[u8; N]> {
-        self.bytes.try_into().map_err(|_| EsmError(format!("expected {N} bytes, got {}", self.bytes.len())))
+        self.bytes
+            .try_into()
+            .map_err(|_| EsmError(format!("expected {N} bytes, got {}", self.bytes.len())))
     }
-    fn word(&self) -> Result<u16> { Ok(u16::from_le_bytes(*self.fixed()?)) }
-    fn uint(&self) -> Result<u32> { Ok(u32::from_le_bytes(*self.fixed()?)) }
-    fn link(&self) -> Result<u32> { self.index.link(self.record, self.uint()?) }
+    fn word(&self) -> Result<u16> {
+        Ok(u16::from_le_bytes(*self.fixed()?))
+    }
+    fn uint(&self) -> Result<u32> {
+        Ok(u32::from_le_bytes(*self.fixed()?))
+    }
+    fn link(&self) -> Result<u32> {
+        self.index.link(self.record, self.uint()?)
+    }
     fn entries<const N: usize>(&self) -> Result<&[[u8; N]]> {
         let (entries, tail) = self.bytes.as_chunks::<N>();
-        if tail.is_empty() { Ok(entries) } else { Err(EsmError(format!("partial {N}-byte entry"))) }
+        if tail.is_empty() {
+            Ok(entries)
+        } else {
+            Err(EsmError(format!("partial {N}-byte entry")))
+        }
     }
     fn links(&self, ids: &mut Vec<u32>) -> Result<()> {
         for &raw in self.entries()? {
@@ -116,12 +139,80 @@ impl Field<'_> {
         }
         Ok(())
     }
-    fn float(&self) -> Result<f32> { Ok(f32::from_le_bytes(*self.fixed()?)) }
+    fn float(&self) -> Result<f32> {
+        Ok(f32::from_le_bytes(*self.fixed()?))
+    }
     fn text(&self) -> Result<String> {
-        let s = self.bytes.strip_suffix(&[0]).ok_or_else(|| EsmError("unterminated string".into()))?;
-        if s.contains(&0) { return Err(EsmError("embedded NUL in string".into())); }
+        let s = self
+            .bytes
+            .strip_suffix(&[0])
+            .ok_or_else(|| EsmError("unterminated string".into()))?;
+        if s.contains(&0) {
+            return Err(EsmError("embedded NUL in string".into()));
+        }
         Ok(latin1(s))
     }
-    fn raw(&self) -> RawField { RawField { tag: self.tag, bytes: self.bytes.to_vec() } }
-    fn unknown(&self) -> Result<()> { Err(EsmError("unrecognized sound field".into())) }
+    fn raw(&self) -> RawField {
+        RawField {
+            tag: self.tag,
+            bytes: self.bytes.to_vec(),
+        }
+    }
+    fn unknown(&self) -> Result<()> {
+        Err(EsmError("unrecognized sound field".into()))
+    }
+}
+
+/// Base directory for descriptor/marker names and music track names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AudioDirectory {
+    Sound,
+    Music,
+}
+
+impl AudioDirectory {
+    /// Resolve the authored name through the active loose-file and archive view.
+    /// Skyrim commonly ships an XWM at the same stem as an authored WAV.
+    pub fn find_file(self, assets: &crate::bsa::Assets, authored: &str) -> std::io::Result<Option<String>> {
+        let normalized = crate::norm_path(authored);
+        // The installed Falmer death descriptor retains the editor's absolute build path.
+        // Only the part relative to its Data directory can be an asset name.
+        let path = if normalized.as_bytes().get(1..3) == Some(b":\\") {
+            let tail = normalized
+                .rsplit_once("\\data\\")
+                .map(|(_, tail)| tail)
+                .unwrap_or(&normalized);
+            if tail.split('\\').any(|part| part == ".." || part.contains(':')) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid editor asset path",
+                ));
+            }
+            tail
+        } else {
+            normalized.strip_prefix("data\\").unwrap_or(&normalized)
+        };
+        if path.is_empty() || path.ends_with('\\') {
+            return Ok(None);
+        }
+        let dir = match self {
+            Self::Sound => "sound\\",
+            Self::Music => "music\\",
+        };
+        let mut paths = vec![path.to_owned()];
+        if !path.starts_with(dir) {
+            paths.push(format!("{dir}{path}"));
+        }
+        let compressed: Vec<_> = paths
+            .iter()
+            .filter_map(|p| p.strip_suffix(".wav"))
+            .map(|stem| format!("{stem}.xwm"))
+            .collect();
+        for candidate in paths.into_iter().chain(compressed) {
+            if assets.contains(&candidate)? {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
 }

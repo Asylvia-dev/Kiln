@@ -43,13 +43,21 @@ impl Descriptor {
             b"CTDA" | b"CIS1" | b"CIS2" => self.conditions.push(f.raw()),
             b"LNAM" => {
                 let &[a, looping, b, rumble] = f.fixed()?;
-                self.playback = Some(Playback { looping, rumble, unknown: [a, b] });
+                self.playback = Some(Playback {
+                    looping,
+                    rumble,
+                    unknown: [a, b],
+                });
             }
             b"BNAM" => {
                 let &[shift, spread, priority, variance_db, lo, hi] = f.fixed()?;
-                self.levels = Some(Levels { frequency_shift_percent: shift as i8,
-                    frequency_variance_percent: spread as i8, priority, variance_db,
-                    attenuation_hundredths_db: u16::from_le_bytes([lo, hi]) });
+                self.levels = Some(Levels {
+                    frequency_shift_percent: shift as i8,
+                    frequency_variance_percent: spread as i8,
+                    priority,
+                    variance_db,
+                    attenuation_hundredths_db: u16::from_le_bytes([lo, hi]),
+                });
             }
             _ => return f.unknown(),
         }
@@ -69,7 +77,9 @@ pub struct Marker {
 impl Field<'_> {
     pub(super) fn bounds(&self) -> Result<[i16; 6]> {
         let bytes = self.fixed::<12>()?;
-        Ok(std::array::from_fn(|i| i16::from_le_bytes([bytes[2*i], bytes[2*i+1]])))
+        Ok(std::array::from_fn(|i| {
+            i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]])
+        }))
     }
 }
 
@@ -115,7 +125,7 @@ impl OutputModel {
             b"MNAM" => self.kind = Some(f.uint()?),
             b"ONAM" => {
                 let bytes = f.fixed::<24>()?;
-                self.routing = Some(std::array::from_fn(|i| bytes[i*8..i*8+8].try_into().unwrap()));
+                self.routing = Some(std::array::from_fn(|i| bytes[i * 8..i * 8 + 8].try_into().unwrap()));
             }
             b"ANAM" => {
                 let bytes = f.fixed::<20>()?;

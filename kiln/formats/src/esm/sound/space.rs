@@ -46,15 +46,23 @@ pub struct ReverbParameters {
 
 impl Reverb {
     pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
-        if &f.tag != b"DATA" { return f.unknown(); }
+        if &f.tag != b"DATA" {
+            return f.unknown();
+        }
         let b = f.fixed::<14>()?;
         self.parameters = Some(ReverbParameters {
-            decay_ms: u16::from_le_bytes([b[0],b[1]]),
-            hf_reference_hz: u16::from_le_bytes([b[2],b[3]]),
-            room_filter: b[4] as i8, room_hf_filter: b[5] as i8,
-            reflections: b[6] as i8, reverb_amplitude: b[7] as i8,
-            decay_hf_ratio_percent: b[8], scaled_reflect_delay: b[9], reverb_delay_ms: b[10],
-            diffusion_percent: b[11], density_percent: b[12], unknown: b[13],
+            decay_ms: u16::from_le_bytes([b[0], b[1]]),
+            hf_reference_hz: u16::from_le_bytes([b[2], b[3]]),
+            room_filter: b[4] as i8,
+            room_hf_filter: b[5] as i8,
+            reflections: b[6] as i8,
+            reverb_amplitude: b[7] as i8,
+            decay_hf_ratio_percent: b[8],
+            scaled_reflect_delay: b[9],
+            reverb_delay_ms: b[10],
+            diffusion_percent: b[11],
+            density_percent: b[12],
+            unknown: b[13],
         });
         Ok(())
     }
@@ -91,11 +99,19 @@ impl RegionAudio {
                 let b = f.bytes.get(..6).ok_or_else(|| EsmError("short region header".into()))?;
                 *in_sound_entry = u32::from_le_bytes(b[..4].try_into().unwrap()) == 7;
                 if *in_sound_entry {
-                    self.entries.push(RegionSoundEntry {flags: b[4], priority: b[5], music: None, sounds: Vec::new()});
+                    self.entries.push(RegionSoundEntry {
+                        flags: b[4],
+                        priority: b[5],
+                        music: None,
+                        sounds: Vec::new(),
+                    });
                 }
             }
             b"RDMO" | b"RDSA" => {
-                let entry = self.entries.last_mut().filter(|_| *in_sound_entry)
+                let entry = self
+                    .entries
+                    .last_mut()
+                    .filter(|_| *in_sound_entry)
                     .ok_or_else(|| EsmError("region sound outside a sound RDAT".into()))?;
                 if &f.tag == b"RDMO" {
                     entry.music = Some(f.link()?);
