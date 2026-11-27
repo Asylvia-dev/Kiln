@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Preserve readable mesh geometry
+
+Use the vertex descriptor, triangle count and block boundary to read geometry when an exporter writes a stale byte count. Each texture slot has its own length, so a short texture list can still supply the diffuse and normal maps. The shipped mesh digest records the resulting geometry and materials before these changes.
+
 ## 2026-11-26 — First spine wave: four changes a player can't see
 
 Each lane had to leave every result line of the gate unchanged, so the wave could land before anyone played the work under it.

@@ -370,15 +370,6 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
     }
     let name_of = |i: i32| if i >= 0 { strings.get(i as usize).cloned().unwrap_or_default() } else { String::new() };
 
-    // Shader and alpha info, looked up by block index.
-    let texture_set = |i: i32| -> Vec<String> {
-        let Some(b) = usize::try_from(i).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "BSShaderTextureSet") else { return Vec::new() };
-        let mut c = Cur::new(b.data);
-        // Only slots 0 through 6 are consumed by material().
-        let n = c.u32_count(4).unwrap_or(0).min(7);
-        (0..n).map_while(|_| sized_string(&mut c).ok()).collect()
-    };
-
     // Walk from block 0 (the root node).
     let mut stack = vec![(0, Xf::ID, None)];
     let mut seen = vec![false; blocks.len()];
@@ -449,7 +440,6 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 let stride = ((desc & 0xf) * 4) as usize;
                 if data_size != nvert * stride + ntri * 6 {
                     mesh.size_mismatches.push(format!("{} geometry size {data_size} differs from vertex and triangle sizes", b.kind));
-                    continue;
                 }
                 let vdata = c.entries(nvert, stride)?;
                 if !decode_vertices(vdata, nvert, desc, &xf, &mut shape)? {
@@ -502,7 +492,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 }
             }
             check_block_end(&mut mesh, b, &c);
-            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
+            if !material(&blocks, shader, alpha, &mut shape, &mut mesh, effect_art)? {
                 continue;
             }
             finish(&mut shape);
@@ -528,7 +518,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 continue;
             }
             check_block_end(&mut mesh, b, &c);
-            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
+            if !material(&blocks, shader, alpha, &mut shape, &mut mesh, effect_art)? {
                 continue;
             }
             finish(&mut shape);
@@ -863,8 +853,22 @@ fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape) -> R<
     Ok(!shape.positions.is_empty() && !shape.indices.is_empty())
 }
 
+fn texture_set(blocks: &[Block], index: i32, mesh: &mut Mesh) -> Vec<String> {
+    let Some(b) = blocks.get(index as usize).filter(|b| b.kind.as_ref() == "BSShaderTextureSet") else { return Vec::new() };
+    let mut c = Cur::new(b.data);
+    let count = c.u32();
+    let n = count.as_ref().copied().unwrap_or(0) as usize;
+    let max_slots = c.left() / 4;
+    // Each slot has its own bounded length. Only the first seven affect the material.
+    let slots: Vec<_> = (0..n.min(7)).map_while(|_| sized_string(&mut c).ok()).collect();
+    if count.is_err() || n > max_slots || slots.len() < n.min(7) {
+        mesh.size_mismatches.push(format!("short texture set in block {index}: read {} used slots", slots.len()));
+    }
+    slots
+}
+
 /// Reads the shader (diffuse texture, two-sidedness) and alpha settings. False = don't draw this shape.
-fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skipped: &mut HashMap<&'static str, usize>, texture_set: &dyn Fn(i32) -> Vec<String>, effect_art: bool) -> R<bool> {
+fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, mesh: &mut Mesh, effect_art: bool) -> R<bool> {
     match usize::try_from(shader).ok().and_then(|i| blocks.get(i)) {
         Some(sb) if sb.kind.as_ref() == "BSLightingShaderProperty" => {
             let mut sc = Cur::new(sb.data);
@@ -878,7 +882,7 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             let uv_offset = [sc.f32()?, sc.f32()?];
             let uv_scale = [sc.f32()?, sc.f32()?];
             let ts = sc.i32()?;
-            let slots = texture_set(ts);
+            let slots = texture_set(blocks, ts, mesh);
             let slot = |i: usize| slots.get(i).filter(|s| !s.is_empty()).cloned();
             shape.diffuse = slot(0);
             shape.normal_map = slot(1);
@@ -905,7 +909,7 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
         }
         Some(sb) if sb.kind.as_ref() == "BSEffectShaderProperty" => {
             if !effect_art {
-                bump(skipped, "effect shader");
+                bump(&mut mesh.skipped, "effect shader");
                 return Ok(false);
             }
             // nif.xml BSEffectShaderProperty, SSE. Animated controllers are separate blocks.
@@ -927,7 +931,7 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             shape.two_sided = true;
         }
         _ => {
-            bump(skipped, "no lighting shader");
+            bump(&mut mesh.skipped, "no lighting shader");
             return Ok(false);
         }
     }

@@ -99,7 +99,8 @@ fn vector(c: &mut Cur, mask: u8, precision: u8, default: f32) -> R<Channel<3>> {
         }
     }
     let lanes = (dynamic & 7).count_ones() as usize;
-    if lanes == 0 { return Err("HKX vector spline has no dynamic axis".into()); }
+    // Bit 7 still introduces a knot table, but only X, Y and Z have control values.
+    if lanes == 0 { return Ok(Channel::Constant(value)); }
     c.check_count(knots.count, lanes * (usize::from(precision) + 1))?;
     let mut points = Vec::with_capacity(knots.count);
     for _ in 0..knots.count {

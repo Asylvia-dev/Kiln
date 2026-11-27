@@ -56,3 +56,23 @@ fn spline_output_requires_stored_blocks_and_track_masks() {
         assert!(hkx::animation(&bytes[..len]).is_err());
     }
 }
+
+#[test]
+fn fourth_vector_lane_keeps_the_constant_pose_and_next_channel_aligned() {
+    let mut bytes = pack();
+    let start = bytes.len() - 304;
+    // Translation's fourth lane carries a knot table and no XYZ control points.
+    // The following scale channel carries a single static X value.
+    bytes[start + 261] = 0x80;
+    bytes[start + 263] = 1;
+    let mut tail = vec![0; 8]; // one degree-zero control, two zero knots, alignment
+    tail.extend(2f32.to_le_bytes());
+    bytes.splice(start + 264..start + 264, tail);
+    put(&mut bytes, start + 160, 16);
+    section(&mut bytes[112..160], b"__data__", start, [276, 292, 292, 316, 316, 316]);
+    let clip = hkx::animation(&bytes).unwrap();
+    for pose in clip.frames {
+        assert_eq!(pose[0].translation, [0.; 3]);
+        assert_eq!(pose[0].scale, [2., 1., 1.]);
+    }
+}

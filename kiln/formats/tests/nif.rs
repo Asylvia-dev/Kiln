@@ -104,3 +104,71 @@ fn node_children_and_dynamic_arrays_need_physical_storage() {
     dynamic.extend((u32::MAX - 15).to_le_bytes());
     assert!(nif::parse(&single(b"BSDynamicTriShape", &dynamic)).is_err());
 }
+
+fn blocks(parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut b = header(100, parts.len() as u32);
+    b.extend((parts.len() as u16).to_le_bytes());
+    for (kind, _) in parts {
+        b.extend((kind.len() as u32).to_le_bytes());
+        b.extend(kind.as_bytes());
+    }
+    for i in 0..parts.len() { b.extend((i as u16).to_le_bytes()); }
+    for (_, data) in parts { b.extend((data.len() as u32).to_le_bytes()); }
+    b.extend([0; 12]);
+    for (_, data) in parts { b.extend(data); }
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b
+}
+
+fn put(b: &mut [u8], at: usize, v: u32) {
+    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn av() -> Vec<u8> {
+    let mut b = vec![0; 72];
+    for at in [28, 44, 60, 64] { put(&mut b, at, 1f32.to_bits()); }
+    b
+}
+
+fn triangle(shader: u32) -> Vec<u8> {
+    let mut b = av();
+    b.resize(100, 0xff);
+    put(&mut b, 92, shader);
+    b.extend(((1u64 << 44) | 4).to_le_bytes()); // float positions, 16-byte stride
+    b.extend(1u16.to_le_bytes());
+    b.extend(3u16.to_le_bytes());
+    b.extend(54u32.to_le_bytes());
+    for p in [[0f32, 0., 0., 0.], [1., 0., 0., 0.], [0., 1., 0., 0.]] {
+        for v in p { b.extend(v.to_le_bytes()); }
+    }
+    b.extend([0, 0, 1, 0, 2, 0]);
+    b.extend(0u32.to_le_bytes()); // particle size
+    b
+}
+
+fn lighting(texture_set: u32) -> Vec<u8> {
+    let mut b = vec![0; 92];
+    put(&mut b, 40, texture_set);
+    b
+}
+
+#[test]
+fn stale_geometry_size_and_texture_count_keep_the_readable_triangle_and_slots() {
+    let mut tri = triangle(1);
+    put(&mut tri, 112, 1);
+    let mut textures = 99u32.to_le_bytes().to_vec();
+    for path in ["oak.dds", "oak_n.dds"] {
+        textures.extend((path.len() as u32).to_le_bytes());
+        textures.extend(path.as_bytes());
+    }
+    let mesh = nif::parse(&blocks(&[("BSTriShape", tri), ("BSLightingShaderProperty", lighting(2)),
+        ("BSShaderTextureSet", textures)])).unwrap();
+    assert!(mesh.size_mismatches.iter().any(|m| m.contains("geometry size")));
+    assert!(mesh.size_mismatches.iter().any(|m| m.contains("short texture set")));
+    let shape = &mesh.shapes[0];
+    assert_eq!(shape.indices, [0, 1, 2]);
+    assert_eq!(shape.positions, [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]);
+    assert_eq!(shape.diffuse.as_deref(), Some("oak.dds"));
+    assert_eq!(shape.normal_map.as_deref(), Some("oak_n.dds"));
+}
