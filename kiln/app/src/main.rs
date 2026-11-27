@@ -31,6 +31,7 @@
 //!   kiln-app --whiterun-play --frames N --shot out.png               capture the playable first-person view on exit
 
 mod args;
+mod modes;
 mod capture;
 mod walk_check;
 mod arms;
@@ -314,106 +315,14 @@ impl Body {
 fn main() {
     let started = std::time::Instant::now();
     let mut a: Args = args();
-    if let Some(source) = a.exterior {
-        if let Err(e) = exterior_walk::run(source, a.data, a.shot) {
-            eprintln!("FAIL {} exterior walk: {e}", source.edition());
-            std::process::exit(1);
+    for (matches, run) in modes::EARLY_MODES {
+        if matches(&a) {
+            run(a);
+            return;
         }
-        return;
     }
-    let data = match a.world {
-        Some(source) => province::data_dir(source, a.data.clone()),
-        None => world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA."),
-    };
-    println!("kiln: reading {}", data.display());
-    if a.interior_lights {
-        interior_lights::run(&data, a.shot.as_deref(), a.size.unwrap_or((1600, 900)))
-            .unwrap_or_else(|e| interiors::start_error("check placed interior lights", e));
-        return;
-    }
-    if a.whiterun_view {
-        let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-view.png"));
-        if let Err(e) = whiterun::views(&data, out, a.size.unwrap_or((1600, 900))) {
-            eprintln!("FAIL Whiterun views: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if a.road_trip_views {
-        let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/road-trip-views.png"));
-        if let Err(e) = road_trip::views(&data, out, a.size.unwrap_or((1280, 720))) {
-            eprintln!("FAIL road trip views: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if a.whiterun_check {
-        let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-approach.png"));
-        if let Err(e) = whiterun::run(&data, out) {
-            eprintln!("FAIL Whiterun approach: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    let region_check = match a.region {
-        Some(RegionCommand::Routes(region)) => Some(region_routes::run(&data, region)),
-        Some(RegionCommand::Audit(region)) => Some(regions::run(&data, region)),
-        Some(RegionCommand::Views(region)) => {
-            let out = a.shot.clone().unwrap_or_else(|| match region {
-                Some((x, y)) => format!("shots/skyrim-region-{x}-{y}.png"),
-                None => "shots/skyrim-regions.png".into(),
-            });
-            Some(region_views::run(&data, region, std::path::Path::new(&out)))
-        }
-        _ => None,
-    };
-    if let Some(result) = region_check {
-        if let Err(e) = result {
-            eprintln!("FAIL exterior region check: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if a.road_crossing {
-        if let Err(error) = road_crossing::run(&data) {
-            eprintln!("FAIL road crossing: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if a.sound {
-        // The sound check: the fight's sounds load from the install and the device plays them.
-        let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
-        let s = audio::Sounds::load(&arch);
-        println!("{} the fight's sounds load from your install ({} of 14)", if s.count() == 14 { "PASS" } else { "FAIL" }, s.count());
-        let Some(out) = audio::Audio::start() else {
-            println!("FAIL no sound device opened");
-            std::process::exit(1);
-        };
-        let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-        out.play(&s.swing[0], 0.8, 1.0, 0.3);
-        pause(180);
-        out.play(&s.flesh[0], 1.0, 1.0, 0.0);
-        pause(600);
-        out.play(&s.swing_heavy[0], 0.9, 1.0, -0.3);
-        pause(200);
-        out.play(&s.armor[0], 1.0, 1.0, 0.0);
-        pause(800);
-        let n = out.played.load(std::sync::atomic::Ordering::Relaxed);
-        // 1.78 s of 20 ms buffers is 89; allow for startup.
-        let pass = n >= 70 && s.count() == 14;
-        println!("{} the sound device played {n} buffers in 1.8 s (a swing, a flesh hit, a heavy swing, a hit on leather)", if pass { "PASS" } else { "FAIL" });
-        std::process::exit(if pass { 0 } else { 1 });
-    }
+    let data = modes::data_dir(&a);
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
-    if a.trip == Some(interior_trip::Phase::Parent) {
-        interior_trip::launch(&data, a.shot.as_deref()).unwrap_or_else(|e| { eprintln!("FAIL interior trip: {e}"); std::process::exit(1) });
-        return;
-    }
-    if a.trip == Some(interior_trip::Phase::CityParent) {
-        whiterun_trip::launch(&data, a.shot.as_deref()).unwrap_or_else(|e| interiors::start_error("finish Whiterun trip", e));
-        return;
-    }
     let loaded = a.load.as_deref().map(save::Save::read).transpose().unwrap_or_else(|e| {
         eprintln!("Could not read Kiln save: {e}"); std::process::exit(1)
     });
