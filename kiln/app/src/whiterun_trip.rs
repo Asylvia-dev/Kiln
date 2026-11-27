@@ -134,7 +134,7 @@ impl App {
 
     pub(super) fn resume_whiterun_trip(&mut self) -> Result<()> {
         let save = self.game.snapshot();
-        let full_mana = self.game.magic.as_ref().ok_or("missing city caster")?.cast.caster.magicka;
+        let full_mana = self.game.trip_magic()?.cast.caster.magicka;
         check(
             save.place == Place::world(CITY) && pose_bits(&save) == std::env::var(EXPECTED)?,
             "cold --load disagrees with the Whiterun pose observed before F5",
@@ -180,7 +180,7 @@ impl App {
             "F9 from Whiterun did not restore the exterior pose",
         )?;
         self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
-        let magic = self.game.magic.as_ref().unwrap();
+        let magic = self.game.trip_magic()?;
         let spent = magic.cast.caster.magicka;
         let spell = magic.book.composed.clone();
         check(spent < full_mana, "missing magicka cost before fallen reload")?;
@@ -191,20 +191,20 @@ impl App {
             let next_round = fight.round + 1;
             fight.you.strike(fight.you.max);
             fight.over = Some((0., true));
-            self.game.magic.as_mut().unwrap().cast.caster.magicka = spent;
+            self.game.magic.as_mut().ok_or("trip requires spellcasting")?.cast.caster.magicka = spent;
             self.visit_slot(KeyCode::F9, slot)?;
-            let bandit = self.game.bandit.as_ref().or_else(|| self.game.parked.as_ref().map(|(b, _)| b)).unwrap();
-            let fight = bandit.fight.as_ref().unwrap();
-            let caster = &self.game.magic.as_ref().unwrap().cast.caster;
+            let bandit = self.game.bandit.as_ref().or_else(|| self.game.parked.as_ref().map(|(b, _)| b)).ok_or("trip requires the bandit")?;
+            let fight = bandit.fight.as_ref().ok_or("trip requires the bandit fight")?;
+            let caster = &self.game.trip_magic()?.cast.caster;
             check(fight.round == next_round && fight.you.hp == fight.you.max && caster.magicka == full_mana
                 && matches!(caster.hands[1].equipped(), Equipped::Sword)
                 && matches!(caster.hands[0].equipped(), Equipped::Spell(s) if std::sync::Arc::ptr_eq(s, &spell)),
                 "fallen F9 failed to restore round resources and keep the equipped hands")?;
         }
         // A subsequent live return must carry the current pool without starting the round again.
-        self.game.magic.as_mut().unwrap().cast.caster.magicka = spent;
+        self.game.magic.as_mut().ok_or("trip requires spellcasting")?.cast.caster.magicka = spent;
         self.visit_slot(KeyCode::F9, &outside_slot)?;
-        check(self.game.magic.as_ref().unwrap().cast.caster.magicka == spent, "return from a fallen city reload refilled magicka twice")?;
+        check(self.game.trip_magic()?.cast.caster.magicka == spent, "return from a fallen city reload refilled magicka twice")?;
         println!("PASS fallen F9 to Tamriel or Whiterun starts one fresh round and keeps both equipped hands");
         std::fs::remove_file(outside_slot)?;
         println!("PASS F9 restored the city and exterior slots across a live worldspace change");
@@ -275,26 +275,25 @@ impl App {
         // From the closed gate, fire along the street we just walked.
         self.game.cam.yaw += std::f32::consts::PI;
         self.game.cam.pitch = 0.;
-        let magic = self.game.magic.as_ref().ok_or("no live casting in Whiterun")?;
+        let magic = self.game.trip_magic()?;
         let spell = magic.book.composed.clone();
         let full = magic.cast.caster.magicka;
-        let clock = |app: &App| app.game.resident.as_ref().map(|r| r.snapshot().tick);
-        let start_tick = clock(self).ok_or("missing resident clock in Whiterun")?;
+        let start_tick = self.game.trip_resident()?.snapshot().tick;
         check(self.spell_key(KeyCode::Digit2), "left-hand spell key was ignored in Whiterun")?;
         self.hand_button(MouseButton::Right, ElementState::Pressed);
         for tick in 1..=spell.charge_ticks() {
             self.update(crate::DT);
-            let cast = &self.game.magic.as_ref().unwrap().cast;
+            let cast = &self.game.trip_magic()?.cast;
             check(
                 cast.caster.hands[0].charge() == Some(tick) && cast.caster.magicka == full
-                    && clock(self) == Some(start_tick + u64::from(tick)),
+                    && self.game.trip_resident()?.snapshot().tick == start_tick + u64::from(tick),
                 format!("Whiterun charge, magicka or resident clock diverged on tick {tick}"),
             )?;
         }
         if let Some(path) = self.shot_path.as_deref().map(Path::new) {
             let stem = path.file_stem().and_then(|s| s.to_str()).ok_or("invalid city screenshot name")?;
             let gpu = &self.state.as_ref().unwrap().gpu;
-            let cast = &self.game.magic.as_ref().unwrap().cast;
+            let cast = &self.game.magic.as_ref().ok_or("trip requires spellcasting")?.cast;
             self.game.avatar.as_ref().ok_or("missing city avatar")?.draw_with_cast(
                 gpu, &self.game.ground, &self.game.body, &mut self.game.cam, &self.game.cut_aim, 1., Some(cast),
             );
@@ -302,18 +301,18 @@ impl App {
         }
         self.hand_button(MouseButton::Right, ElementState::Released);
         self.update(crate::DT);
-        let cast = &self.game.magic.as_ref().unwrap().cast;
+        let cast = &self.game.trip_magic()?.cast;
         let mana = cast.caster.magicka;
         let release_tick = start_tick + u64::from(spell.charge_ticks()) + 1;
-        check(clock(self) == Some(release_tick), "Whiterun release advanced the resident clock incorrectly")?;
+        check(self.game.trip_resident()?.snapshot().tick == release_tick, "Whiterun release advanced the resident clock incorrectly")?;
         check(
             mana == full - spell.cost() && matches!(&cast.bolts[..], [bolt] if Arc::ptr_eq(bolt.spell(), &spell)),
             format!("Whiterun release left {} bolts and {mana} magicka", cast.bolts.len()),
         )?;
         self.walk_and_use(RETURN_GATE, false)?;
-        let cast = &self.game.magic.as_ref().ok_or("casting lost on the return to Tamriel")?.cast;
+        let cast = &self.game.trip_magic()?.cast;
         check(
-            clock(self) == Some(release_tick) && cast.bolts.is_empty() && cast.bursts.is_empty()
+            self.game.trip_resident()?.snapshot().tick == release_tick && cast.bolts.is_empty() && cast.bursts.is_empty()
                 && cast.caster.magicka == mana && matches!(cast.caster.hands[1].equipped(), Equipped::Sword)
                 && matches!(cast.caster.hands[0].equipped(), Equipped::Spell(s) if Arc::ptr_eq(s, &spell)),
             "return door failed to clear the live bolt and carry both hands and magicka on the release tick",

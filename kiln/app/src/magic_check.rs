@@ -1,21 +1,21 @@
 //! Headless encounter using the same spawn, installed skeleton, standing muscles and collision as play.
 use crate::{bandit_spot, body::Character, collision::Collision, magic_data, ragdoll, start_yaw,
-    sword, to_local, world::{WorldData, WorldFiles}, Bandit, BANDIT, SKELETON};
+    sword, to_local, world::{WorldData, SkyrimFiles}, Bandit, BANDIT, SKELETON};
 use glam::Vec3;
 use kiln_core::m::V3;
 use kiln_core::player::Ground;
 use kiln_core::magic::{Action, Actor, Caster, Equipped, Input, Kind, MagicTune, Missile, Spell, DT};
 use kiln_core::physics::{closest_between_segments, Empty};
 use kiln_core::swing::{guard, Swing};
-use kiln_formats::{bsa::Archives, magic::MagicRecords, nif};
+use kiln_formats::{magic::MagicRecords, nif};
 use std::{error::Error, path::Path, sync::Arc};
 
 const POOL: f32 = 200.0;
 const SEED: u32 = 0x4b494c4e;
 
 pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3) -> Result<(), Box<dyn Error>> {
-    let index = WorldFiles::records(data)?;
-    let records = MagicRecords::read_merged(&index)?;
+    let session = SkyrimFiles::open(data)?;
+    let records = MagicRecords::read_merged(&session.index)?;
     let fire = magic_data::ingredient(&records, "Fireball", "FireDamageFFAimedArea")?;
     let ice = magic_data::ingredient(&records, "IceSpike", "FrostDamageFFAimed")?;
     assert!((fire.effect.radius - 4.572).abs() < 0.0001 && ice.effect.radius == 0.0);
@@ -34,7 +34,7 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3) -> Re
         .ok_or("missing gravity reference projectile")?;
     gravity_check(&spell, magic_data::missile(id, record)?)?;
 
-    let archives = Archives::open_data_dir(data)?;
+    let archives = &session.assets;
     let character = Character::load(&archives, SKELETON, &BANDIT)?;
     let skeleton = nif::ragdoll(&archives.read(SKELETON)?.ok_or("missing bandit skeleton")?)?;
     let yaw = start_yaw(world, feet);

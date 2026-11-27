@@ -25,7 +25,7 @@ impl Stands {
         }
         if !files.visible(r) {
             self.hidden.insert(r.form);
-        } else if files.ix.base_tag().get(&r.base) == Some(b"TREE") {
+        } else if files.index().base_tag().get(&r.base) == Some(b"TREE") {
             self.trees.entry(r.base).or_default().push((r.form, placement(r)));
         }
         true
@@ -34,9 +34,9 @@ impl Stands {
     pub(super) fn upload(&mut self, ld: &mut Loader, files: &WorldFiles) -> HashSet<u32> {
         let mut matched = HashSet::new();
         for (base, trees) in std::mem::take(&mut self.trees) {
-            let Some(model) = files.ix.models().get(&base) else { continue };
-            let snow = files.ix.dir_material().get(&base).and_then(|&(_, material)| {
-                files.ix.materials().get(&material).and_then(|m| Snow::from_mato(&m.data))
+            let Some(model) = files.index().models().get(&base) else { continue };
+            let snow = files.index().dir_material().get(&base).and_then(|&(_, material)| {
+                files.index().materials().get(&material).and_then(|m| Snow::from_mato(&m.data))
             });
             let Some(shapes) = ld.model(model, false, true, true, snow, surf::TREE_STAND) else { continue };
             if shapes.is_empty() || shapes.iter().any(|&i| ld.parts[i].texture == 0) {
@@ -78,20 +78,20 @@ mod tests {
     #[ignore = "compares Tamriel tree LOD against the installed Whiterun conifers"]
     fn wall_pines_keep_the_reference_transform_and_an_atlas_fallback() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
-        let block = files.arch.read(r"meshes\terrain\tamriel\trees\tamriel.4.4.-4.btt").unwrap().unwrap();
+        let block = files.assets().read(r"meshes\terrain\tamriel\trees\tamriel.4.4.-4.btt").unwrap().unwrap();
         let cards = lod::tree_refs(&block).unwrap();
         let refs = files.references(CellRect { lo: (4, -4), hi: (7, -1) }).unwrap();
         let scene = files.load_start(6, -6, 0).unwrap();
         // Dawnguard deletes trees in this shipped BTT. Compare the rendered card roots
         // with the winning records, including the surviving trees in the same block.
-        let block = files.arch.read(r"meshes\terrain\tamriel\trees\tamriel.4.44.-16.btt").unwrap().unwrap();
+        let block = files.assets().read(r"meshes\terrain\tamriel\trees\tamriel.4.44.-16.btt").unwrap().unwrap();
         let dawnguard_cards = lod::tree_refs(&block).unwrap();
         let roots: HashSet<_> = scene.parts.iter().filter(|p| p.surface.flags & surf::BILLBOARD != 0)
             .flat_map(|p| p.vertices.iter().map(|v| v.pos.map(f32::to_bits))).collect();
         let mut deleted = 0;
         let mut surviving = 0;
         for card in dawnguard_cards {
-            let Some(rec) = files.ix.get(card.form) else { continue };
+            let Some(rec) = files.index().get(card.form) else { continue };
             let root = game_to_render().transform_point3(Vec3::from(card.pos)).to_array().map(f32::to_bits);
             if rec.header.tag == *b"REFR" && rec.header.flags & esm::REC_DELETED != 0 {
                 assert!(!roots.contains(&root), "deleted BTT reference {:08X} still has a billboard", card.form);
@@ -105,7 +105,7 @@ mod tests {
         let mut verified = 0;
         for card in cards {
             let Some(r) = refs.iter().find(|r| r.form == card.form && files.visible(r)) else { continue };
-            let model = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models()[&r.base]));
+            let model = format!(r"meshes\{}", kiln_formats::norm_path(&files.index().models()[&r.base]));
             let mut shapes = HashSet::new();
             let mut atlas = false;
             let root = game_to_render().transform_point3(Vec3::from(card.pos));

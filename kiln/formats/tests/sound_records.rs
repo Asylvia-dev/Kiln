@@ -423,6 +423,8 @@ fn asset_view_finds_authored_wav_before_its_xwm_substitute() {
     let find = |p| AudioDirectory::Music.find_file(&assets, p).unwrap();
     assert_eq!(find("THEME.WAV").as_deref(), Some("music\\theme.xwm"));
     std::fs::write(dir.join("theme.wav"), []).unwrap();
+    let assets = Archives::from_load_order(&p.order("")).unwrap();
+    let find = |p| AudioDirectory::Music.find_file(&assets, p).unwrap();
     assert_eq!(find("Data/Music/THEME.WAV").as_deref(), Some("music\\theme.wav"));
     assert_eq!(
         find(r"C:\Build\PC\Data\Music\theme.wav").as_deref(),

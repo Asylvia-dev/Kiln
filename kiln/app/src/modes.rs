@@ -22,10 +22,24 @@ pub(crate) const EARLY_MODES: &[Mode] = &[
     (|a| a.trip == Some(interior_trip::Phase::CityParent), city_trip),
 ];
 
+pub(crate) fn install_error(action: &str, error: impl std::fmt::Display) -> ! {
+    eprintln!("kiln: could not {action}: {error}\nCheck --data or SKYRIM_DATA, enable the required masters and load them first, or repair or disable the affected plugin.");
+    std::process::exit(1)
+}
+
+pub(crate) fn open_check_world(data: &std::path::Path) -> world::WorldFiles {
+    world::WorldFiles::open(data).unwrap_or_else(|e| install_error("open Skyrim world", e))
+}
+
+fn check_failed(check: &str, error: impl std::fmt::Display) -> ! {
+    eprintln!("FAIL {check}: {error}");
+    std::process::exit(1)
+}
+
 pub(crate) fn data_dir(a: &Args) -> PathBuf {
     let data = match a.world {
         Some(source) => province::data_dir(source, a.data.clone()),
-        None => world::find_data_dir(a.data.clone()).expect("Couldn't find Skyrim's Data folder. Pass --data <path> or set SKYRIM_DATA."),
+        None => world::find_data_dir(a.data.clone()).unwrap_or_else(|| install_error("find Skyrim", "Data folder missing")),
     };
     println!("kiln: reading {}", data.display());
     data
@@ -42,26 +56,24 @@ fn exterior(a: Args) {
 fn lights(a: Args) {
     let data = data_dir(&a);
     interior_lights::run(&data, a.shot.as_deref(), a.size.unwrap_or((1600, 900)))
-        .unwrap_or_else(|e| interiors::start_error("check placed interior lights", e));
+        .unwrap_or_else(|e| check_failed("placed interior lights", e));
 }
 
 fn whiterun_view(a: Args) {
     let data = data_dir(&a);
     let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-view.png"));
     if let Err(e) = whiterun::views(&data, out, a.size.unwrap_or((1600, 900))) {
-        eprintln!("FAIL Whiterun views: {e}");
-        std::process::exit(1);
+        check_failed("Whiterun views", e);
     }
 }
 
 fn road_trip_views(a: Args) {
     let data = data_dir(&a);
     // Walked and direct views replace the whole world but belong to the same run.
-    let _session_records = world::WorldFiles::records(&data).expect("index Skyrim");
+    let _session = world::SkyrimFiles::open(&data).unwrap_or_else(|e| install_error("index Skyrim", e));
     let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/road-trip-views.png"));
     if let Err(e) = road_trip::views(&data, out, a.size.unwrap_or((1280, 720))) {
-        eprintln!("FAIL road trip views: {e}");
-        std::process::exit(1);
+        check_failed("road trip views", e);
     }
 }
 
@@ -69,8 +81,7 @@ fn whiterun_check(a: Args) {
     let data = data_dir(&a);
     let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/whiterun-approach.png"));
     if let Err(e) = whiterun::run(&data, out) {
-        eprintln!("FAIL Whiterun approach: {e}");
-        std::process::exit(1);
+        check_failed("Whiterun approach", e);
     }
 }
 
@@ -89,24 +100,22 @@ fn region_check(a: Args) {
         _ => unreachable!(),
     };
     if let Err(e) = result {
-        eprintln!("FAIL exterior region check: {e}");
-        std::process::exit(1);
+        check_failed("exterior region check", e);
     }
 }
 
 fn crossing(a: Args) {
     let data = data_dir(&a);
     if let Err(error) = road_crossing::run(&data) {
-        eprintln!("FAIL road crossing: {error}");
-        std::process::exit(1);
+        check_failed("road crossing", error);
     }
 }
 
 fn sound(a: Args) {
     let data = data_dir(&a);
     // The sound check: the fight's sounds load from the install and the device plays them.
-    let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
-    let s = audio::Sounds::load(&arch);
+    let session = world::SkyrimFiles::open(&data).unwrap_or_else(|e| install_error("index Skyrim", e));
+    let s = audio::Sounds::load(&session.assets);
     println!("{} the fight's sounds load from your install ({} of 14)", if s.count() == 14 { "PASS" } else { "FAIL" }, s.count());
     let Some(out) = audio::Audio::start() else {
         println!("FAIL no sound device opened");

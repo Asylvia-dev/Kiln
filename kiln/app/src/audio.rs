@@ -226,7 +226,7 @@ pub struct Sounds {
 }
 
 impl Sounds {
-    pub fn load(arch: &kiln_formats::bsa::Archives) -> Sounds {
+    pub fn load(arch: &kiln_formats::bsa::Assets) -> Sounds {
         let set = |pat: &str, n: usize| -> Vec<Sound> { (1..=n).filter_map(|i| arch.read(&pat.replace("{}", &format!("{i:02}"))).ok().flatten()).filter_map(|b| Sound::from_wav(&b)).collect() };
         Sounds {
             swing: set(r"sound\fx\wpn\swing\blade\medium\fx_swing_blade_medium_{}.wav", 4),

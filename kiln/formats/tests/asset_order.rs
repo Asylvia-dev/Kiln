@@ -1,4 +1,4 @@
-use kiln_formats::bsa::{Archives, Assets, Bsa};
+use kiln_formats::bsa::{Archives, AssetSource, Assets, Bsa};
 use kiln_formats::loadorder::LoadOrder;
 use std::fs;
 use std::io::Write;
@@ -108,10 +108,14 @@ fn active_plugin_order_overrides_named_defaults_then_loose_data_wins() {
         assert_eq!(active.read(path).unwrap(), active.archives.read(path).unwrap(), "{path}");
         assert_eq!(active.contains(path).unwrap(), active.archives.contains(path), "{path}");
     }
+    assert!(matches!(active.source(KEY).unwrap(), Some(AssetSource::Archive(b)) if b.path.ends_with("Alpha - Textures.bsa")));
     let loose = f.data().join("mEsHeS");
     fs::create_dir(&loose).unwrap();
     fs::write(loose.join("TeSt.NiF"), b"loose").unwrap();
     fs::write(loose.join("LooseOnly.nif"), b"extra").unwrap();
+    assert_eq!(read(&active), b"alpha textures"); // New loose names appear at the next open.
+    let active = f.assets("*Zulu.esp\n*Alpha.esp");
+    assert!(matches!(active.source(KEY).unwrap(), Some(AssetSource::Loose(p)) if p == loose.join("TeSt.NiF").canonicalize().unwrap()));
     assert!(active.contains("meshes/looseonly.nif").unwrap());
     assert!(!active.contains("meshes/missing.nif").unwrap());
     assert_eq!(active.read("meshes\\test.nif").unwrap().unwrap(), b"loose");
@@ -133,9 +137,31 @@ fn active_plugin_order_overrides_named_defaults_then_loose_data_wins() {
     }
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(f.0.join("plugins.txt"), loose.join("escape")).unwrap();
-        assert!(active.read("meshes/escape").is_err());
+        // Replace an indexed file after discovery. Reads must still check containment.
+        fs::remove_file(loose.join("LooseOnly.nif")).unwrap();
+        std::os::unix::fs::symlink(f.0.join("plugins.txt"), loose.join("LooseOnly.nif")).unwrap();
+        assert!(active.read("meshes/looseonly.nif").is_err());
     }
+}
+
+#[test]
+fn absent_list_retains_only_distinct_listed_active_names() {
+    let f = Fixture::new();
+    f.plugin("Skyrim.esm");
+    fs::write(f.0.join("Skyrim.ccc"), "Missing.esl").unwrap();
+    let list = f.0.join("plugins.txt");
+    fs::write(&list, "*missing.ESL\nDisabled.esp\n*Gone.esp\n*MISSING.esl\n*Skyrim.esm").unwrap();
+    let order = LoadOrder::from_profile(&f.data(), Some(&list)).unwrap();
+    assert_eq!(order.absent_plugins(), ["missing.ESL", "Gone.esp"]);
+}
+
+#[test]
+fn uninstalled_creation_club_catalog_entries_do_not_warn() {
+    let f = Fixture::new();
+    f.plugin("Skyrim.esm");
+    fs::write(f.0.join("Skyrim.ccc"), "Unowned.esl\nAlsoUnowned.esm").unwrap();
+    let order = LoadOrder::from_profile(&f.data(), None).unwrap();
+    assert!(order.absent_plugins().is_empty());
 }
 
 #[test]
@@ -157,6 +183,30 @@ fn unreadable_active_archives_report_issues_without_hiding_valid_archives() {
     }
     assert_eq!(assets.archives.list.len(), 2);
     assert_eq!(assets.read(KEY).unwrap().unwrap(), b"later");
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_loose_folder_is_reported_and_other_sources_stay_readable() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let f = Fixture::new();
+    f.plugin("Skyrim.esm");
+    fs::write(f.data().join("Skyrim - Misc.bsa"), archive(105, 3, b"archive")).unwrap();
+    let locked = f.data().join("meshes");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("test.nif"), b"unavailable").unwrap();
+    let sibling = f.data().join("textures");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("other.dds"), b"loose").unwrap();
+    // FILE_FLAG_BACKUP_SEMANTICS opens the directory itself. Deny sharing until the test ends.
+    let _lock = fs::OpenOptions::new().read(true).share_mode(0).custom_flags(0x02000000).open(&locked).unwrap();
+    assert!(fs::read_dir(&locked).is_err());
+
+    let assets = f.assets("");
+    assert!(assets.issues.iter().any(|issue| issue.contains("meshes: ")), "{:?}", assets.issues);
+    assert_eq!(assets.read(KEY).unwrap().unwrap(), b"archive");
+    assert_eq!(assets.read("textures/other.dds").unwrap().unwrap(), b"loose");
 }
 
 #[test]

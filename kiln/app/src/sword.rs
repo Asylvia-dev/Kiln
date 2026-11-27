@@ -490,7 +490,8 @@ mod streaming_tests {
     #[ignore = "uses the installed Skyrim bandit and skeleton"]
     fn blade_contacts_far_scenery_while_evicted_opponent_waits_then_resumes() {
         let data = world::find_data_dir(None).expect("Skyrim SE Data");
-        let arch = kiln_formats::bsa::Archives::open_data_dir(&data).unwrap();
+        let session = crate::world::SkyrimFiles::open(&data).unwrap();
+        let arch = &session.assets;
         let ch = crate::body::Character::load(&arch, crate::SKELETON, &crate::BANDIT).unwrap();
         let rag = kiln_formats::nif::ragdoll(&arch.read(crate::SKELETON).unwrap().unwrap()).unwrap();
         let home = Vec3::new(12., 0., 12.);

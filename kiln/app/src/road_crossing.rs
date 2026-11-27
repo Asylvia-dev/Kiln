@@ -571,7 +571,7 @@ impl RoadReplay {
 }
 
 pub fn run(data: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let files = world::WorldFiles::open(data)?;
+    let files = crate::modes::open_check_world(data);
     let (trace, north_entry, south_return) = reference(&files)?;
     let worst = {
         let ground = files.load_collision(6, -7, 1)?;

@@ -17,12 +17,12 @@ pub(crate) struct IndoorAvatar {
 
 impl IndoorAvatar {
     pub(crate) fn new(files: &WorldFiles, gpu: &mut Gpu, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
-        let mut avatar = Self::load(files.archives(), ground, body, cam, tune)?;
+        let mut avatar = Self::load(files.assets(), ground, body, cam, tune)?;
         avatar.upload(gpu);
         Ok(avatar)
     }
 
-    pub(crate) fn load(archives: &kiln_formats::bsa::Archives, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
+    pub(crate) fn load(archives: &kiln_formats::bsa::Assets, ground: &Collision, body: &Body, cam: &Camera, tune: &Tuning) -> Result<Self, String> {
         let player = PlayerBody::load(archives)?;
         let prop = Prop::load(archives, SWORD, &["Scb"])?;
         let mut rig = Ragdoll::build(player.character(), &Default::default(), body.feet(1.0), cam.yaw);
@@ -191,7 +191,7 @@ mod tests {
         body.interior = true;
         let cam = Camera { pos: body.eye(1.0), yaw: -entry.rot[2], pitch: -0.55, fov_y: 70f32.to_radians() };
         let t = Tuning::default();
-        let mut avatar = IndoorAvatar::load(files.archives(), &ground, &body, &cam, &t).unwrap();
+        let mut avatar = IndoorAvatar::load(files.assets(), &ground, &body, &cam, &t).unwrap();
         let records = kiln_formats::magic::MagicRecords::read_merged(files.index()).unwrap();
         let mut cast = Casting::load(&records, feet).unwrap();
         let spell = cast.recipe([0, 1], 0).unwrap();
@@ -280,7 +280,7 @@ mod tests {
             let mut body = Body::at(&ground, feet.x, feet.y, feet.z);
             body.interior = true;
             let mut cam = Camera { pos: body.eye(1.0), yaw: -entry.rot[2], pitch: 0.0, fov_y: 70f32.to_radians() };
-            let mut avatar = IndoorAvatar::load(files.archives(), &ground, &body, &cam, &tune).unwrap();
+            let mut avatar = IndoorAvatar::load(files.assets(), &ground, &body, &cam, &tune).unwrap();
             let elbow = avatar.player.character().skel.find("NPC R Forearm [RLar]").unwrap();
             for face_door in [false, true] {
                 if face_door {

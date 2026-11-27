@@ -3,7 +3,7 @@
 use super::*;
 use kiln_formats::{dds, nif};
 
-pub(super) fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, records: &MagicRecords, effects: &[Effect], projectile: u32) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Assets, records: &MagicRecords, effects: &[Effect], projectile: u32) -> Result<(), Box<dyn std::error::Error>> {
     let mut paths = Vec::new();
     if let Some(path) = records.projectiles.get(&projectile).and_then(|p| p.model.as_ref()) {
         paths.push((Art::Projectile(projectile), path.clone()));

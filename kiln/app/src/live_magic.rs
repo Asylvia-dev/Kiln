@@ -2,7 +2,7 @@
 use crate::{casting::{Casting, Edge}, fight, gpu::{Gpu, SpellFrame}, spellmaker::Spellmaker, to_local, App, Bandit, Camera, DT};
 use glam::Vec3;
 use kiln_core::{m::V3, magic::{Equipped, Input}, swing::Footwork};
-use kiln_formats::{bsa::Archives, esm::MergedIndex, magic::MagicRecords};
+use kiln_formats::{bsa::Assets, esm::MergedIndex, magic::MagicRecords};
 use winit::{event::{ElementState, MouseButton}, keyboard::KeyCode};
 
 pub struct LiveMagic {
@@ -12,7 +12,7 @@ pub struct LiveMagic {
     pub previous_shoulder: f32,
 }
 
-pub fn load_art(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, records: &MagicRecords, cast: &Casting)
+pub fn load_art(gpu: &mut Gpu, index: &MergedIndex, archives: &Assets, records: &MagicRecords, cast: &Casting)
     -> Result<(), Box<dyn std::error::Error>> {
     for c in &cast.catalog {
         gpu.load_spell_art(index, archives, records, &[c.ingredient.effect], c.ingredient.missile.form)?;
@@ -39,10 +39,15 @@ impl LiveMagic {
         events
     }
 
-    pub fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Assets, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
         let records = MagicRecords::read_merged(index)?;
-        let cast = Casting::load(&records, origin)?;
-        load_art(gpu, index, archives, &records, &cast)?;
+        let magic = Self::from_records(&records, origin)?;
+        load_art(gpu, index, archives, &records, &magic.cast)?;
+        Ok(magic)
+    }
+
+    fn from_records(records: &MagicRecords, origin: Vec3) -> Result<Self, String> {
+        let cast = Casting::load(records, origin)?;
         let book = Spellmaker::new(&cast)?;
         Ok(Self { cast, book, shoulder: 0., previous_shoulder: 0. })
     }
@@ -53,6 +58,93 @@ mod tests {
     use super::*;
     use crate::{optional_feature, test_install::{group, record, Profile}};
     use kiln_formats::{esm, navmesh::Navmesh};
+
+    // Run ordinary walking ticks on one authored-size, level cell, with no renderer.
+    fn walking_game(install: &Profile) -> crate::Game {
+        let terrain = std::collections::HashMap::from([((0, 0), vec![0.; 33 * 33])]);
+        let ground = crate::Collision::from_parts((0, 0), &[], vec![], terrain);
+        let mut body = crate::Body::at(&ground, 10., 0., -10.);
+        body.streaming = true;
+        crate::Game {
+            files: None, visits: None, resident: None, parked: None, avatar: None, stream: None,
+            initial: crate::stream::Tile { centre: (0, 0), radius: 0 }, replay: None, failure: None,
+            world: None, ground, body, cam: Camera { pos: Vec3::ZERO, yaw: 0., pitch: 0., fov_y: 1. },
+            jump_queued: false, bandit: None, tune: crate::tuning::TuneFile::open(&install.0.join("tune.txt")),
+            tune_poll: 0., hit_queued: None, reset_queued: false, swing: kiln_core::swing::Swing::new(),
+            cut_aim: Default::default(), last_pose: crate::guard_pose(), hitstop: 0., kick: (0., 0.),
+            kick_v: (0., 0.), landed: false, magic: None,
+        }
+    }
+
+    #[test]
+    fn trips_identify_each_missing_feature() {
+        let p = Profile::new();
+        let game = walking_game(&p);
+        assert!(game.trip_magic().err().unwrap().contains("spellcasting"));
+        assert!(game.trip_resident().err().unwrap().contains("Riverwood resident"));
+    }
+
+    fn walk(game: &mut crate::Game) {
+        let start = game.body.feet(1.);
+        for _ in 0..8 {
+            assert!(game.tick(0., 1., false, false, None).is_some());
+        }
+        assert!(game.body.feet(1.).distance(start) > 0.);
+        assert!(game.failure.is_none());
+    }
+
+    #[test]
+    fn a_missing_resident_leaves_live_spellcasting_and_walking_running() {
+        use kiln_formats::magic::{MagicEffect, Projectile, Spell, SpellEffect};
+        let p = Profile::new();
+        p.plugin("Skyrim.esm", 1, &[], &[]);
+        let ix = MergedIndex::build(&p.order("")).unwrap();
+        let mut game = walking_game(&p);
+        let missing = kiln_formats::esm::resident::embry_merged(&ix);
+        assert!(optional_feature("Riverwood resident", missing).is_none());
+        assert!(game.resident.is_none());
+        let mut records = MagicRecords::default();
+        records.projectiles.insert(1, Projectile {
+            editor_id: "Bolt".into(), model: None, kind: 1, gravity: 0., speed_units_s: 1000.,
+            range_units: 3000., impact_force: 0., collision_radius_units: 3.,
+        });
+        for (id, name, resist) in [(2, "Fireball", 41), (3, "IceSpike", 43)] {
+            records.effects.insert(id, MagicEffect {
+                editor_id: name.into(), flags: 4, base_cost: 1., school: 20, resist, archetype: 0,
+                actor_value: 24, projectile: 1, explosion: 0, cast_type: 1, delivery: 2,
+                casting_art: 0, hit_art: 0, conditional: false,
+            });
+            records.spells.insert(id, Spell {
+                editor_id: name.into(), stored_cost: 1, flags: 0, spell_type: 0, charge_s: 0.1,
+                cast_type: 1, delivery: 2, effects: vec![SpellEffect {
+                    effect: id, magnitude: 5., area_ft: 0, duration_s: 0, conditional: false,
+                }],
+            });
+        }
+        let mut magic = LiveMagic::from_records(&records, Vec3::ZERO).unwrap();
+        magic.shoulder = 1.;
+        game.magic = Some(magic);
+        walk(&mut game);
+        assert!(game.magic.unwrap().shoulder < 1.);
+    }
+
+    #[test]
+    #[ignore = "needs the installed Riverwood resident and reciprocal doors"]
+    fn installed_embry_keeps_his_clock_without_spellcasting() {
+        let p = Profile::new();
+        let mut game = walking_game(&p);
+        let data = crate::world::find_data_dir(None).unwrap();
+        let files = std::sync::Arc::new(crate::world::WorldFiles::open(&data).unwrap());
+        let save = crate::save::Save::new(crate::save::Place::world(files.world_id()), [0.; 3], 0.);
+        let visits = crate::interiors::Visits::open(&files, save).unwrap();
+        let resident = crate::resident::ResidentPlay::open(&files, &visits, 12, true, &game.tune.value).unwrap();
+        let start = resident.snapshot().tick;
+        game.visits = Some(visits);
+        game.resident = Some(resident);
+        game.files = Some(files);
+        walk(&mut game);
+        assert!(game.resident.unwrap().snapshot().tick > start);
+    }
 
     #[test]
     fn rejected_mod_records_leave_other_features_available() {
@@ -66,11 +158,15 @@ mod tests {
             let index = MergedIndex::build(&install.order("*Broken.esp")).unwrap();
             let magic = MagicRecords::read_merged(&index);
             assert!(magic.as_ref().err().unwrap().to_string().contains("Broken.esp"));
-            assert!(optional_feature("spellcasting", magic).is_none());
             let mesh = Navmesh::in_merged_cell(&index, cell);
             assert!(mesh.as_ref().err().unwrap().to_string().contains("NAVM"));
             assert!(optional_feature("Riverwood resident", mesh).is_none());
             assert!(index.get(0x800).is_some());
+            let mut game = walking_game(&install);
+            game.magic = optional_feature("spellcasting", magic
+                .map_err(|e| e.to_string()).and_then(|r| LiveMagic::from_records(&r, Vec3::ZERO)));
+            assert!(game.magic.is_none());
+            walk(&mut game);
         }
     }
 }

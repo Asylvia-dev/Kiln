@@ -392,7 +392,7 @@ fn chart(series: &[(&[(f32, Vec3)], [u8; 3])], out: &str) {
 }
 
 /// Only the walking smoothness check (`--gait`).
-pub fn run_smoothness(arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
+pub fn run_smoothness(arch: &kiln_formats::bsa::Assets, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
     let base = Tuning::default();
     // A course where sprinting straight ahead for two seconds meets nothing: a wall stopping you
     // is a real jolt, not a drawing fault.
@@ -460,7 +460,7 @@ fn nav_survey(data: &std::path::Path, w: &crate::world::WorldData, ground: &Coll
 }
 
 /// Both fighters loaded fresh from the install: nothing carried over from an earlier fight.
-pub(super) fn build(arch: &kiln_formats::bsa::Archives, ground: &Collision, f0: Vec3, yaw0: f32, base: &Tuning) -> Bandit {
+pub(super) fn build(arch: &kiln_formats::bsa::Assets, ground: &Collision, f0: Vec3, yaw0: f32, base: &Tuning) -> Bandit {
     let ch = body::Character::load(arch, crate::SKELETON, &crate::BANDIT).expect("bandit");
     let rag = kiln_formats::nif::ragdoll(&arch.read(crate::SKELETON).ok().flatten().expect("skeleton")).expect("ragdoll");
     let home = floor(ground, f0 + Vec3::new(-yaw0.sin(), 0.0, -yaw0.cos()) * 3.0);
@@ -492,7 +492,7 @@ pub(super) fn clear_heading(ground: &Collision, from: Vec3, yaw: f32, len: f32) 
 }
 
 /// Runs every scripted fight. `shot` writes film strips beside it.
-pub fn run(data: &std::path::Path, arch: &kiln_formats::bsa::Archives, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
+pub fn run(data: &std::path::Path, arch: &kiln_formats::bsa::Assets, w: &crate::world::WorldData, ground: &Collision, f0: Vec3, yaw0: f32, shot: Option<&str>) -> bool {
     let base = Tuning::default();
     let t0 = std::time::Instant::now();
     // Both bodies walking and sprinting, drawn at render rate: nothing may jump between frames.

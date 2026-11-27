@@ -243,7 +243,7 @@ impl Foe {
 impl Fight {
     /// The bandit as a fighter at `home` (render feet) facing `yaw`, in the physics world `rd`
     /// that already holds your sword.
-    pub fn load(arch: &kiln_formats::bsa::Archives, ground: &Collision, home: Vec3, yaw: f32, t: &Tuning, seed: u32) -> Result<Fight, String> {
+    pub fn load(arch: &kiln_formats::bsa::Assets, ground: &Collision, home: Vec3, yaw: f32, t: &Tuning, seed: u32) -> Result<Fight, String> {
         let anim = PlayerBody::load_kit(arch, crate::BANDIT)?;
         let mut walker = Body::at(ground, home.x, home.y, home.z);
         walker.streaming = true;

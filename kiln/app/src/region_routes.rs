@@ -390,7 +390,7 @@ pub(crate) fn player_start(files: &WorldFiles, owner: Cell) -> Result<(Cell, Vec
 
 pub(crate) fn run(data: &Path, selected: Option<Cell>) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
-    let files = WorldFiles::open(data)?;
+    let files = crate::modes::open_check_world(data);
     let mut regions = BTreeMap::<Cell, Vec<Cell>>::new();
     for cell in files.land_cells() {
         let owner = regions::region(cell);

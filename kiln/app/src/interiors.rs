@@ -178,11 +178,10 @@ mod save_tests {
         let ix = esm::MergedIndex::build(&order).unwrap();
         for r in ix.placements(place.global).unwrap() { save.take(place.reference(r.form), r.base, r.count); }
         assert_eq!(save.inventory.len(), 2);
-        let path = save.write_trip(&order).unwrap();
+        let path = save.write_trip_in(&p.0.join("saves"), &order).unwrap();
         p.plugin("Replacement.esp", 0, &["Skyrim.esm"], &children(&placed(0x801, 0x903)));
         let active = p.order("*Replacement.esp");
         let mut restored = Save::read(&path, &active).unwrap();
-        std::fs::remove_file(path).unwrap();
         let ix = esm::MergedIndex::build(&active).unwrap();
         let targets = ix.placements(place.global).unwrap().into_iter()
             .map(|reference| Target { reference, destination: None }).collect();

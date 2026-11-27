@@ -18,7 +18,7 @@ use kiln_core::{
     m::{Q, V3},
     player::Ground,
 };
-use kiln_formats::{bsa::Archives, UNIT_M};
+use kiln_formats::{bsa::Assets, UNIT_M};
 
 const KIT: [&str; 5] = [
     r"meshes\armor\blades\bladesarmor_1.nif",
@@ -198,7 +198,7 @@ fn placed(r: Mat3, t: Vec3) -> Mat4 {
 }
 
 impl PlayerBody {
-    pub fn load(archives: &Archives) -> Result<Self, String> {
+    pub fn load(archives: &Assets) -> Result<Self, String> {
         let (ch, kit) = match Character::load_shaded(archives, crate::SKELETON, &KIT) {
             Ok(ch) => (ch, KIT),
             Err(preferred) => {
@@ -213,7 +213,7 @@ impl PlayerBody {
 
     /// Another fighter on the same skeleton and moveset, wearing `kit` (body, hands, feet, head
     /// gear, head). The bandit uses this, so his cuts come from the player's own clips.
-    pub fn load_kit(archives: &Archives, kit: [&'static str; 5]) -> Result<Self, String> {
+    pub fn load_kit(archives: &Assets, kit: [&'static str; 5]) -> Result<Self, String> {
         let ch = Character::load_shaded(archives, crate::SKELETON, &kit)?;
         Self::from_character(archives, ch, kit)
     }
@@ -222,7 +222,7 @@ impl PlayerBody {
         &self.ch
     }
 
-    fn from_character(archives: &Archives, mut ch: Character, kit: [&'static str; 5]) -> Result<Self, String> {
+    fn from_character(archives: &Assets, mut ch: Character, kit: [&'static str; 5]) -> Result<Self, String> {
         for part in &mut ch.parts {
             if part.name.starts_with(KIT[1]) { arm_mesh::round_fingers(part, &ch.skel.names); }
         }
@@ -519,7 +519,7 @@ impl PlayerBody {
 /// Exercise the same physical hilt and skinned avatar used by the window. Keep one GPU upload
 /// across the four views so the diagnostic can be run on demand at full scene size.
 pub fn check(
-    arch: &Archives,
+    arch: &Assets,
     w: &crate::world::WorldData,
     ground: &crate::Collision,
     bandit: &Character,

@@ -40,7 +40,7 @@ pub(super) fn departure(records: &[Navmesh], form: u32, place: u32, marker: [f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::WorldFiles;
+    use crate::world::SkyrimFiles;
     use std::path::PathBuf;
 
     #[test]
@@ -48,7 +48,8 @@ mod tests {
     fn installed_inn_approaches_use_the_doors_xndp_faces() {
         let data = std::env::var_os("SKYRIM_DATA").map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("E:/SteamLibrary/steamapps/common/Skyrim Special Edition/Data"));
-        let index = WorldFiles::records(&data).unwrap();
+        let session = SkyrimFiles::open(&data).unwrap();
+        let index = &session.index;
         let inside = index.interior(0x133c6).unwrap().form;
         let outside = index.cell_at(0x3c, 5, -11).unwrap().form;
         // Each REFR's independent XNDP names its own NAVM and triangle within that record.

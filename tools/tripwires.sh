@@ -57,5 +57,10 @@ grep -q '"advisorModel": *"fable"' .claude/settings.json 2>/dev/null || trip ".c
 grep -q '"CLAUDE_CODE_SUBAGENT_MODEL": *"opus"' .claude/settings.json 2>/dev/null || trip ".claude/settings.json lost the Opus subagent model"
 [ -f .claude/hooks/agent-model.ps1 ] || trip ".claude/hooks/agent-model.ps1 is missing"
 
+# Skyrim app readers must use the session's load-order view.
+if grep -r -n 'open_data_dir' kiln/app/src; then
+  trip "app rescans archives instead of sharing the profile asset view"
+fi
+
 [ $fail -eq 0 ] && echo "tripwires: clear"
 exit $fail

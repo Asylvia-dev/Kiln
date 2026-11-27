@@ -73,18 +73,18 @@ impl Landscape {
 
 impl WorldFiles {
     pub(crate) fn child_world(self: &Arc<Self>, edid: &str) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
-        let &world = self.ix.world_by_edid().get(edid).ok_or_else(|| format!("missing worldspace {edid}"))?;
-        if self.ix.world_parent().get(&world) != Some(&self.world) {
+        let &world = self.session.index.world_by_edid().get(edid).ok_or_else(|| format!("missing worldspace {edid}"))?;
+        if self.session.index.world_parent().get(&world) != Some(&self.world) {
             return Err(format!("{edid} does not belong to the active parent worldspace").into());
         }
-        let flags = self.ix.world_parent_flags().get(&world).copied().unwrap_or(0);
+        let flags = self.session.index.world_parent_flags().get(&world).copied().unwrap_or(0);
         if flags & USE_LOD == 0 {
             return Err(format!("{edid} needs its own distant asset set").into());
         }
         let inherited = (flags & USE_LAND != 0).then_some(&self.landscape);
-        let landscape = Landscape::read(&self.ix, world, inherited)?;
+        let landscape = Landscape::read(&self.session.index, world, inherited)?;
         let mut child = Self {
-            arch: self.arch.clone(), ix: self.ix.clone(), world,
+            session: self.session.clone(), world,
             parent: Some(self.clone()), landscape, city: Default::default(), persistent: Default::default(),
             persistent_ids: Default::default(), disabled: self.disabled.clone(), overrides: self.overrides.clone(),
             texture_cache: self.texture_cache.clone(),
@@ -94,8 +94,8 @@ impl WorldFiles {
     }
 
     pub(super) fn index_persistent(&mut self) -> Result<(), esm::EsmError> {
-        if let Some(&cell) = self.ix.persistent_cells.get(&self.world) {
-            for r in self.ix.placements(cell)? {
+        if let Some(&cell) = self.session.index.persistent_cells.get(&self.world) {
+            for r in self.session.index.placements(cell)? {
                 let key = ((r.pos[0] / 4096.0).floor() as i32, (r.pos[1] / 4096.0).floor() as i32);
                 if self.persistent_ids.insert(r.form) { self.persistent.entry(key).or_default().push(r); }
             }
@@ -121,18 +121,18 @@ impl WorldFiles {
 
     pub(crate) fn persistent_doors(&self) -> impl Iterator<Item = &esm::Reference> {
         self.persistent.values().flatten().filter(|r| {
-            r.teleport.is_some() && self.ix.base_tag().get(&r.base) == Some(b"DOOR") && self.visible(r)
+            r.teleport.is_some() && self.session.index.base_tag().get(&r.base) == Some(b"DOOR") && self.visible(r)
         })
     }
 
-    pub(super) fn flags(&self) -> u8 { self.ix.world_flags().get(&self.world).copied().unwrap_or(0) }
+    pub(super) fn flags(&self) -> u8 { self.session.index.world_flags().get(&self.world).copied().unwrap_or(0) }
 
     pub(super) fn default_water(&self) -> Option<f32> {
-        let flags = self.ix.world_parent_flags().get(&self.world).copied().unwrap_or(0);
+        let flags = self.session.index.world_parent_flags().get(&self.world).copied().unwrap_or(0);
         if let Some(parent) = self.parent.as_ref().filter(|_| flags & USE_WATER != 0) {
             return parent.default_water();
         }
-        self.ix.world_water().get(&self.world).copied()
+        self.session.index.world_water().get(&self.world).copied()
     }
 
     pub(super) fn lod_source(&self) -> &Self {
@@ -175,7 +175,7 @@ mod tests {
     fn child_inherits_only_missing_land_and_preserves_its_water() {
         let parent = Arc::new(WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap());
         let city = parent.child_world("WhiterunWorld").unwrap();
-        assert!(Arc::ptr_eq(&parent.ix, &city.ix));
+        assert!(Arc::ptr_eq(&parent.session, &city.session));
         assert!(std::ptr::eq(city.lod_source(), parent.as_ref()));
         assert!(city.flags() & NO_GRASS != 0 && city.flags() & NO_LOD_WATER != 0);
         assert_eq!(city.default_water(), Some(-14000.0));
@@ -185,8 +185,8 @@ mod tests {
         let mut checked = 0;
         let mut inherited = 0;
         for (x, y) in city.land_cells() {
-            let cell = city.ix.cell_at(city.world, x, y).unwrap();
-            let raw = city.ix.land(cell.form).unwrap();
+            let cell = city.index().cell_at(city.world, x, y).unwrap();
+            let raw = city.index().land(cell.form).unwrap();
             let expected = raw.unwrap_or_else(|| {
                 inherited += 1;
                 parent.source_land((x, y)).unwrap().expect("inherited parent LAND")

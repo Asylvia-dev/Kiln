@@ -31,7 +31,14 @@ fn saved_form((name, local): (&str, u32)) -> String {
 }
 
 fn read_form(order: &LoadOrder, plugin: &str, local: &str) -> io::Result<u32> {
-    let local = u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))?;
+    resolve_form(order, plugin, parse_local(local)?)
+}
+
+fn parse_local(local: &str) -> io::Result<u32> {
+    u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))
+}
+
+fn resolve_form(order: &LoadOrder, plugin: &str, local: u32) -> io::Result<u32> {
     let global = FormId::new(plugin, local).global(order).map_err(|e| invalid(&e.to_string()))?;
     if global == 0 { return Err(invalid("null saved form ID")); }
     Ok(global)
@@ -198,9 +205,23 @@ impl Save {
                     ["resident", owner, actor, other, package, tick] if v2 => (owner, actor, other, package, tick),
                     _ => return Err(invalid("malformed resident record")),
                 };
+                // An inactive optional owner has no session ID. The null fingerprint
+                // forces rescheduling at this tick. Player and pickup identities stay strict.
+                let resident_form = |plugin: &str, local: &str| {
+                    let local = parse_local(local)?;
+                    if !v2 && !plugin.eq_ignore_ascii_case("Skyrim.esm") {
+                        return Err(invalid("v1 save uses an unsupported plugin"));
+                    }
+                    let owner = plugin.to_lowercase();
+                    if order.plugins().iter().any(|p| p.header.name.to_lowercase() == owner) {
+                        resolve_form(order, plugin, local)
+                    } else {
+                        Ok(0)
+                    }
+                };
                 let state = ResidentState {
-                    actor: read_form(order, actor_plugin, actor)?,
-                    package: read_form(order, package_plugin, package)?,
+                    actor: resident_form(actor_plugin, actor)?,
+                    package: resident_form(package_plugin, package)?,
                     tick: tick.parse().map_err(|_| invalid("invalid resident tick"))?,
                 };
                 if save.resident.replace(state).is_some() { return Err(invalid("duplicate resident")); }
@@ -231,13 +252,16 @@ impl Save {
     }
 
     pub fn write(&self, path: &Path, order: &LoadOrder) -> io::Result<()> {
-        let dir = save_dir()?;
-        if path.parent() != Some(dir.as_path()) {
+        self.write_in(&save_dir()?, path, order)
+    }
+
+    fn write_in(&self, dir: &Path, path: &Path, order: &LoadOrder) -> io::Result<()> {
+        if path.parent() != Some(dir) {
             return Err(invalid("save destination lies outside the profile saves directory"));
         }
         let contents = self.encode(order)?;
-        fs::create_dir_all(&dir)?;
-        let (temp, file) = create_unique(&dir, "quicksave", "tmp")?;
+        fs::create_dir_all(dir)?;
+        let (temp, file) = create_unique(dir, "quicksave", "tmp")?;
         let result = write_file(file, &contents).and_then(|_| fs::rename(&temp, path));
         if result.is_err() {
             let _ = fs::remove_file(&temp);
@@ -246,10 +270,13 @@ impl Save {
     }
 
     pub fn write_trip(&self, order: &LoadOrder) -> io::Result<PathBuf> {
+        self.write_trip_in(&save_dir()?, order)
+    }
+
+    pub(crate) fn write_trip_in(&self, dir: &Path, order: &LoadOrder) -> io::Result<PathBuf> {
         let contents = self.encode(order)?;
-        let dir = save_dir()?;
-        fs::create_dir_all(&dir)?;
-        let (path, file) = create_unique(&dir, "interior-trip", "kiln")?;
+        fs::create_dir_all(dir)?;
+        let (path, file) = create_unique(dir, "interior-trip", "kiln")?;
         if let Err(err) = write_file(file, &contents) {
             let _ = fs::remove_file(&path);
             return Err(err);
@@ -395,6 +422,20 @@ mod tests {
     }
 
     #[test]
+    fn an_inactive_resident_package_keeps_the_clock_pose_and_inventory() {
+        let p = profile();
+        p.plugin("Routine.esp", 0, &["Skyrim.esm"], &[]);
+        let active = p.order("*Routine.esp");
+        let mut original = Save::new(Place::interior(42), [1., 2., 3.], 0.5);
+        original.take(original.place.reference(11), 12, 3);
+        original.resident = Some(ResidentState { actor: 10, package: 0x01000800, tick: 12345 });
+        let text = original.encode(&active).unwrap();
+        let restored = Save::decode(&text, &p.order("")).unwrap();
+        original.resident.as_mut().unwrap().package = 0;
+        assert_eq!(restored, original);
+    }
+
+    #[test]
     fn v1_resident_with_a_shared_owner_still_loads() {
         let order = profile().order("");
         let body = format!("{V1}player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0\nresident\tSkyrim.esm\t03550c\t08b827\t23\n");
@@ -404,19 +445,19 @@ mod tests {
 
     #[test]
     fn replace_a_unique_slot_without_touching_the_quicksave() -> io::Result<()> {
-        let order = profile().order("");
+        let profile = profile();
+        let dir = profile.0.join("saves");
+        let order = profile.order("");
         let mut save = Save::new(Place::interior(42), [0.0; 3], 0.0);
-        let path = save.write_trip(&order)?;
-        let result = (|| -> io::Result<()> {
-            save.yaw = 2.0;
-            save.write(&path, &order)?;
-            assert_eq!(Save::read(&path, &order)?, save);
-            save.yaw = f32::NAN;
-            assert!(save.write(&path, &order).is_err());
-            assert_eq!(Save::read(&path, &order)?.yaw, 2.0);
-            Ok(())
-        })();
-        fs::remove_file(path)?;
-        result
+        let path = save.write_trip_in(&dir, &order)?;
+        save.yaw = 2.0;
+        save.write_in(&dir, &path, &order)?;
+        assert_eq!(Save::read(&path, &order)?, save);
+        save.yaw = f32::NAN;
+        assert!(save.write_in(&dir, &path, &order).is_err());
+        assert_eq!(Save::read(&path, &order)?.yaw, 2.0);
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        assert!(!dir.join("quicksave.kiln").exists());
+        Ok(())
     }
 }

@@ -25,15 +25,32 @@ fn native(p: [f32; 3]) -> V3 {
 }
 
 
-// The archive-only furniture reader needs just the model of each package target.
-pub(crate) fn seat_models(files: &WorldFiles, person: &Resident) -> kiln_formats::esm::Index {
-    let mut models = kiln_formats::esm::Index::default();
-    for marker in person.packages.iter().filter_map(|p| p.interaction) {
-        if let Some(path) = files.index().models().get(&marker.base) {
-            models.models.insert(marker.base, path.clone());
+fn schedule_tick(saved: Option<ResidentState>, start: u64, actor: u32, schedule: &Schedule) -> u64 {
+    let Some(row) = saved else { return start };
+    if row.actor != actor || row.package != schedule.sample(row.tick).package {
+        eprintln!("kiln: saved Riverwood resident changed; using the installed schedule at saved tick {}", row.tick);
+    }
+    row.tick
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn changed_resident_rows_resume_the_current_schedule_at_the_saved_clock() {
+        let stop = Stop { minute: 0, package: 5, route: vec![Waypoint { place: 1, pos: V3::ZERO }] };
+        let schedule = Schedule::new(vec![stop], 1.).unwrap();
+        let start = schedule::tick_at(12, 0).unwrap();
+        let tick = schedule::tick_at(20, 30).unwrap();
+        assert_eq!(schedule_tick(None, start, 4, &schedule), start);
+        for (actor, package) in [(4, 5), (7, 5), (4, 8), (0, 0)] {
+            let row = ResidentState { actor, package, tick };
+            let resumed = schedule_tick(Some(row), start, 4, &schedule);
+            assert_eq!(resumed, tick);
+            assert_eq!(schedule.sample(resumed).package, 5);
         }
     }
-    models
 }
 
 struct Life {
@@ -98,14 +115,13 @@ impl Life {
         let mut destinations = Vec::new();
         let mut markers = BTreeMap::new();
         let mut seats = BTreeMap::new();
-        let furniture = seat_models(files, &person);
         for &(minute, id) in &switches {
             let p = person.packages.iter().find(|p| p.form == id).unwrap();
-            if let Some(seat) = p.seat(files.archives(), &furniture)? {
+            if let Some(seat) = p.seat_merged(files.assets(), files.index())? {
                 seats.insert(id, seat);
             }
             // Stand clear of the furniture on an allowed entry side of its selected slot.
-            let m = p.seat_approach(files.archives(), &furniture, BODY_RADIUS / UNIT_M)?
+            let m = p.seat_approach_merged(files.assets(), files.index(), BODY_RADIUS / UNIT_M)?
                 .or(p.interaction).unwrap_or(p.anchor);
             markers.insert(id, m);
             let goal = project(m.world.unwrap_or(m.cell), m.pos)?;
@@ -122,9 +138,9 @@ impl Life {
             stops.push(Stop { minute, package, route });
             prev = goal;
         }
-        let (stride, duration) = crate::resident_actor::walk_cycle(files.archives(), person.female)?;
+        let (stride, duration) = crate::resident_actor::walk_cycle(files.assets(), person.female)?;
         let walk_speed = stride / duration;
-        let chair_motion = ChairMotion::load(files.archives(), person.female)?;
+        let chair_motion = ChairMotion::load(files.assets(), person.female)?;
         Ok(Self { person, meshes, schedule: Schedule::new(stops, walk_speed)?, walk_speed, markers, seats, chair_motion })
     }
 
@@ -151,11 +167,7 @@ impl Life {
         (feet, yaw, activity)
     }
 
-    fn read_tick(&self, saved: Option<ResidentState>, start: u64) -> Result<u64> {
-        let Some(s) = saved else { return Ok(start) };
-        if s.actor != self.person.home.form || self.schedule.sample(s.tick).package != s.package {
-            return Err("saved resident no longer matches the installed schedule".into());
-        }
-        Ok(s.tick)
+    fn read_tick(&self, saved: Option<ResidentState>, start: u64) -> u64 {
+        schedule_tick(saved, start, self.person.home.form, &self.schedule)
     }
 }

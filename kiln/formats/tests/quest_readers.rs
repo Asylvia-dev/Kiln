@@ -89,6 +89,7 @@ fn winning_plugin_localizes_each_field_with_per_key_english_fallback() {
     assert_eq!(missing.lookup(rec, Table::Strings, &9u32.to_le_bytes()).unwrap(), None);
     fs::write(dir.join("Skyrim_English.strings"), table(9, b"base\0", false)).unwrap();
     fs::write(dir.join("Story_English.strings"), table(12, b"\x93yes\x94\0", false)).unwrap();
+    let assets = Archives::from_load_order(&order).unwrap();
     let fallback = Strings::load(&ix, &assets, "French").unwrap();
     let quote = fallback
         .text(rec, Table::Strings, &12u32.to_le_bytes())
@@ -110,6 +111,7 @@ fn winning_plugin_localizes_each_field_with_per_key_english_fallback() {
             table(9, b"yes\0", kind != Table::Strings),
         )
         .unwrap();
+        let assets = Archives::from_load_order(&order).unwrap();
         let strings = Strings::load(&ix, &assets, "French").unwrap();
         assert_eq!(
             strings.lookup(rec, kind, &3u32.to_le_bytes()).unwrap(),

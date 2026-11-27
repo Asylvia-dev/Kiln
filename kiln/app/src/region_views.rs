@@ -192,7 +192,7 @@ fn label(canvas: &mut [u8], width: u32, x: u32, y: u32, region: Coord) {
 }
 
 pub(crate) fn run(data: &Path, selected: Option<Coord>, out: &Path) -> Result<(), Box<dyn Error>> {
-    let files = WorldFiles::open(data)?;
+    let files = crate::modes::open_check_world(data);
     let regions = representatives(&files, selected);
     if regions.is_empty() {
         return Err(format!("no authored LAND for region selection {selected:?}").into());

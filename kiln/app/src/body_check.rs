@@ -7,7 +7,8 @@ use crate::{
 use std::path::PathBuf;
 
 pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision, body: Body) -> ! {
-    let arch = kiln_formats::bsa::Archives::open_data_dir(&data).expect("archives");
+    let session = world::SkyrimFiles::open(&data).unwrap_or_else(|e| crate::modes::install_error("index Skyrim", e));
+    let arch = &session.assets;
     if a.gait {
         let f0 = body.feet(1.0);
         let ok = fight_check::run_smoothness(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
@@ -18,7 +19,7 @@ pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision
         let ok = fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
         std::process::exit(if ok { 0 } else { 1 });
     }
-    let ch = body::Character::load(&arch, SKELETON, &BANDIT).expect("load bandit");
+    let ch = body::Character::load(&arch, SKELETON, &BANDIT).unwrap_or_else(|e| crate::modes::install_error("load bandit", e));
     println!("kiln: bandit: {} skinned parts, {} skeleton bones", ch.parts.len(), ch.skel.names.len());
     let mut ok = true;
     for (pass, msg) in ch.check() {
@@ -28,8 +29,9 @@ pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision
 
     // The physical body, from the skeleton's own ragdoll data.
     let u = kiln_formats::UNIT_M;
-    let skel_bytes = arch.read(SKELETON).ok().flatten().expect("skeleton");
-    let ragdata = kiln_formats::nif::ragdoll(&skel_bytes).expect("ragdoll");
+    let skel_bytes = arch.read(SKELETON).unwrap_or_else(|e| crate::modes::install_error("read skeleton", e))
+        .unwrap_or_else(|| crate::modes::install_error("find skeleton", SKELETON));
+    let ragdata = kiln_formats::nif::ragdoll(&skel_bytes).unwrap_or_else(|e| crate::modes::install_error("ragdoll", e));
     let f0 = body.feet(1.0);
     let cam_yaw = start_yaw(&w, f0);
     let (feet0, char_yaw) = bandit_spot(&ground, f0, cam_yaw);
@@ -352,9 +354,9 @@ pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision
     }
 
     // The sword: scripted swings at him from striking distance, exactly as a player makes them.
-    let sword_mesh = body::Prop::load(&arch, SWORD, &["Scb"]).expect("sword mesh");
-    let arms = arms::Arms::load(&arch).expect("first-person arms");
-    let mut avatar = player_body::PlayerBody::load(&arch).expect("equipped player");
+    let sword_mesh = body::Prop::load(&arch, SWORD, &["Scb"]).unwrap_or_else(|e| crate::modes::install_error("sword mesh", e));
+    let arms = arms::Arms::load(&arch).unwrap_or_else(|e| crate::modes::install_error("first-person arms", e));
+    let mut avatar = player_body::PlayerBody::load(&arch).unwrap_or_else(|e| crate::modes::install_error("equipped player", e));
     ok &= carry_check::run(&fresh, &sword_mesh, &mut avatar, &ground);
     avatar.tick(&ground, f0, cam_yaw, true, DT);
     {

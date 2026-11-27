@@ -2,7 +2,7 @@
 //! its clavicle orientation in character space and its descendants in parent space.
 use super::{compose, matrix, read, rotation, Clip, Joint, Skeleton, UpperBody, FP_CLIPS};
 use glam::{Mat4, Quat, Vec3};
-use kiln_formats::{bsa::Archives, hkx};
+use kiln_formats::{bsa::Assets, hkx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HandPose {
@@ -38,7 +38,7 @@ pub(crate) struct SpellArms {
 
 impl SpellArms {
     pub(super) fn load(
-        archives: &Archives, upper: &UpperBody<'_>, bind: &[Joint],
+        archives: &Assets, upper: &UpperBody<'_>, bind: &[Joint],
     ) -> Result<Self, String> {
         let nif = upper.nif;
         let rest: Vec<_> = upper.source.reference.iter().copied().map(matrix).collect();

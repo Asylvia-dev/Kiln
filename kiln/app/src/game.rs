@@ -36,6 +36,14 @@ pub(super) struct Game {
 }
 
 impl Game {
+    pub(crate) fn trip_magic(&self) -> Result<&live_magic::LiveMagic, &'static str> {
+        self.magic.as_ref().ok_or("trip requires spellcasting")
+    }
+
+    pub(crate) fn trip_resident(&self) -> Result<&resident::ResidentPlay, &'static str> {
+        self.resident.as_ref().ok_or("trip requires the Riverwood resident")
+    }
+
     /// One fixed walking tick. Missing streamed ground holds the actors and the replay in place.
     pub(super) fn tick(&mut self, mx: f32, mz: f32, shift_held: bool, space_held: bool,
         replay_input: Option<(f32, u32)>) -> Option<Vec<fight::Event>> {

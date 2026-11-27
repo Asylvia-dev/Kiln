@@ -49,7 +49,7 @@ fn patch(x: f32, y: f32) -> f32 {
 }
 
 pub(super) fn sample(files: &WorldFiles, cell: (i32, i32), land: &esm::Land, stride: usize) -> Vec<Clump> {
-    let ix = &files.ix;
+    let ix = files.index();
     let mut result = Vec::new();
     let water = files.cell_water_m(cell).unwrap_or(f32::NEG_INFINITY);
     const SIDE: i32 = 13; // about 2.25 metres between candidate groups
@@ -204,20 +204,20 @@ mod tests {
     fn native_grass_lists_keep_bare_tundra_snow_and_steep_banks_clear() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
         let cell = (7, -5);
-        let grassy = files.ix.ltex_txst().keys().copied().find(|&t| tundra_list(&files.ix, t).is_some()).unwrap();
-        let txst = files.ix.ltex_txst()[&grassy];
-        let diffuse = &files.ix.txst_diffuse()[&txst];
+        let grassy = files.index().ltex_txst().keys().copied().find(|&t| tundra_list(&files.session.index, t).is_some()).unwrap();
+        let txst = files.index().ltex_txst()[&grassy];
+        let diffuse = &files.index().txst_diffuse()[&txst];
         let bare = files
-            .ix
+            .index()
             .ltex_txst()
             .iter()
             .find_map(|(&t, &s)| {
                 (files
-                    .ix
+                    .index()
                     .txst_diffuse()
                     .get(&s)
                     .is_some_and(|p| p.eq_ignore_ascii_case(diffuse))
-                    && !files.ix.ltex_grass().contains_key(&t))
+                    && !files.index().ltex_grass().contains_key(&t))
                 .then_some(t)
             })
             .expect("bare and vegetated versions of the same native diffuse");
@@ -240,12 +240,12 @@ mod tests {
             *h += (i % 33) as f32 * 1024.0;
         }
         assert!(sample(&files, cell, &land, 4).is_empty());
-        assert!(files.ix.ltex_txst().iter().all(|(&t, s)| files
-            .ix
+        assert!(files.index().ltex_txst().iter().all(|(&t, s)| files
+            .index()
             .txst_diffuse()
             .get(s)
             .is_none_or(
-                |path| !path.to_ascii_lowercase().contains("snow") || tundra_list(&files.ix, t).is_none()
+                |path| !path.to_ascii_lowercase().contains("snow") || tundra_list(&files.session.index, t).is_none()
             )));
     }
 }
