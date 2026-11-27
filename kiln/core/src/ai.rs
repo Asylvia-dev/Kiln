@@ -357,7 +357,7 @@ impl Brain {
         act
     }
 
-    /// Bits of his whole state, for the same-seed check.
+    /// Mix the RNG, plan, timers, strafe, tick, attack and block counts, and engagement flag.
     pub fn hash(&self) -> u32 {
         let mut h = self.rng.s ^ (self.plan as u32).wrapping_mul(0x9e37_79b9);
         for v in [self.timer, self.rest, self.strafe, self.strafe_timer, self.hold_left] {

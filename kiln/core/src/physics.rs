@@ -686,6 +686,7 @@ impl Physics {
         b.w += dw;
     }
 
+    /// FNV-1a over body positions, orientations and linear velocities, in body order.
     pub fn hash(&self) -> u32 {
         let mut h: u32 = 0x811c_9dc5;
         let mut mix = |v: f32| {
