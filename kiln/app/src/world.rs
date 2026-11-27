@@ -1182,6 +1182,9 @@ pub(crate) struct WorldFiles {
 }
 
 pub(crate) fn open_assets(order: &kiln_formats::loadorder::LoadOrder) -> std::io::Result<Assets> {
+    if !order.absent_plugins().is_empty() {
+        eprintln!("kiln: listed plugins missing from Data (skipped): {}", order.absent_plugins().join(", "));
+    }
     let assets = kiln_formats::bsa::Archives::from_load_order(order)?;
     for issue in &assets.issues { eprintln!("kiln: skipping {issue}"); }
     Ok(assets)

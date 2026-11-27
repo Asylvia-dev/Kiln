@@ -50,6 +50,16 @@ fn bad_install_exits_with_repair_instructions_in_early_and_static_modes() {
 }
 
 #[test]
+fn startup_warns_once_for_a_missing_active_plugin() {
+    let install = Profile::new();
+    install.plugin("Skyrim.esm", 1, &[], &[]);
+    let (_, error) = launch(&install, "*Absent.esp\n*ABSENT.ESP\nInactive.esp", &[]);
+    assert_eq!(error.matches("listed plugins missing from Data (skipped): Absent.esp").count(), 1);
+    assert!(!error.contains("Inactive.esp"));
+    assert!(error.contains("no Tamriel")); // The missing optional plugin did not stop startup.
+}
+
+#[test]
 fn startup_reports_the_number_and_source_of_index_issues() {
     let install = Profile::new();
     install.plugin("Skyrim.esm", 1, &[], &[]);
