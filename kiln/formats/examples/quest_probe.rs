@@ -4,7 +4,7 @@ use kiln_formats::{
     bsa::Archives,
     esm::{
         condition::{Argument, Comparison, Condition, DecodedCondition, RunOn},
-        quest::{AliasValue, QuestReader, Record},
+        quest::{AliasFill, AliasKind, AliasValue, QuestReader, Record},
         script::{Value, Vmad},
         subrecords, MergedIndex, REC_DELETED,
     },
@@ -113,6 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     records.sort_unstable_by_key(|(_, r)| (r.contributor, r.header.offset));
     let mut counts = BTreeMap::new();
+    let mut fills = BTreeMap::new();
     let mut functions = BTreeMap::new();
     let mut shared = BTreeMap::new();
     let mut scanned = 0;
@@ -201,6 +202,23 @@ fn main() -> Result<(), Box<dyn Error>> {
                 links.add(q.globals.iter().copied());
                 links.add(q.stages.iter().flat_map(|s| &s.logs).map(|l| l.next_quest));
                 links.add(q.targets.iter().map(|t| t.target));
+                for alias in &q.aliases {
+                    let fill = match alias.fill() {
+                        AliasFill::NoFill if alias.kind == AliasKind::Reference => "NoFill (reference)",
+                        AliasFill::NoFill => "NoFill (location)",
+                        AliasFill::ForcedReference(_) => "ForcedReference",
+                        AliasFill::UniqueActor(_) => "UniqueActor",
+                        AliasFill::SpecificLocation(_) => "SpecificLocation",
+                        AliasFill::LocationAliasReference { .. } => "LocationAliasReference",
+                        AliasFill::ReferenceAliasLocation { .. } => "ReferenceAliasLocation",
+                        AliasFill::ExternalAlias { .. } => "ExternalAlias",
+                        AliasFill::CreatedObject { .. } => "CreatedObject",
+                        AliasFill::FindMatchingReference { .. } => "FindMatchingReference",
+                        AliasFill::FindMatchingLocation { .. } => "FindMatchingLocation",
+                        AliasFill::FromEvent { .. } => "FromEvent",
+                    };
+                    *fills.entry(fill).or_insert(0usize) += 1;
+                }
                 for f in q.aliases.iter().flat_map(|a| &a.fields) {
                     match &f.value {
                         AliasValue::Form(_, v) | AliasValue::Inventory { item: v, .. } => links.add([*v]),
@@ -273,6 +291,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     for (tag, count) in counts {
         println!("{} {count}", latin1(&tag));
+    }
+    for (fill, count) in fills {
+        println!("Alias fill {fill}: {count}");
     }
     for ((parent, field), (count, bytes)) in shared {
         println!("{} {} {count} ({bytes} payload bytes)", latin1(&parent), latin1(&field));

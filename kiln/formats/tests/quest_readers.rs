@@ -671,6 +671,38 @@ fn alias_fill_and_runtime_attachments_are_scoped_to_the_quest_and_alias() {
 }
 
 #[test]
+fn aliases_only_search_when_the_record_supplies_match_criteria() {
+    use kiln_formats::esm::quest::{flags, AliasFill};
+    use profile::field;
+    let mut fields = Vec::new();
+    for (i, (tag, flag)) in [
+        (b"ALST", flags::reference_alias::OPTIONAL),
+        (b"ALLS", flags::location_alias::FORCED_BY_ALIASES),
+        (b"ALST", 0),
+        (b"ALLS", flags::location_alias::OPTIONAL),
+        (b"ALST", flags::reference_alias::OPTIONAL),
+    ].into_iter().enumerate() {
+        fields.extend(field(tag, &(i as u32).to_le_bytes()));
+        fields.extend(field(b"FNAM", &flag.to_le_bytes()));
+        if i == 2 {
+            fields.extend(field(b"ALNA", &0u32.to_le_bytes()));
+        }
+        if i >= 3 {
+            fields.extend(field(b"CTDA", &[0; 32]));
+        }
+        fields.extend(field(b"ALED", &[]));
+    }
+    with_reader(b"QUST", &fields, |reader| {
+        let q = reader.quest(0x800).unwrap();
+        assert_eq!(q.aliases[0].fill(), AliasFill::NoFill);
+        assert_eq!(q.aliases[1].fill(), AliasFill::NoFill);
+        assert!(matches!(q.aliases[2].fill(), AliasFill::FindMatchingReference { near_alias: Some(0), conditions, .. } if conditions.is_empty()));
+        assert!(matches!(q.aliases[3].fill(), AliasFill::FindMatchingLocation { conditions } if conditions.len() == 1));
+        assert!(matches!(q.aliases[4].fill(), AliasFill::FindMatchingReference { conditions, .. } if conditions.len() == 1));
+    });
+}
+
+#[test]
 fn skyrim_condition_target_and_parameter_selectors_are_independent() {
     use kiln_formats::esm::condition::{flags, Argument, Condition, RunOn};
     let (_p, ix) = override_index(b"INFO");

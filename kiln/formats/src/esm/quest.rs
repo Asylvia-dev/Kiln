@@ -99,6 +99,8 @@ pub mod flags {
         pub const STORES_TEXT: u32 = 1 << 8;
         pub const ALLOW_RESERVED: u32 = 1 << 9;
         pub const PROTECTED: u32 = 1 << 10;
+        /// xEdit "Forced By Aliases", distinct from ALFI on the alias doing the filling.
+        /// <https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas#L8518-L8529>
         pub const FORCED_BY_ALIASES: u32 = 1 << 11;
         pub const ALLOW_DESTROYED: u32 = 1 << 12;
         pub const CLOSEST: u32 = 1 << 13;
@@ -113,6 +115,7 @@ pub mod flags {
         pub const ALLOW_REUSE_IN_QUEST: u32 = 1 << 3;
         pub const STORES_TEXT: u32 = 1 << 8;
         pub const ALLOW_RESERVED: u32 = 1 << 9;
+        /// <https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas#L8605-L8621>
         pub const FORCED_BY_ALIASES: u32 = 1 << 11;
         pub const ALLOW_CLEARED: u32 = 1 << 16;
     }
@@ -265,6 +268,8 @@ pub struct Alias {
 }
 #[derive(Debug, PartialEq)]
 pub enum AliasFill<'a> {
+    /// No fill source or match conditions. A script or another alias can supply the value.
+    NoFill,
     ForcedReference(Link),
     UniqueActor(Link),
     SpecificLocation(Link),
@@ -434,16 +439,21 @@ impl Alias {
                 _ => {}
             }
         }
-        let conditions = self.conditions().collect();
+        let conditions: Vec<_> = self.conditions().collect();
         match self.kind {
+            AliasKind::Location if conditions.is_empty() => NoFill,
             AliasKind::Location => FindMatchingLocation { conditions },
             AliasKind::Reference => {
+                let near_alias = self.index(AliasIndex::Near);
                 let near_type = self.fields.iter().rev().find_map(|f| match f.value {
                     AliasValue::NearType(v) => Some(v),
                     _ => None,
                 });
+                if near_alias.is_none() && near_type.is_none() && conditions.is_empty() {
+                    return NoFill;
+                }
                 FindMatchingReference {
-                    near_alias: self.index(AliasIndex::Near),
+                    near_alias,
                     near_type,
                     conditions,
                 }
