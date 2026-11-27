@@ -1,5 +1,6 @@
 //! The state of a playable session.
-use crate::{interiors, live_magic, resident, road_crossing, stream, tuning, world, Bandit, Body, Camera, Collision};
+use crate::{fight, interiors, live_magic, resident, road_crossing, stream, tuning, world, Bandit, Body, Camera, Collision, DT};
+use kiln_core::player::{FLAG_JUMP, FLAG_SPRINT};
 use std::sync::Arc;
 
 pub(super) struct Game {
@@ -32,4 +33,44 @@ pub(super) struct Game {
     /// This swing has landed (hit-stop and kick happen once per swing).
     pub(super) landed: bool,
     pub(super) magic: Option<live_magic::LiveMagic>,
+}
+
+impl Game {
+    /// One fixed walking tick. Missing streamed ground holds the actors and the replay in place.
+    pub(super) fn tick(&mut self, mx: f32, mz: f32, shift_held: bool, space_held: bool,
+        replay_input: Option<(f32, u32)>) -> Option<Vec<fight::Event>> {
+        let (mx, mz) = if let Some((yaw, _)) = replay_input {
+            self.cam.yaw = yaw;
+            (0.0, 1.0)
+        } else { (mx, mz) };
+        // A fallen player stays down until the fight restarts.
+        let fallen = self.bandit.as_ref().and_then(fight::you_fell).is_some();
+        let (mx, mz) = if fallen { (0.0, 0.0) } else { (mx, mz) };
+        let mut flags = 0;
+        // Let the feet settle toward walking speed as the player sets up and delivers a cut.
+        use kiln_core::swing::Phase;
+        let attacking = matches!(self.swing.phase, Phase::Prepare | Phase::Windup { .. } | Phase::Strike { .. } | Phase::Rebound);
+        if shift_held && !attacking && !fallen { flags |= FLAG_SPRINT; }
+        if (self.jump_queued || space_held) && !fallen { flags |= FLAG_JUMP; }
+        self.jump_queued = false;
+        if let Some((_, recorded)) = replay_input { flags = recorded; }
+        let advanced = self.body.tick(&self.ground, mx, mz, self.cam.yaw, flags);
+        if !advanced {
+            if let Some(r) = &mut self.replay { r.blocked(); }
+            return None;
+        }
+        self.resident_tick();
+        let mut you = fight::You {
+            body: &mut self.body, swing: &mut self.swing, cut_aim: &mut self.cut_aim, last_pose: &mut self.last_pose,
+            landed: &mut self.landed, cam_yaw: self.cam.yaw, cam_pitch: self.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
+        };
+        let events = if let Some(m) = &mut self.magic {
+            m.tick(self.bandit.as_mut(), self.avatar.as_mut(), &mut you, &self.ground, &self.tune.value, &self.cam)
+        } else if let Some(b) = &mut self.bandit {
+            fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
+        } else if let Some(avatar) = self.avatar.as_mut() {
+            avatar.tick(&mut you, &self.ground, &self.tune.value, DT)
+        } else { Vec::new() };
+        Some(events)
+    }
 }

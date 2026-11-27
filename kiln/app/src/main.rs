@@ -621,38 +621,7 @@ impl App {
                 self.game.body.acc = 0.0;
                 let replay_input = self.game.replay.as_ref().and_then(|r| r.next_input());
                 if self.game.replay.is_some() && replay_input.is_none() { break; }
-                let (mx, mz) = if let Some((yaw, _)) = replay_input {
-                    self.game.cam.yaw = yaw;
-                    (0.0, 1.0)
-                } else { (mx, mz) };
-                // A fallen player stays down until the fight restarts.
-                let fallen = self.game.bandit.as_ref().and_then(fight::you_fell).is_some();
-                let (mx, mz) = if fallen { (0.0, 0.0) } else { (mx, mz) };
-                let mut flags = 0;
-                // Let the feet settle toward walking speed as the player sets up and delivers a cut.
-                use kiln_core::swing::Phase;
-                let attacking = matches!(self.game.swing.phase, Phase::Prepare | Phase::Windup { .. } | Phase::Strike { .. } | Phase::Rebound);
-                if shift_held && !attacking && !fallen { flags |= FLAG_SPRINT; }
-                if (self.game.jump_queued || space_held) && !fallen { flags |= FLAG_JUMP; }
-                self.game.jump_queued = false;
-                if let Some((_, recorded)) = replay_input { flags = recorded; }
-                let advanced = self.game.body.tick(&self.game.ground, mx, mz, self.game.cam.yaw, flags);
-                if !advanced {
-                    if let Some(r) = &mut self.game.replay { r.blocked(); }
-                    continue;
-                }
-                self.game.resident_tick();
-                let mut you = fight::You {
-                    body: &mut self.game.body, swing: &mut self.game.swing, cut_aim: &mut self.game.cut_aim, last_pose: &mut self.game.last_pose,
-                    landed: &mut self.game.landed, cam_yaw: self.game.cam.yaw, cam_pitch: self.game.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
-                };
-                let events = if let Some(m) = &mut self.game.magic {
-                    m.tick(self.game.bandit.as_mut(), self.game.avatar.as_mut(), &mut you, &self.game.ground, &self.game.tune.value, &self.game.cam)
-                } else if let Some(b) = &mut self.game.bandit {
-                    fight::tick(b, &mut you, &self.game.ground, &self.game.tune.value, DT)
-                } else if let Some(avatar) = self.game.avatar.as_mut() {
-                    avatar.tick(&mut you, &self.game.ground, &self.game.tune.value, DT)
-                } else { Vec::new() };
+                let Some(events) = self.game.tick(mx, mz, shift_held, space_held, replay_input) else { continue };
                 for e in events { self.feedback(e); }
                 if let Some(r) = &mut self.game.replay {
                     if let Err(e) = r.validate(&self.game.ground, &self.game.body.cur) { self.game.failure = Some(e); return; }
