@@ -515,34 +515,96 @@ fn audit_sees_the_suppliers_links_including_explicit_nulls_and_embedded_textures
     }
 }
 #[test]
-fn weapon_dnam_keeps_both_flag_words_and_the_signed_skill() {
+fn weapon_dnam_reads_complete_fields_and_preserves_unknown_bytes_at_any_size() {
     let mut b = [0xCC; 100];
     b[0] = 9;
     b[4..8].copy_from_slice(&1.25f32.to_le_bytes());
     b[8..12].copy_from_slice(&2.5f32.to_le_bytes());
     b[12..14].copy_from_slice(&0x8088u16.to_le_bytes());
+    b[16..20].copy_from_slice(&37.5f32.to_le_bytes());
+    b[24..28].copy_from_slice(&[82, 19, 2, 6]);
+    b[28..32].copy_from_slice(&6.0f32.to_le_bytes());
+    b[32..36].copy_from_slice(&12.0f32.to_le_bytes());
+    b[36..40].copy_from_slice(&3u32.to_le_bytes());
     b[40..44].copy_from_slice(&0x80002002u32.to_le_bytes());
+    for (i, v) in [1.5f32, 3.0, 0.4, 0.6, 2.0, 1.75, 6.5].iter().enumerate() {
+        b[44 + i * 4..48 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
     b[76..80].copy_from_slice(&(-1i32).to_le_bytes());
+    b[88..92].copy_from_slice(&(-2i32).to_le_bytes());
     b[96..].copy_from_slice(&0.75f32.to_le_bytes());
-    let fields = [field(b"DATA", &[0; 10]), field(b"DNAM", &b)].concat();
-    let LootKind::Item(item) = read(&index(b"WEAP", &fields, &[]), 0x900).unwrap().kind else {
-        panic!()
-    };
-    assert!(matches!(
-        item.details,
-        ItemDetails::Weapon {
-            handling: Some(WeaponHandling {
-                animation_type: 9,
-                speed: 1.25,
-                reach: 2.5,
-                flags: 0x8088,
-                flags2: 0x80002002,
-                skill: -1,
-                stagger: 0.75,
-            }),
+    let decode = |bytes: &[u8]| {
+        let fields = [field(b"DATA", &[0; 10]), field(b"DNAM", bytes)].concat();
+        let LootKind::Item(Item {
+            details: ItemDetails::Weapon {
+                handling: Some(h), ..
+            },
             ..
-        }
-    ));
+        }) = read(&index(b"WEAP", &fields, &[]), 0x900).unwrap().kind
+        else {
+            panic!()
+        };
+        assert_eq!(&*h.raw, bytes);
+        h
+    };
+    let h = decode(&b);
+    assert_eq!(
+        (h.animation_type(), h.speed(), h.reach()),
+        (Some(9), Some(1.25), Some(2.5))
+    );
+    assert_eq!(
+        h.flags(),
+        Some(0x8000 | weapon_flags::CANNOT_DROP | weapon_flags::NON_PLAYABLE)
+    );
+    assert_eq!(
+        h.flags2(),
+        Some(0x80000000 | weapon_flags2::NPCS_USE_AMMO | weapon_flags2::BOUND_WEAPON)
+    );
+    assert_eq!(
+        [
+            h.base_vats_to_hit_chance(),
+            h.attack_animation(),
+            h.projectile_count(),
+            h.embedded_weapon_actor_value()
+        ],
+        [82, 19, 2, 6].map(Some)
+    );
+    assert_eq!(
+        [h.sight_fov(), h.min_range(), h.max_range()],
+        [37.5, 6.0, 12.0].map(Some)
+    );
+    assert_eq!(h.on_hit(), Some(3));
+    assert_eq!(
+        [
+            h.animation_attack_multiplier(),
+            h.fire_rate(),
+            h.rumble_left_motor_strength(),
+            h.rumble_right_motor_strength(),
+            h.rumble_duration(),
+            h.damage_to_weapon_multiplier(),
+            h.attack_shots_per_second()
+        ],
+        [1.5, 3.0, 0.4, 0.6, 2.0, 1.75, 6.5].map(Some)
+    );
+    assert_eq!(
+        (h.skill(), h.resist(), h.stagger()),
+        (Some(-1), Some(-2), Some(0.75))
+    );
+    for range in [
+        WeaponHandling::UNKNOWN_20,
+        WeaponHandling::UNKNOWN_72,
+        WeaponHandling::UNKNOWN_80,
+        WeaponHandling::UNKNOWN_92,
+    ] {
+        assert!(h.raw[range].iter().all(|byte| *byte == 0xCC));
+    }
+    assert_eq!(decode(&[]).animation_type(), None);
+    let short = decode(&b[..90]);
+    assert_eq!(
+        (short.skill(), short.resist(), short.stagger()),
+        (Some(-1), None, None)
+    );
+    assert_eq!(decode(&[&b[..], &[1, 2]].concat()).stagger(), h.stagger());
 }
 
 #[test]

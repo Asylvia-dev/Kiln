@@ -163,6 +163,7 @@ fn main() -> R<()> {
     // Audit every supported winner, including records with malformed loot fields.
     let mut counts = BTreeMap::<_, Count>::new();
     let mut compared = BTreeMap::<_, (usize, usize)>::new();
+    let mut dnam_sizes = BTreeMap::<usize, usize>::new();
     let mut failures = ix.issues.len();
     for issue in &ix.issues {
         eprintln!("FAIL index {issue}");
@@ -201,6 +202,16 @@ fn main() -> R<()> {
         match result {
             Ok(record) => {
                 count.ok += 1;
+                if let LootKind::Item(loot::Item {
+                    details:
+                        loot::ItemDetails::Weapon {
+                            handling: Some(h), ..
+                        },
+                    ..
+                }) = &record.kind
+                {
+                    *dnam_sizes.entry(h.raw.len()).or_default() += 1;
+                }
                 for issue in record.issues {
                     eprintln!("FAIL {} {id:08X} {issue}", latin1(&tag));
                     count.issues += 1;
@@ -275,6 +286,14 @@ fn main() -> R<()> {
             "survey {} matched={forms} ordered-rows={rows}",
             latin1(&tag)
         );
+    }
+    for (size, weapons) in dnam_sizes {
+        let prefix = if size == loot::WeaponHandling::SIZE {
+            ""
+        } else {
+            "NOTE "
+        };
+        println!("{prefix}WEAP DNAM bytes={size} records={weapons}");
     }
     if failures > 0 {
         return Err(format!("{failures} audit failures").into());
