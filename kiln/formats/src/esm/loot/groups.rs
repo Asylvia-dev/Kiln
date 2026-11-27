@@ -38,6 +38,24 @@ pub enum LocationValue {
     Form(Link),
     Number(i32),
 }
+
+// xEdit's FACT/PLVD union. The other discriminants carry numbers or unused bytes.
+fn location_types(kind: i32) -> Option<TargetTypes> {
+    Some(match kind {
+        0 => &[
+            b"ACHR", b"DOOR", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA", b"PGRE", b"PHZD",
+            b"PLYR", b"PMIS", b"REFR",
+        ],
+        1 => &[b"CELL"],
+        4 => &[
+            b"ACTI", b"ALCH", b"AMMO", b"ARMO", b"BOOK", b"CONT", b"DOOR", b"FACT", b"FLST",
+            b"FURN", b"IDLM", b"INGR", b"KEYM", b"LIGH", b"MISC", b"MSTT", b"NPC_", b"SCRL",
+            b"SHOU", b"SPEL", b"STAT", b"WEAP",
+        ],
+        6 => &[b"KYWD"],
+        _ => return None,
+    })
+}
 #[derive(Debug, PartialEq)]
 pub struct VendorLocation {
     pub kind: i32,
@@ -194,11 +212,11 @@ pub fn keywords(ix: &MergedIndex, id: u32) -> R<LootValues<Link>> {
 }
 
 impl Fields<'_> {
-    pub(super) fn forms(&self, tag: &[u8; 4]) -> R<Vec<Link>> {
+    pub(super) fn forms(&self, tag: &[u8; 4], types: TargetTypes) -> R<Vec<Link>> {
         self.all
             .iter()
             .filter(|(t, _)| t == tag)
-            .map(|(_, b)| self.link(u32::from_le_bytes(exact(tag, b)?)))
+            .map(|(_, b)| self.link(tag, u32::from_le_bytes(exact(tag, b)?), types))
             .collect()
     }
     pub(super) fn keywords(&self) -> R<Vec<Link>> {
@@ -209,7 +227,7 @@ impl Fields<'_> {
                 return Err(EsmError("partial KWDA form".into()));
             }
             for id in chunks {
-                out.push(self.link(num(id, 0))?);
+                out.push(self.link(b"KWDA", num(id, 0), &[b"KYWD"])?);
             }
         }
         self.check_count(
@@ -226,7 +244,7 @@ impl Fields<'_> {
             .map(|(t, b)| {
                 size(t, b, &[8])?;
                 Ok(Membership {
-                    faction: self.link(num(b, 0))?,
+                    faction: self.link(t, num(b, 0), &[b"FACT"])?,
                     rank: b[4] as i8,
                 })
             })
@@ -241,7 +259,7 @@ impl Fields<'_> {
     }
     pub(super) fn ownership(&self) -> R<Ownership> {
         Ok(Ownership {
-            owner: self.form(b"XOWN")?,
+            owner: self.form(b"XOWN", &[b"FACT", b"NPC_"])?,
             faction_rank: self.integer(b"XRNK")?.map(|x| x as i32),
         })
     }
@@ -253,7 +271,7 @@ impl Fields<'_> {
                 size(b"XLOC", b, &[9, 12, 20])?;
                 Ok(Lock {
                     level: b[0].into(),
-                    key: self.link(num(b, 4))?,
+                    key: self.link(b"XLOC", num(b, 4), &[b"KEYM"])?,
                     flags: LockFlags(b[8]),
                 })
             })
@@ -262,9 +280,22 @@ impl Fields<'_> {
             owner,
             faction_rank,
         } = self.ownership()?;
+        // xEdit's ACHR/NAME and REFR/NAME base types in wbDefinitionsTES5.pas.
+        let base_types: TargetTypes = if &self.rec.header.tag == b"ACHR" {
+            &[b"NPC_"]
+        } else {
+            // Skyrim's REFR 000A9D18 places SPEL 0004D3F8. xEdit 4.1.5 includes
+            // SPEL for NAME: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.5/Core/wbDefinitionsTES5.pas#L11558-L11562
+            &[
+                b"ACTI", b"ADDN", b"ALCH", b"AMMO", b"APPA", b"ARMO", b"ARTO", b"ASPC", b"BOOK",
+                b"CONT", b"DOOR", b"FLOR", b"FURN", b"IDLM", b"INGR", b"KEYM", b"LIGH", b"MISC",
+                b"MSTT", b"SCOL", b"SCRL", b"SLGM", b"SOUN", b"SPEL", b"STAT", b"TACT", b"TREE",
+                b"TXST", b"WEAP",
+            ]
+        };
         Ok(Placed {
             cell: self.rec.cell,
-            base: self.form(b"NAME")?.map(|id| PlacedBase {
+            base: self.form(b"NAME", base_types)?.map(|id| PlacedBase {
                 id,
                 tag: self
                     .ix
@@ -274,7 +305,7 @@ impl Fields<'_> {
             }),
             stack_count: self.integer(b"XCNT")?.map(|v| v as i32),
             level_modifier: self.integer(b"XLCM")?.map(|v| v as i32),
-            encounter_zone: self.form(b"XEZN")?,
+            encounter_zone: self.form(b"XEZN", &[b"ECZN"])?,
             lock,
             owner,
             faction_rank,
@@ -301,14 +332,14 @@ impl Fields<'_> {
                     })
                 })
                 .transpose()?,
-            buy_sell_list: self.form(b"VEND")?,
-            merchant_container: self.form(b"VENC")?,
-            jail: self.form(b"JAIL")?,
-            follower_wait: self.form(b"WAIT")?,
-            stolen_goods: self.form(b"STOL")?,
-            player_inventory: self.form(b"PLCN")?,
-            crime_factions: self.form(b"CRGR")?,
-            jail_outfit: self.form(b"JOUT")?,
+            buy_sell_list: self.form(b"VEND", &[b"FLST"])?,
+            merchant_container: self.form(b"VENC", &[b"REFR"])?,
+            jail: self.form(b"JAIL", &[b"REFR"])?,
+            follower_wait: self.form(b"WAIT", &[b"REFR"])?,
+            stolen_goods: self.form(b"STOL", &[b"REFR"])?,
+            player_inventory: self.form(b"PLCN", &[b"REFR"])?,
+            crime_factions: self.form(b"CRGR", &[b"FLST"])?,
+            jail_outfit: self.form(b"JOUT", &[b"OTFT"])?,
             ..Default::default()
         };
         for (tag, b) in self.all {
@@ -316,7 +347,7 @@ impl Fields<'_> {
                 b"XNAM" => {
                     size(tag, b, &[12])?;
                     f.relations.push(Relation {
-                        faction_or_race: self.link(num(b, 0))?,
+                        faction_or_race: self.link(tag, num(b, 0), &[b"FACT", b"RACE"])?,
                         modifier: num(b, 4) as i32,
                         reaction: num(b, 8),
                     });
@@ -350,9 +381,9 @@ impl Fields<'_> {
                     size(tag, b, &[12])?;
                     let kind = num(b, 0) as i32;
                     let v = num(b, 4);
-                    let value = match kind {
-                        0 | 1 | 4 | 6 => LocationValue::Form(self.link(v)?),
-                        _ => LocationValue::Number(v as i32),
+                    let value = match location_types(kind) {
+                        Some(types) => LocationValue::Form(self.link(tag, v, types)?),
+                        None => LocationValue::Number(v as i32),
                     };
                     f.vendor_location = Some(VendorLocation {
                         kind,

@@ -162,7 +162,7 @@ impl Fields<'_> {
             if tag != b"EFID" {
                 continue;
             }
-            let effect = self.link(u32::from_le_bytes(exact(tag, b)?))?;
+            let effect = self.link(tag, u32::from_le_bytes(exact(tag, b)?), &[b"MGEF"])?;
             let Some((_, (_, data))) = fields.next().filter(|(_, (t, _))| t == b"EFIT") else {
                 return Err(EsmError("EFID without EFIT".into()));
             };
@@ -219,7 +219,7 @@ impl Fields<'_> {
                     damage: word(b, 0),
                     multiplier: float(b, 4),
                     on_death: b[8] & 1 != 0,
-                    effect: self.link(num(b, effect_at))?,
+                    effect: self.link(b"CRDT", num(b, effect_at), &[b"SPEL"])?,
                 })
             })
             .transpose()
@@ -242,7 +242,7 @@ impl Fields<'_> {
                         damage: word(b, 8),
                         enchantment_capacity: capacity,
                         critical: self.critical()?,
-                        template: self.form(b"CNAM")?,
+                        template: self.form(b"CNAM", &[b"WEAP"])?,
                     },
                 )
             }
@@ -252,7 +252,7 @@ impl Fields<'_> {
                     i64::from(num(b, 12)),
                     (b.len() == 20).then(|| float(b, 16)),
                     ItemDetails::Ammo {
-                        projectile: self.link(num(b, 0))?,
+                        projectile: self.link(b"DATA", num(b, 0), &[b"PROJ"])?,
                         flags: num(b, 4),
                         damage: float(b, 8),
                     },
@@ -264,7 +264,7 @@ impl Fields<'_> {
                 let teaches = if flags.teaches_skill() {
                     Teaches::Skill(num(b, 4) as i32)
                 } else if flags.teaches_spell() {
-                    Teaches::Spell(self.link(num(b, 4))?)
+                    Teaches::Spell(self.link(b"DATA", num(b, 4), &[b"SPEL"])?)
                 } else {
                     Teaches::Nothing
                 };
@@ -283,7 +283,7 @@ impl Fields<'_> {
                         teaches,
                         text: text(b"DESC")?,
                         description: text(b"CNAM")?,
-                        inventory_art: self.form(b"INAM")?,
+                        inventory_art: self.form(b"INAM", &[b"STAT"])?,
                     },
                 )
             }
@@ -296,9 +296,9 @@ impl Fields<'_> {
                     Some(float(b, 0)),
                     ItemDetails::Ingestible {
                         flags: num(en, 4),
-                        addiction: self.link(num(en, 8))?,
+                        addiction: self.link(b"ENIT", num(en, 8), &[])?,
                         addiction_chance: float(en, 12),
-                        consume_sound: self.link(num(en, 16))?,
+                        consume_sound: self.link(b"ENIT", num(en, 16), &[b"SNDR"])?,
                     },
                 )
             }
@@ -315,11 +315,11 @@ impl Fields<'_> {
         Ok(Item {
             value,
             weight,
-            enchantment: self.form(b"EITM")?,
-            equip_type: self.form(b"ETYP")?,
+            enchantment: self.form(b"EITM", &[b"ENCH"])?,
+            equip_type: self.form(b"ETYP", &[b"EQUP"])?,
             effects: self.effects()?,
-            pickup_sound: self.form(b"YNAM")?,
-            drop_sound: self.form(b"ZNAM")?,
+            pickup_sound: self.form(b"YNAM", &[b"SNDR"])?,
+            drop_sound: self.form(b"ZNAM", &[b"SNDR"])?,
             details,
         })
     }
@@ -331,14 +331,14 @@ impl Fields<'_> {
                 body: self.armor_body()?,
                 enchantment_capacity: self.enchantment_capacity()?,
                 rating_hundredths: i32::from_le_bytes(exact(b"DNAM", self.required(b"DNAM")?)?),
-                armature: self.forms(b"MODL")?,
-                race: self.form(b"RNAM")?,
-                template: self.form(b"TNAM")?,
+                armature: self.forms(b"MODL", &[b"ARMA"])?,
+                race: self.form(b"RNAM", &[b"RACE"])?,
+                template: self.form(b"TNAM", &[b"ARMO"])?,
             },
             b"SLGM" => ItemDetails::SoulGem {
                 soul: exact::<1>(b"SOUL", self.required(b"SOUL")?)?[0],
                 capacity: exact::<1>(b"SLCP", self.required(b"SLCP")?)?[0],
-                linked_gem: self.form(b"NAM0")?,
+                linked_gem: self.form(b"NAM0", &[b"SLGM"])?,
                 can_hold_npc_soul: self.rec.header.flags & (1 << 17) != 0,
             },
             b"INGR" => {
@@ -361,7 +361,7 @@ impl Fields<'_> {
                     delivery: num(sp, 20),
                     cast_duration: float(sp, 24),
                     range: float(sp, 28),
-                    half_cost_perk: self.link(num(sp, 32))?,
+                    half_cost_perk: self.link(b"SPIT", num(sp, 32), &[b"PERK"])?,
                 }
             }
             _ => return Err(EsmError(format!("unsupported item {}", latin1(tag)))),

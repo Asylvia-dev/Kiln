@@ -101,7 +101,7 @@ fn walk(ix: &MergedIndex, root: u32, category: Option<u16>) -> R<LootValues<u32>
                     let next = with_fields(ix, id, &|_| Ok(()), |f| {
                         Ok(f.template_flags()?
                             .uses(category.unwrap_or(TemplateFlags::TRAITS))
-                            .then(|| f.form(b"TPLT")))
+                            .then(|| f.form(b"TPLT", &[b"LVLN", b"NPC_"])))
                     });
                     match next {
                         Ok(None) => {

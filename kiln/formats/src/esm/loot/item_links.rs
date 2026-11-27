@@ -11,8 +11,8 @@ impl Fields<'_> {
             return Ok(links);
         }
         for (subrecord, (tag, b)) in self.all.iter().enumerate() {
-            let mut push = |offset| -> R<()> {
-                let form = self.link(num(b, offset))?;
+            let mut push = |offset, types: TargetTypes| -> R<()> {
+                let form = self.link(tag, num(b, offset), types)?;
                 links.push(SupportingLink {
                     tag: *tag,
                     subrecord,
@@ -30,12 +30,20 @@ impl Fields<'_> {
                 | (b"ARMO", b"BIDS" | b"BAMT")
                 | (b"SCRL", b"MDOB") => {
                     size(tag, b, &[4])?;
-                    push(0)?;
+                    let types: TargetTypes = match tag {
+                        b"BIDS" | b"INAM" => &[b"IPDS"],
+                        b"BAMT" => &[b"MATT"],
+                        b"EFSD" => &[b"EFSH"],
+                        b"WNAM" => &[b"STAT"],
+                        b"MDOB" => &[],
+                        _ => &[b"SNDR"],
+                    };
+                    push(0, types)?;
                 }
                 (_, b"DSTD") => {
                     size(tag, b, &[20])?;
-                    push(8)?;
-                    push(12)?;
+                    push(8, &[b"EXPL"])?;
+                    push(12, &[b"DEBR"])?;
                 }
                 (_, b"MODS" | b"MO2S" | b"MO3S" | b"MO4S" | b"DMDS") => {
                     // Count, then repeated length-prefixed 3D name, TXST form and shape index.
@@ -47,7 +55,7 @@ impl Fields<'_> {
                         cur.skip(length).map_err(eof)?;
                         let offset = cur.p;
                         cur.skip(8).map_err(eof)?;
-                        push(offset)?;
+                        push(offset, &[b"TXST"])?;
                     }
                     if cur.left() != 0 {
                         return Err(EsmError(format!(

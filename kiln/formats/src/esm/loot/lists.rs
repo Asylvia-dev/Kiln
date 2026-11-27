@@ -117,6 +117,15 @@ impl Fields<'_> {
     ) -> R<Vec<T>> {
         let mut entries = Vec::new();
         let mut next_ordinal = 0;
+        let types: TargetTypes = if &self.rec.header.tag == b"LVLN" {
+            &[b"LVLN", b"NPC_"]
+        } else {
+            // LVLI/LVLO and CNTO both use inventory objects.
+            &[
+                b"ALCH", b"AMMO", b"APPA", b"ARMO", b"BOOK", b"INGR", b"KEYM", b"LIGH", b"LVLI",
+                b"MISC", b"SCRL", b"SLGM", b"WEAP",
+            ]
+        };
         let mut fields = self.all.iter().enumerate().peekable();
         while let Some((i, (t, b))) = fields.next() {
             if t == b"COED" {
@@ -135,7 +144,7 @@ impl Fields<'_> {
                 self.issues.borrow_mut().push(format!("subrecord {i}: {e}"));
                 continue;
             }
-            let Some(form) = self.entry_link(tag, i, num(b, form_at))? else {
+            let Some(form) = self.entry_link(tag, i, num(b, form_at), types)? else {
                 continue;
             };
             let extra = match extra {
@@ -149,11 +158,17 @@ impl Fields<'_> {
 
     // Outer None means untranslatable; Some(None) is an explicit null on disk.
     // Visitor errors still propagate to an auditing caller.
-    fn entry_link(&self, tag: &[u8; 4], index: usize, raw: u32) -> R<Option<Link>> {
+    fn entry_link(
+        &self,
+        tag: &[u8; 4],
+        index: usize,
+        raw: u32,
+        types: TargetTypes,
+    ) -> R<Option<Link>> {
         match self.ix.resolve(self.rec, raw) {
             Ok(form) => {
                 let link = form.map(|f| f.global);
-                (self.visit)(link)?;
+                self.visit_link(tag, link, types)?;
                 Ok(Some(link))
             }
             Err(e) => {
@@ -185,8 +200,8 @@ impl Fields<'_> {
         Ok(Container {
             flags: data[0],
             weight: float(data, 1),
-            open_sound: self.form(b"SNAM")?,
-            close_sound: self.form(b"QNAM")?,
+            open_sound: self.form(b"SNAM", &[b"SNDR"])?,
+            close_sound: self.form(b"QNAM", &[b"SNDR"])?,
             inventory: self.inventory()?,
         })
     }
@@ -198,7 +213,7 @@ impl Fields<'_> {
                 .push(format!("subrecord {index}: {e}"));
             return Ok(None);
         }
-        let Some(owner) = self.entry_link(b"COED", index, num(b, 0))? else {
+        let Some(owner) = self.entry_link(b"COED", index, num(b, 0), &[b"NPC_", b"FACT"])? else {
             return Ok(None);
         };
         let value = num(b, 4);
@@ -211,14 +226,17 @@ impl Fields<'_> {
                 .map(|r| &r.header.tag)
             {
                 Some(b"FACT") => OwnerRequirement::Rank(value as i32),
-                Some(b"NPC_") => match self.entry_link(b"COED", index, value)? {
+                Some(b"NPC_") => match self.entry_link(b"COED", index, value, &[b"GLOB"])? {
                     Some(link) => OwnerRequirement::Global(link),
                     None => OwnerRequirement::Unknown(value),
                 },
                 _ => {
-                    self.issues.borrow_mut().push(format!(
-                        "COED subrecord {index}: owner {id:08X} is not a live NPC or faction"
-                    ));
+                    // An audit already classified this owner as missing or the wrong type.
+                    if !self.audit_types {
+                        self.issues.borrow_mut().push(format!(
+                            "COED subrecord {index}: owner {id:08X} is not a live NPC or faction"
+                        ));
+                    }
                     OwnerRequirement::Unknown(value)
                 }
             },
@@ -252,7 +270,7 @@ impl Fields<'_> {
         Ok(LeveledList {
             chance_none: self.byte(b"LVLD")?.unwrap_or(0),
             flags: LeveledFlags(self.byte(b"LVLF")?.unwrap_or(0)),
-            global: self.form(b"LVLG")?,
+            global: self.form(b"LVLG", &[b"GLOB"])?,
             entries,
         })
     }
