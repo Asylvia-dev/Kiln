@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn only_a_winning_reference_deletion_hides_the_archive_card() {
-        use crate::test_install::{fixture::{group, record}, profile::Profile};
+        use crate::test_install::{group, record, Profile};
         let profile = Profile::new();
         let trees = |flags| group(u32::from_le_bytes(*b"REFR"), esm::G_TOP, &record(b"REFR", flags, 0x900, &[]));
         profile.plugin("Skyrim.esm", 1, &[], &trees(0));

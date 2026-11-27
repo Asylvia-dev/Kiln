@@ -79,10 +79,8 @@ mod hud;
 mod save;
 
 #[cfg(test)]
-mod test_install {
-    pub mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../formats/tests/support/order_records.rs")); }
-    pub mod profile { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../formats/tests/support/order_profile.rs")); }
-}
+#[path = "../tests/support/mod.rs"]
+mod test_install;
 mod interiors;
 mod interior_trip;
 mod interior_lights;

@@ -2153,13 +2153,13 @@ fn cell_height(h: &[f32], x: f32, y: f32) -> f32 {
 mod streaming_tests {
     #[test]
     fn readers_share_one_snapshot_until_the_session_exits() {
-        use crate::test_install::{fixture, profile::Profile};
+        use crate::test_install::{group, record, Profile};
         let install = Profile::new();
         let data = install.0.join("Data");
         install.plugin("Skyrim.esm", 1, &[], &[]);
         let first = WorldFiles::records(&data).unwrap();
         let old = Arc::downgrade(&first);
-        let edited = fixture::group(u32::from_le_bytes(*b"KYWD"), 0, &fixture::record(b"KYWD", 0, 0x800, &[]));
+        let edited = group(u32::from_le_bytes(*b"KYWD"), 0, &record(b"KYWD", 0, 0x800, &[]));
         install.plugin("Skyrim.esm", 1, &[], &edited);
         let second = WorldFiles::records(&data.join(".")).unwrap();
         assert!(Arc::ptr_eq(&first, &second));

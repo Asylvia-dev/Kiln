@@ -285,10 +285,10 @@ fn write_file(mut file: File, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    use crate::test_install::profile;
+    use crate::test_install::Profile;
 
-    fn profile() -> profile::Profile {
-        let p = profile::Profile::new();
+    fn profile() -> Profile {
+        let p = Profile::new();
         p.plugin("Skyrim.esm", 1, &[], &[]);
         p
     }
