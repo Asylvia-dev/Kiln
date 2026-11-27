@@ -108,7 +108,7 @@ pub struct Mesh {
     pub block_types: HashMap<String, usize>,
     /// Shapes skipped and why.
     pub skipped: HashMap<&'static str, usize>,
-    /// Blocks whose parsed length didn't match the header's size.
+    /// Inconsistent sizes, invalid block types and incomplete optional fields.
     pub size_mismatches: Vec<String>,
     /// Largest off-diagonal rotation term of any node or shape: how much the mesh relies on rotated sub-nodes.
     pub max_node_rotation: f32,
@@ -150,6 +150,38 @@ impl Xf {
 struct Block<'a> {
     kind: Rc<str>,
     data: &'a [u8],
+}
+
+// First use of every referenced block or name is covered by its storage in the file.
+// Charge repeat visits before copying. A partition or classic data block expands its
+// own bounded arrays by a fixed factor; charging its source bytes bounds all copies.
+struct Copies {
+    seen: Vec<bool>,
+    names_start: usize,
+    remaining: usize,
+    omitted: usize,
+}
+
+impl Copies {
+    fn new(file_bytes: usize, blocks: usize, names: usize) -> Self {
+        Self { seen: vec![false; blocks + names], names_start: blocks, remaining: file_bytes.saturating_mul(8), omitted: 0 }
+    }
+
+    fn allow(&mut self, key: usize, bytes: usize) -> bool {
+        if !std::mem::replace(&mut self.seen[key], true) { return true; }
+        if let Some(left) = self.remaining.checked_sub(bytes.max(1)) {
+            self.remaining = left;
+            true
+        } else {
+            self.omitted += 1;
+            false
+        }
+    }
+
+    fn name(&mut self, strings: &[String], index: i32) -> Option<String> {
+        let Some(s) = strings.get(index as usize) else { return Some(String::new()) };
+        self.allow(self.names_start + index as usize, s.len()).then(|| s.clone())
+    }
 }
 
 struct Av {
@@ -237,6 +269,7 @@ struct Header<'a> {
     blocks: Vec<Block<'a>>,
     strings: Vec<String>,
     bs: u32,
+    invalid_types: usize,
 }
 
 fn read_header(bytes: &[u8]) -> R<Header<'_>> {
@@ -254,7 +287,6 @@ fn read_header(bytes: &[u8]) -> R<Header<'_>> {
     for _ in 0..ntypes {
         types.push(Rc::<str>::from(sized_string(&mut c)?));
     }
-    let index_start = c.p;
     let mut indices = Cur::new(c.entries(num_blocks, 2)?);
     let mut sizes = Cur::new(c.entries(num_blocks, 4)?);
     let nstrings = c.u32()? as usize;
@@ -267,12 +299,18 @@ fn read_header(bytes: &[u8]) -> R<Header<'_>> {
     let ngroups = c.u32()? as usize;
     c.entries(ngroups, 4)?;
     let mut blocks = Vec::with_capacity(num_blocks);
+    let invalid_kind = Rc::<str>::from("<invalid block type index>");
+    let mut invalid_types = 0;
     for _ in 0..num_blocks {
         let index = (indices.u16()? & 0x7fff) as usize;
-        let kind = types.get(index).ok_or(Eof(index_start + indices.p - 2))?.clone();
+        // Preserve block numbers and advance by the declared size even for an unknown type.
+        let kind = types.get(index).unwrap_or_else(|| {
+            invalid_types += 1;
+            &invalid_kind
+        }).clone();
         blocks.push(Block { kind, data: c.entries(sizes.u32()? as usize, 1)? });
     }
-    Ok(Header { blocks, strings, bs })
+    Ok(Header { blocks, strings, bs, invalid_types })
 }
 
 /// An SSE BSFurnitureMarkerNode slot, in model coordinates (niftools/nifxml FurniturePosition).
@@ -324,6 +362,7 @@ pub fn attachment(bytes: &[u8]) -> Result<Option<(String, Xf)>, Eof> {
 /// The node tree of a skeleton file: every node with its parent and bind transform.
 pub fn skeleton(bytes: &[u8]) -> Result<Vec<Bone>, Eof> {
     let Header { blocks, strings, .. } = read_header(bytes)?;
+    let mut copies = Copies::new(bytes.len(), blocks.len(), strings.len());
     let mut bones: Vec<Bone> = Vec::new();
     let mut stack: Vec<(usize, Option<usize>)> = vec![(0, None)];
     let mut seen = vec![false; blocks.len()];
@@ -334,7 +373,7 @@ pub fn skeleton(bytes: &[u8]) -> Result<Vec<Bone>, Eof> {
         seen[bi] = true;
         let mut c = Cur::new(blocks[bi].data);
         let av = read_av(&mut c)?;
-        let name = if av.name >= 0 { strings.get(av.name as usize).cloned().unwrap_or_default() } else { String::new() };
+        let name = copies.name(&strings, av.name).ok_or(Eof(c.p))?;
         bones.push(Bone { name, parent, local: av.xf });
         let me = bones.len() - 1;
         let n = c.u32()? as usize;
@@ -359,8 +398,11 @@ pub fn parse_effect(bytes: &[u8]) -> Result<Mesh, Eof> {
 }
 
 fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
-    let Header { blocks, strings, bs } = read_header(bytes)?;
+    let Header { blocks, strings, bs, invalid_types } = read_header(bytes)?;
     let mut mesh = Mesh::default();
+    if invalid_types != 0 {
+        mesh.size_mismatches.push(format!("{invalid_types} blocks with an out-of-range type index"));
+    }
     for b in &blocks {
         if let Some(count) = mesh.block_types.get_mut(b.kind.as_ref()) {
             *count += 1;
@@ -368,16 +410,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             mesh.block_types.insert(b.kind.to_string(), 1);
         }
     }
-    let name_of = |i: i32| if i >= 0 { strings.get(i as usize).cloned().unwrap_or_default() } else { String::new() };
-
-    // Shader and alpha info, looked up by block index.
-    let texture_set = |i: i32| -> Vec<String> {
-        let Some(b) = usize::try_from(i).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "BSShaderTextureSet") else { return Vec::new() };
-        let mut c = Cur::new(b.data);
-        // Only slots 0 through 6 are consumed by material().
-        let n = c.u32_count(4).unwrap_or(0).min(7);
-        (0..n).map_while(|_| sized_string(&mut c).ok()).collect()
-    };
+    let mut copies = Copies::new(bytes.len(), blocks.len(), strings.len());
 
     // Walk from block 0 (the root node).
     let mut stack = vec![(0, Xf::ID, None)];
@@ -416,8 +449,9 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 Some((xf, c.u16()?)) // BillboardMode follows NiNode children and effects.
             } else { billboard };
             if matches!(b.kind.as_ref(), "NiNode" | "BSFadeNode") {
-                let effects = c.u32_count(4)?;
-                c.entries(effects, 4)?;
+                if c.u32().and_then(|n| c.entries(n as usize, 4)).is_err() {
+                    mesh.size_mismatches.push(format!("short effects list in block {bi}"));
+                }
             }
             // Derived nodes can have additional fields after the NiNode prefix.
             if matches!(b.kind.as_ref(), "NiNode" | "BSFadeNode" | "NiSwitchNode") ||
@@ -444,12 +478,14 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             let ntri = c.u16()? as usize;
             let nvert = c.u16()? as usize;
             let data_size = c.u32()? as usize;
-            let mut shape = Shape { name: name_of(av.name), billboard, ..Default::default() };
+            let name = copies.name(&strings, av.name).unwrap_or_default();
+            let mut shape = Shape { name, billboard, ..Default::default() };
             if data_size > 0 {
                 let stride = ((desc & 0xf) * 4) as usize;
-                if data_size != nvert * stride + ntri * 6 {
+                let geometry_bytes = nvert * stride + ntri * 6;
+                if data_size != geometry_bytes {
                     mesh.size_mismatches.push(format!("{} geometry size {data_size} differs from vertex and triangle sizes", b.kind));
-                    continue;
+                    if geometry_bytes > c.left() { continue; }
                 }
                 let vdata = c.entries(nvert, stride)?;
                 if !decode_vertices(vdata, nvert, desc, &xf, &mut shape)? {
@@ -462,7 +498,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             } else if skin >= 0 && bs == 100 {
                 // Skyrim SE keeps a skinned shape's geometry in its NiSkinPartition. Drawn in its
                 // bind pose for now: fine for trees swaying on wind bones, not for characters.
-                if !skinned_geometry(&blocks, &strings, skin as usize, &xf, &mut shape)? {
+                if !skinned_geometry(&blocks, &strings, skin as usize, &xf, &mut shape, &mut copies)? {
                     bump(&mut mesh.skipped, "skin without readable geometry");
                     continue;
                 }
@@ -470,18 +506,32 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 bump(&mut mesh.skipped, "no geometry");
                 continue;
             }
-            // SSE particle vertices and triangle indices are counted in 16-bit words.
-            let particle_words = c.u32()? as usize;
-            if particle_words != 0 && particle_words != nvert * 6 + ntri * 3 {
-                mesh.size_mismatches.push(format!("particle word count {particle_words} differs from vertex and triangle sizes"));
-                continue;
-            }
-            c.entries(particle_words, 2)?;
-            if b.kind.as_ref() == "BSSubIndexTriShape" {
+            // niftools/nifxml BSTriShape: nonzero enables two HalfVector3s per vertex
+            // and three ushort indices per triangle. Those counts locate the next field.
+            let particle_end = if bs == 100 {
+                c.u32().and_then(|stored| {
+                    if stored == 0 { return Ok(()); }
+                    let words = nvert * 6 + ntri * 3;
+                    if stored as usize != words {
+                        mesh.size_mismatches.push(format!("particle size {stored} differs from {words} words in block {bi}"));
+                    }
+                    c.entries(words, 2).map(|_| ())
+                })
+            } else { Ok(()) };
+            if particle_end.is_err() {
+                mesh.size_mismatches.push(format!("unreadable particle data in block {bi}"));
+                // A dynamic shape needs its trailing positions; other shapes already have geometry.
+                if b.kind.as_ref() == "BSDynamicTriShape" { continue; }
+            } else if b.kind.as_ref() == "BSSubIndexTriShape" {
                 // Object LOD keeps a segment slot per source cell, omitting trailing empty slots.
-                shape.segments = subindex_segments(&mut c, shape.indices.len())?;
+                match subindex_segments(&mut c, shape.indices.len()) {
+                    Ok(segments) => shape.segments = segments,
+                    Err(_) => mesh.size_mismatches.push(format!("short segment list in block {bi}")),
+                }
             } else if b.kind.as_ref() == "BSMeshLODTriShape" {
-                c.skip(3 * 4)?; // triangle counts for the three levels
+                if c.skip(3 * 4).is_err() {
+                    mesh.size_mismatches.push(format!("short LOD triangle counts in block {bi}"));
+                }
             } else if b.kind.as_ref() == "BSDynamicTriShape" {
                 // Positions live in a trailing array of Vector4s (heads, so faces can morph).
                 let dsize = c.u32()? as usize;
@@ -502,7 +552,7 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
                 }
             }
             check_block_end(&mut mesh, b, &c);
-            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
+            if !material(&blocks, shader, alpha, &mut shape, &mut mesh, effect_art, &mut copies)? {
                 continue;
             }
             finish(&mut shape);
@@ -522,13 +572,14 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
             c.u8()?; // material needs update
             let shader = c.i32()?;
             let alpha = c.i32()?;
-            let mut shape = Shape { name: name_of(av.name), billboard, ..Default::default() };
-            if !tri_shape_data(&blocks, data, &xf, &mut shape)? {
+            let name = copies.name(&strings, av.name).unwrap_or_default();
+            let mut shape = Shape { name, billboard, ..Default::default() };
+            if !tri_shape_data(&blocks, data, &xf, &mut shape, &mut copies)? {
                 bump(&mut mesh.skipped, "NiTriShape without data");
                 continue;
             }
             check_block_end(&mut mesh, b, &c);
-            if !material(&blocks, shader, alpha, &mut shape, &mut mesh.skipped, &texture_set, effect_art)? {
+            if !material(&blocks, shader, alpha, &mut shape, &mut mesh, effect_art, &mut copies)? {
                 continue;
             }
             finish(&mut shape);
@@ -536,6 +587,9 @@ fn parse_shapes(bytes: &[u8], effect_art: bool) -> Result<Mesh, Eof> {
         } else if b.kind.as_ref() == "NiTriStrips" {
             bump(&mut mesh.skipped, "NiTriStrips (not read yet)");
         }
+    }
+    if copies.omitted != 0 {
+        mesh.size_mismatches.push(format!("{} shared references exceeded the copy budget", copies.omitted));
     }
     Ok(mesh)
 }
@@ -691,9 +745,10 @@ fn read_transform(c: &mut Cur) -> R<Xf> {
     Ok(Xf { m: [[f[0], f[1], f[2]], [f[3], f[4], f[5]], [f[6], f[7], f[8]]], t, s })
 }
 
-fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, shape: &mut Shape) -> R<bool> {
+fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, shape: &mut Shape, copies: &mut Copies) -> R<bool> {
     // BSDismemberSkinInstance is NiSkinInstance plus body-part data at the end.
     let Some(si) = blocks.get(skin).filter(|b| b.kind.as_ref() == "NiSkinInstance" || b.kind.as_ref() == "BSDismemberSkinInstance") else { return Ok(false) };
+    if !copies.allow(skin, si.data.len()) { return Ok(false); }
     let mut c = Cur::new(si.data);
     let data = c.i32()?;
     let part = c.i32()?;
@@ -702,11 +757,13 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
     let mut bones = Vec::with_capacity(nb);
     for _ in 0..nb {
         let r = c.i32()?;
-        let name = usize::try_from(r).ok().and_then(|i| blocks.get(i)).and_then(|b| Cur::new(b.data).i32().ok()).and_then(|n| usize::try_from(n).ok()).and_then(|n| strings.get(n).cloned()).unwrap_or_default();
+        let name = blocks.get(r as usize).and_then(|b| Cur::new(b.data).i32().ok()).unwrap_or(-1);
+        let Some(name) = copies.name(strings, name) else { return Ok(false) };
         bones.push(name);
     }
     let mut skin_data = Skin { bones, skin_xf: Xf::ID, ..Default::default() };
     if let Some(db) = usize::try_from(data).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "NiSkinData") {
+        if !copies.allow(data as usize, db.data.len()) { return Ok(false); }
         let mut d = Cur::new(db.data);
         skin_data.skin_xf = read_transform(&mut d)?;
         let n = d.u32()? as usize;
@@ -721,6 +778,7 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
         }
     }
     let Some(pb) = usize::try_from(part).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "NiSkinPartition") else { return Ok(false) };
+    if !copies.allow(part as usize, pb.data.len()) { return Ok(false); }
     let mut c = Cur::new(pb.data);
     let np = c.u32()? as usize;
     let dsize = c.u32()? as usize;
@@ -806,8 +864,9 @@ fn skinned_geometry(blocks: &[Block], strings: &[String], skin: usize, xf: &Xf, 
     Ok(!shape.indices.is_empty())
 }
 
-fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape) -> R<bool> {
+fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape, copies: &mut Copies) -> R<bool> {
     let Some(db) = usize::try_from(data).ok().and_then(|i| blocks.get(i)).filter(|b| b.kind.as_ref() == "NiTriShapeData") else { return Ok(false) };
+    if !copies.allow(data as usize, db.data.len()) { return Ok(false); }
     let mut c = Cur::new(db.data);
     c.i32()?; // group id
     let nv = c.u16()? as usize;
@@ -863,8 +922,26 @@ fn tri_shape_data(blocks: &[Block], data: i32, xf: &Xf, shape: &mut Shape) -> R<
     Ok(!shape.positions.is_empty() && !shape.indices.is_empty())
 }
 
+fn texture_set(blocks: &[Block], index: i32, mesh: &mut Mesh, copies: &mut Copies) -> Vec<String> {
+    let Some(b) = blocks.get(index as usize).filter(|b| b.kind.as_ref() == "BSShaderTextureSet") else { return Vec::new() };
+    if !copies.allow(index as usize, b.data.len()) {
+        mesh.size_mismatches.push(format!("copy budget omitted texture set in block {index}"));
+        return Vec::new();
+    }
+    let mut c = Cur::new(b.data);
+    let count = c.u32();
+    let n = count.as_ref().copied().unwrap_or(0) as usize;
+    let max_slots = c.left() / 4;
+    // Each slot has its own bounded length. Only the first seven affect the material.
+    let slots: Vec<_> = (0..n.min(7)).map_while(|_| sized_string(&mut c).ok()).collect();
+    if count.is_err() || n > max_slots || slots.len() < n.min(7) {
+        mesh.size_mismatches.push(format!("short texture set in block {index}: read {} used slots", slots.len()));
+    }
+    slots
+}
+
 /// Reads the shader (diffuse texture, two-sidedness) and alpha settings. False = don't draw this shape.
-fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skipped: &mut HashMap<&'static str, usize>, texture_set: &dyn Fn(i32) -> Vec<String>, effect_art: bool) -> R<bool> {
+fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, mesh: &mut Mesh, effect_art: bool, copies: &mut Copies) -> R<bool> {
     match usize::try_from(shader).ok().and_then(|i| blocks.get(i)) {
         Some(sb) if sb.kind.as_ref() == "BSLightingShaderProperty" => {
             let mut sc = Cur::new(sb.data);
@@ -878,7 +955,7 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             let uv_offset = [sc.f32()?, sc.f32()?];
             let uv_scale = [sc.f32()?, sc.f32()?];
             let ts = sc.i32()?;
-            let slots = texture_set(ts);
+            let slots = texture_set(blocks, ts, mesh, copies);
             let slot = |i: usize| slots.get(i).filter(|s| !s.is_empty()).cloned();
             shape.diffuse = slot(0);
             shape.normal_map = slot(1);
@@ -905,7 +982,7 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
         }
         Some(sb) if sb.kind.as_ref() == "BSEffectShaderProperty" => {
             if !effect_art {
-                bump(skipped, "effect shader");
+                bump(&mut mesh.skipped, "effect shader");
                 return Ok(false);
             }
             // nif.xml BSEffectShaderProperty, SSE. Animated controllers are separate blocks.
@@ -918,8 +995,14 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             shape.mat.flags2 = sc.u32()?;
             shape.mat.uv_offset = [sc.f32()?, sc.f32()?];
             shape.mat.uv_scale = [sc.f32()?, sc.f32()?];
-            let source = sized_string(&mut sc)?;
-            shape.diffuse = (!source.is_empty()).then_some(source);
+            let len = sc.u32_count(1)?;
+            let bytes = sc.bytes(len)?;
+            if copies.allow(shader as usize, len) {
+                let source = latin1(bytes);
+                shape.diffuse = (!source.is_empty()).then_some(source);
+            } else {
+                mesh.size_mismatches.push(format!("copy budget omitted effect source in block {shader}"));
+            }
             sc.skip(4 + 16)?; // clamp, lighting influence, angle and opacity falloff
             shape.mat.emissive = sc.vec3()?;
             shape.mat.alpha = sc.f32()?;
@@ -927,7 +1010,7 @@ fn material(blocks: &[Block], shader: i32, alpha: i32, shape: &mut Shape, skippe
             shape.two_sided = true;
         }
         _ => {
-            bump(skipped, "no lighting shader");
+            bump(&mut mesh.skipped, "no lighting shader");
             return Ok(false);
         }
     }
@@ -1024,6 +1107,7 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
             }
         }
     }
+    let mut copies = Copies::new(bytes.len(), blocks.len(), 0);
     let mut rag = Ragdoll::default();
     let mut body_of_block: HashMap<usize, usize> = HashMap::new();
     let mut constraint_blocks: Vec<usize> = Vec::new();
@@ -1038,6 +1122,7 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
         let body_ref = c.i32()?;
         let Some(bb_idx) = usize::try_from(body_ref).ok() else { continue };
         let Some(bb) = blocks.get(bb_idx).filter(|b| b.kind.as_ref() == "bhkRigidBody" || b.kind.as_ref() == "bhkRigidBodyT") else { continue };
+        if !copies.allow(bb_idx, bb.data.len()) { return Err(Eof(c.p - 4)); }
         let mut c = Cur::new(bb.data);
         let shape = c.i32()?;
         c.skip(4 + 20 + 4)?; // havok filter, world object info, entity info
@@ -1130,4 +1215,46 @@ pub fn ragdoll(bytes: &[u8]) -> Result<Ragdoll, Eof> {
         rag.constraints.push(RagConstraint { a, b, joint });
     }
     Ok(rag)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "surveys particle arrays in the installed Skyrim archives"]
+fn installed_particle_sizes() {
+    use crate::bsa::Archives;
+    use std::path::PathBuf;
+    let data = PathBuf::from(std::env::var_os("SKYRIM_DATA").expect("set SKYRIM_DATA"));
+    let mut files = 0;
+    let mut arrays = 0;
+    let mut with_particles = 0;
+    for archive in Archives::open_data_dir(&data).unwrap().list {
+        for path in archive.names().filter(|p| [".nif", ".bto", ".btr"].iter().any(|e| p.ends_with(e))) {
+            let bytes = archive.read(path).unwrap().unwrap();
+            let h = read_header(&bytes).unwrap();
+            files += 1;
+            if h.bs != 100 { continue; }
+            let before = arrays;
+            for block in h.blocks {
+                if !matches!(&*block.kind, "BSTriShape" | "BSDynamicTriShape" | "BSSubIndexTriShape" | "BSMeshLODTriShape") { continue; }
+                let mut c = Cur::new(block.data);
+                read_av(&mut c).unwrap();
+                c.skip(16 + 12).unwrap();
+                let stride = (c.u64().unwrap() as usize & 15) * 4;
+                let triangles = usize::from(c.u16().unwrap());
+                let vertices = usize::from(c.u16().unwrap());
+                if c.u32().unwrap() != 0 {
+                    c.entries(vertices, stride).unwrap();
+                    c.entries(triangles, 6).unwrap();
+                }
+                let words = c.u32().unwrap() as usize;
+                if words == 0 { continue; }
+                arrays += 1;
+                assert_eq!(words, vertices * 6 + triangles * 3, "{path}");
+                c.entries(words, 2).unwrap();
+                if &*block.kind == "BSTriShape" { assert_eq!(c.left(), 0, "{path}"); }
+            }
+            if arrays > before { with_particles += 1; }
+        }
+    }
+    eprintln!("{arrays} nonempty particle arrays in {with_particles} of {files} mesh files");
 }

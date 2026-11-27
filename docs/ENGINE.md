@@ -22,6 +22,8 @@ play.ps1     checks the incremental release build, then runs it from the project
 tools/tripwires.sh
 ```
 
+The NIF mesh reader keeps drawable shapes with an empty name when a repeated label exceeds the file's copy allowance. It records refused shared references in `Mesh::size_mismatches` and identifies omitted texture sets and effect sources by block. A skeleton file fails as a whole if the allowance cannot cover a required bone name in `nif::skeleton` or a rigid body in `nif::ragdoll`.
+
 ## Skyrim SE plugin resolution
 
 `quest_survey <Data> <quest EDID>` inventories installed quest stages, dialogue, scripts and native calls, placed content and audio. MS13 also traces exterior navmesh routes between the Trader and Bleak Falls Barrow.
@@ -206,7 +208,9 @@ The window latches equipment, presses, releases and sword gestures until the nex
 |---|---|
 | `tools/check.sh` | The per-merge gate: tripwires, Rust tests, the Skyrim SE install probe, `--walk`, the interior, resident and Whiterun trips, `--road-crossing`, the whole road, the regional audits, magic, `--body` and `--gait`. Pass `--quick` for tripwires and Rust tests only, or `--provinces` for the paused Morrowind and Oblivion checks alone. |
 | `kiln/build.sh test` | core: determinism, movement, combat. `replay.rs` runs fixed inputs through movement on the test map, a body in contact, a swing and the brain, compares two runs, and checks a recorded hash that changes only when the sim's maths change. Formats: hand-built files for the NIF, DDS, HKX, navmesh, archive and merged-index rules, with no install needed. |
-| `kiln/build.sh test --release -p kiln-formats --test installed_mutations -- --ignored` | Takes a fixed, seeded sample of installed meshes, textures, animations and navmeshes, truncates them and flips bytes, and requires every reader to return without a panic or an outsized allocation. Runs in the gate. |
+| `kiln/build.sh test -p kiln-formats --test nif --test packfile` | Checks bounded mesh and animation reads, including partial NIF blocks and file-relative limits on shared geometry, names and annotations. |
+| `kiln/build.sh test --release -p kiln-formats --test installed_meshes -- --ignored` | Folds the decoded geometry, materials, skinning and segment ranges from all 33,468 shipped NIF, BTO and BTR files into a reproducible digest. Includes the spell-art reader for effect and billboard meshes. |
+| `kiln/build.sh test --release -p kiln-formats --test installed_mutations -- --ignored` | Truncates and flips bytes in 20 installed meshes, textures, animations and navmeshes drawn with a fixed seed. The gate checks for panics and outsized allocations. The same test runs with overflow checks under the test profile. |
 | `kiln/build.sh run --release -p kiln-formats --example probe -- "<Data>"` | every archive indexes fully; `Skyrim.esm` walks to EOF; terrain seams match; meshes parse with no layout mismatch; every texture is found |
 | `kiln-app --walk` | on Riverwood's geometry: standing is stable, walking stays grounded, you can leave spawn, a wall stops you, the bridge deck holds you, walking under it keeps you under, jumps land, a mountainside sprint never sinks you into the terrain |
 | `kiln-app --road-crossing` | Walks six cobbles north of Riverwood and back. Replays the same inputs on an overlapping static block, checks terrain, supporting triangles, water and foot position within 2 cm, and detects a withheld cell at the entry tick. |

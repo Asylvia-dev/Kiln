@@ -2,6 +2,14 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Preserve readable mesh geometry
+
+Use the vertex descriptor, triangle count and block boundary to read geometry when an exporter writes a stale byte count. Each texture slot has its own length, so a short texture list can still supply the diffuse and normal maps. The shipped mesh digest records the resulting geometry and materials before these changes.
+
+For NIFs, the first use of each linked block or name is covered by its stored bytes. Repeated copies share an allowance of eight file lengths. A shape can draw with an empty label when its repeated name exceeds the allowance. A skinned mesh needs its bone names to bind vertices to the right joints, so a refused binding omits that shape. HKX charges every owned string against eight data-section lengths because different offsets can point into the same text. A skeleton or clip that cannot keep its required names returns an error. The highest observed ratios were 0.358 file lengths for meshes and 0.177 section lengths for HKX text across 7,705 installed packfiles.
+
+The install has 524 nonempty SSE particle arrays in 350 mesh files. Each stores six 16-bit words per vertex and three per triangle. A nonzero field enables the arrays, so their schema counts locate the next field even when an exporter misstates the size. [niftools BSTriShape definition](https://github.com/niftools/nifxml/blob/develop/nif.xml#L7497-L7516)
+
 ## 2026-11-26 — Preserve the owning slot of injected forms
 
 A plugin's HEDR and master list determine how to read its self-slot object numbers. A save records the resolved owner. Restoring that owner's prefix directly preserves low IDs that a newer plugin injects into an older master's slot.

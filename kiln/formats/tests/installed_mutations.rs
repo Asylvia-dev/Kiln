@@ -78,6 +78,17 @@ impl Sample {
         ((self.0 >> 32) as usize) % n
     }
 
+    fn archive(&mut self, archives: &Archives, file: &str, extension: &str, reader: Reader) {
+        let archive = archives.list.iter().find(|b| b.path.ends_with(file)).unwrap();
+        let mut names: Vec<_> = archive.names().filter(|n| n.ends_with(extension)).collect();
+        names.sort_unstable();
+        for _ in 0..4 {
+            let i = self.index(names.len());
+            let name = names.swap_remove(i);
+            self.exercise(reader, name, archive.read(name).unwrap().unwrap());
+        }
+    }
+
     fn exercise(&mut self, reader: Reader, name: &str, mut bytes: Vec<u8>) {
         eprintln!("checking {reader:?} {name} ({} bytes)", bytes.len());
         let (ok, original_peak) = reader.read(&bytes, 256 << 20);
@@ -111,19 +122,13 @@ fn installed_reader_mutations() {
         ("Skyrim - Meshes0.bsa", ".nif", Reader::Mesh),
         ("Skyrim - Textures1.bsa", ".dds", Reader::Texture),
     ] {
-        let archive = archives.list.iter().find(|b| b.path.ends_with(file)).unwrap();
-        let mut names: Vec<_> = archive.names().filter(|n| n.ends_with(extension)).collect();
-        names.sort_unstable();
-        for _ in 0..4 {
-            let i = sample.index(names.len());
-            let name = names.swap_remove(i);
-            sample.exercise(reader, name, archive.read(name).unwrap().unwrap());
-        }
+        sample.archive(&archives, file, extension, reader);
     }
     let skeleton = r"meshes\actors\character\character assets\skeleton.hkx";
     sample.exercise(Reader::Skeleton, skeleton, archives.read(skeleton).unwrap().unwrap());
     let clips = ["1hm_idle", "1hm_attackright", "1hm_attackleft", "1hm_blockidle"];
-    let clip = format!(r"meshes\actors\character\animations\{}.hkx", clips[sample.index(clips.len())]);
+    let selected = clips[sample.index(clips.len())];
+    let clip = format!(r"meshes\actors\character\animations\{selected}.hkx");
     sample.exercise(Reader::Clip, &clip, archives.read(&clip).unwrap().unwrap());
 
     let plugin = esm::Plugin::open(&data.join("Skyrim.esm")).unwrap();
@@ -142,5 +147,12 @@ fn installed_reader_mutations() {
         let record = plugin.record_data(&h).unwrap();
         let (_, nvnm) = esm::subrecords(&record).into_iter().find(|(t, _)| t == b"NVNM").unwrap();
         sample.exercise(Reader::Nav(h.form), &format!("NAVM {:08x}", h.form), nvnm.to_vec());
+    }
+
+    // Extend the original deterministic sequence after drawing its meshes, clips and NAVMs.
+    sample.archive(&archives, "Skyrim - Meshes1.bsa", ".nif", Reader::Mesh);
+    for name in clips.iter().copied().filter(|name| *name != selected).take(2) {
+        let path = format!(r"meshes\actors\character\animations\{name}.hkx");
+        sample.exercise(Reader::Clip, &path, archives.read(&path).unwrap().unwrap());
     }
 }
