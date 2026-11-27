@@ -4,6 +4,12 @@
 //! PEX: https://github.com/Orvid/Champollion/tree/main/Pex (FileReader and Instruction).
 use kiln_formats::bin::{latin1, Cur};
 use kiln_formats::bsa::{Archives, Assets};
+use kiln_formats::esm::{
+    condition::{Argument, Comparison, Condition, RunOn},
+    quest::{ActionKind, AliasFill, AliasIndex, AliasKind, AliasLink, AliasValue, QuestReader, Text},
+    script::{Script, Trigger, Value, Vmad},
+    strings::Table,
+};
 use kiln_formats::esm::{subrecords, MergedIndex, MergedRecord, REC_DELETED};
 use kiln_formats::loadorder::LoadOrder;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -40,7 +46,7 @@ struct Db<'a> {
     ix: &'a MergedIndex,
     named_types: std::cell::RefCell<Set<Tag>>,
     assets: Assets,
-    tables: HashMap<(usize, String), HashMap<u32, String>>,
+    reader: QuestReader<'a>,
 }
 impl Db<'_> {
     fn rec(&self, id: u32) -> R<&MergedRecord> {
@@ -82,44 +88,18 @@ impl Db<'_> {
         r.sort_unstable_by_key(|(_, r)| (r.contributor, r.header.offset));
         r.into_iter().map(|(id, _)| id).collect()
     }
-    fn local(&mut self, id: u32, b: &[u8], ext: &str) -> R<String> {
-        let i = self.rec(id)?.contributor;
-        let plugin = &self.ix.order().plugins()[i].header;
-        if plugin.flags & 0x80 == 0 {
-            return Ok(latin1(b));
-        }
-        let key = num(b, 0)?;
-        if key == 0 {
-            return Ok(String::new());
-        }
-        let table = (i, ext.to_string());
-        if !self.tables.contains_key(&table) {
-            let stem = plugin.name.rsplit_once('.').ok_or("plugin without extension")?.0;
-            let path = format!("strings/{stem}_english.{ext}");
-            let bytes = self.assets.read(&path)?.ok_or_else(|| format!("missing {path}"))?;
-            let mut c = Cur::new(&bytes);
-            let n = c.u32()? as usize;
-            let size = c.u32()? as usize;
-            let mut directory = Cur::new(c.bytes(n * 8)?);
-            let pool = c.bytes(size)?;
-            let mut entries = HashMap::new();
-            for _ in 0..n {
-                let key = directory.u32()?;
-                let mut entry = Cur::at(pool, directory.u32()? as usize);
-                let value = if ext == "strings" {
-                    latin1(pool.get(entry.p..).ok_or("string offset")?)
-                } else {
-                    entry.sized_string()?
-                };
-                entries.insert(key, value);
-            }
-            self.tables.insert(table.clone(), entries);
-        }
-        Ok(self.tables[&table]
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| format!("<missing {ext} {key:X}>")))
+    fn local(&self, id: u32, bytes: &[u8], table: Table) -> R<String> {
+        Ok(self
+            .reader
+            .strings
+            .lookup(self.rec(id)?, table, bytes)?
+            .map(latin1)
+            .unwrap_or_default())
     }
+}
+
+fn text(field: &Text) -> String {
+    field.as_deref().map(latin1).unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -136,424 +116,258 @@ struct Slice {
     counts: Counts,
     conditions: BTreeMap<String, Counts>,
 }
-fn pstr(c: &mut Cur) -> R<String> {
-    let n = c.u16()?;
-    Ok(latin1(c.bytes(n as usize)?))
-}
-fn object(c: &mut Cur, fmt: u16) -> R<(u32, i16)> {
-    match fmt {
-        1 => {
-            let form = c.u32()?;
-            let alias = c.i16()?;
-            c.skip(2)?;
-            Ok((form, alias))
-        }
-        2 => {
-            c.skip(2)?;
-            let alias = c.i16()?;
-            Ok((c.u32()?, alias))
-        }
-        _ => Err(format!("unknown VMAD object format {fmt}").into()),
-    }
-}
-fn scripts(db: &Db, id: u32, c: &mut Cur, fmt: u16, context: &str, slice: &mut Slice) -> R<()> {
-    for _ in 0..c.u16()? {
-        let script = pstr(c)?;
-        c.skip(1)?;
+fn bindings(db: &Db, id: u32, scripts: &[Script], context: &str, slice: &mut Slice) -> R<()> {
+    for script in scripts {
         let mut props = Vec::new();
-        for _ in 0..c.u16()? {
-            let key = pstr(c)?;
-            let kind = c.u8()?;
-            c.skip(1)?;
-            let n = if kind >= 11 { c.u32()? } else { 1 };
+        for property in &script.properties {
             let mut values = Vec::new();
-            for _ in 0..n {
-                values.push(match kind {
-                    0 => "None".into(),
-                    1 | 11 => {
-                        let (form, a) = object(c, fmt)?;
-                        let target = db.link(id, form)?;
+            for value in &property.values {
+                let rendered = match value {
+                    Value::None => "None".into(),
+                    Value::Object(obj) => {
+                        let target = obj.form.unwrap_or(0);
                         if db.tag(id) == *b"QUST" && db.tag(target) == *b"QUST" && target != id {
                             slice.related.insert(target);
                         }
                         if db.tag(id) == *b"QUST" && db.tag(target) == *b"LVLI" {
                             slice.rewards.insert(target);
                         }
-                        if key.to_lowercase().ends_with("crittertypes") && db.tag(target) == *b"FLST" {
+                        if property.name.to_lowercase().ends_with("crittertypes") && db.tag(target) == *b"FLST" {
                             slice.spawn_lists.insert(target);
                         }
-                        let mut s = db.name(target)?;
-                        if a >= 0 {
-                            s.push_str(&format!("/alias{a}"));
+                        let mut name = db.name(target)?;
+                        if obj.alias >= 0 {
+                            name.push_str(&format!("/alias{}", obj.alias));
                         }
-                        s
+                        name
                     }
-                    2 | 12 => format!("{:?}", pstr(c)?),
-                    3 | 13 => c.i32()?.to_string(),
-                    4 | 14 => c.f32()?.to_string(),
-                    5 | 15 => (c.u8()? != 0).to_string(),
-                    _ => return Err(format!("unknown VMAD property {kind}").into()),
-                });
+                    Value::UnknownTail(bytes) => format!("unknown ({} bytes)", bytes.len()),
+                    Value::Text(v) => format!("{v:?}"),
+                    Value::Integer(v) => v.to_string(),
+                    Value::Float(v) => v.to_string(),
+                    Value::Bool(v) => v.to_string(),
+                };
+                values.push(rendered);
             }
-            props.push(format!("{key}={}", values.join(",")));
+            props.push(format!("{}={}", property.name, values.join(",")));
         }
-        println!("BIND {context} {script} {}", props.join(" "));
+        println!("BIND {context} {} {}", script.name, props.join(" "));
         slice
             .scripts
-            .entry(script.to_lowercase())
+            .entry(script.name.to_lowercase())
             .or_default()
             .insert(context.to_owned());
     }
     Ok(())
 }
-fn fragment(c: &mut Cur, context: &str, slice: &mut Slice) -> R<()> {
-    let script = pstr(c)?;
-    let func = pstr(c)?;
-    println!("FRAGMENT {context} {script}.{func}");
-    slice
-        .scripts
-        .entry(script.to_lowercase())
-        .or_default()
-        .insert(context.to_owned());
-    inc(&mut slice.counts, "fragment-bindings");
-    Ok(())
-}
-fn vmad(db: &Db, id: u32, fields: &Fields, slice: &mut Slice) -> R<()> {
-    let Some(b) = field(fields, b"VMAD") else { return Ok(()) };
+
+fn show_vmad(db: &Db, id: u32, vm: Option<&Vmad>, slice: &mut Slice) -> R<()> {
+    let Some(vm) = vm else { return Ok(()) };
     let context = db.name(id)?;
-    let mut c = Cur::new(b);
-    let version = c.u16()?;
-    if !matches!(version, 4 | 5) {
-        return Err(format!("{context} unsupported VMAD {version}").into());
-    }
-    let fmt = c.u16()?;
-    scripts(db, id, &mut c, fmt, &context, slice)?;
-    if c.left() == 0 {
-        return Ok(());
-    }
-    c.skip(1)?;
-    match &db.tag(id) {
-        b"QUST" => {
-            let n = c.u16()?;
-            pstr(&mut c)?;
-            for _ in 0..n {
-                let stage = c.u16()?;
-                c.skip(2)?;
-                let log = c.i32()?;
-                c.skip(1)?;
-                fragment(&mut c, &format!("{context} stage={stage} log={log}"), slice)?;
-                inc(&mut slice.counts, "stage-fragments");
-            }
-            for _ in 0..c.u16()? {
-                let (q, a) = object(&mut c, fmt)?;
-                c.skip(2)?;
-                let afmt = c.u16()?;
-                scripts(
-                    db,
-                    id,
-                    &mut c,
-                    afmt,
-                    &format!("{} alias={a}", db.name(db.link(id, q)?)?),
-                    slice,
-                )?;
-            }
-        }
-        b"INFO" | b"SCEN" | b"PACK" => {
-            let flags = c.u8()?;
-            pstr(&mut c)?;
-            for bit in 0..3 {
-                if flags & (1 << bit) != 0 {
-                    c.skip(1)?;
-                    fragment(&mut c, &format!("{context} event-bit={bit}"), slice)?;
+    bindings(db, id, &vm.scripts, &context, slice)?;
+    if let Some(table) = &vm.fragments {
+        for f in &table.entries {
+            let event = match f.trigger {
+                Trigger::Stage { stage, log } => {
+                    inc(&mut slice.counts, "stage-fragments");
+                    format!("stage={stage} log={log}")
                 }
-            }
-            if db.tag(id) == *b"SCEN" {
-                for _ in 0..c.u16()? {
-                    let flags = c.u8()?;
-                    let phase = c.u8()?;
-                    c.skip(4)?;
-                    fragment(&mut c, &format!("{context} phase={phase} flags={flags}"), slice)?;
-                }
-            }
+                Trigger::Begin => "event-bit=0".into(),
+                Trigger::End => "event-bit=1".into(),
+                Trigger::Change => "event-bit=2".into(),
+                Trigger::Phase { phase, flags } => format!("phase={phase} flags={flags}"),
+                Trigger::Perk { index } => format!("perk={index}"),
+            };
+            let label = format!("{context} {event}");
+            println!("FRAGMENT {label} {}.{}", f.script, f.function);
+            slice.scripts.entry(f.script.to_lowercase()).or_default().insert(label);
+            inc(&mut slice.counts, "fragment-bindings");
         }
-        _ => return Err(format!("unexpected fragment data in {context}").into()),
-    }
-    if c.left() != 0 {
-        return Err(format!("unread VMAD bytes in {context}").into());
+        for alias in &table.aliases {
+            let label = format!(
+                "{} alias={}",
+                db.name(alias.object.form.unwrap_or(0))?,
+                alias.object.alias
+            );
+            bindings(db, id, &alias.scripts, &label, slice)?;
+        }
     }
     Ok(())
 }
 
-#[rustfmt::skip]
-fn condition_name(op:u16) -> String {
-    match op {
-        0 => "GetWantBlocking", 1 => "GetDistance", 5 => "GetLocked", 6 => "GetPos", 8 => "GetAngle",
-        10 => "GetStartingPos", 11 => "GetStartingAngle", 12 => "GetSecondsPassed", 14 => "GetActorValue",
-        18 => "GetCurrentTime", 24 => "GetScale", 25 => "IsMoving", 26 => "IsTurning", 27 => "GetLineOfSight",
-        32 => "GetInSameCell", 35 => "GetDisabled", 36 => "MenuMode", 39 => "GetDisease", 41 => "GetClothingValue",
-        42 => "SameFaction", 43 => "SameRace", 44 => "SameSex", 45 => "GetDetected", 46 => "GetDead",
-        47 => "GetItemCount", 48 => "GetGold", 49 => "GetSleeping", 50 => "GetTalkedToPC",
-        53 => "GetScriptVariable", 56 => "GetQuestRunning", 58 => "GetStage", 59 => "GetStageDone",
-        60 => "GetFactionRankDifference", 61 => "GetAlarmed", 62 => "IsRaining", 63 => "GetAttacked",
-        64 => "GetIsCreature", 65 => "GetLockLevel", 66 => "GetShouldAttack", 67 => "GetInCell", 68 => "GetIsClass",
-        69 => "GetIsRace", 70 => "GetIsSex", 71 => "GetInFaction", 72 => "GetIsID", 73 => "GetFactionRank",
-        74 => "GetGlobalValue", 75 => "IsSnowing", 77 => "GetRandomPercent", 79 => "GetQuestVariable",
-        80 => "GetLevel", 81 => "IsRotating", 84 => "GetDeadCount", 91 => "GetIsAlerted",
-        98 => "GetPlayerControlsDisabled", 99 => "GetHeadingAngle", 101 => "IsWeaponMagicOut", 102 => "IsTorchOut",
-        103 => "IsShieldOut", 106 => "IsFacingUp", 107 => "GetKnockedState", 108 => "GetWeaponAnimType",
-        109 => "IsWeaponSkillType", 110 => "GetCurrentAIPackage", 111 => "IsWaiting", 112 => "IsIdlePlaying",
-        116 => "IsIntimidatedbyPlayer", 117 => "IsPlayerInRegion", 118 => "GetActorAggroRadiusViolated",
-        122 => "GetCrime", 123 => "IsGreetingPlayer", 125 => "IsGuard", 127 => "HasBeenEaten",
-        128 => "GetStaminaPercentage", 129 => "GetPCIsClass", 130 => "GetPCIsRace", 131 => "GetPCIsSex",
-        132 => "GetPCInFaction", 133 => "SameFactionAsPC", 134 => "SameRaceAsPC", 135 => "SameSexAsPC",
-        136 => "GetIsReference", 141 => "IsTalking", 142 => "GetWalkSpeed", 143 => "GetCurrentAIProcedure",
-        144 => "GetTrespassWarningLevel", 145 => "IsTrespassing", 146 => "IsInMyOwnedCell", 147 => "GetWindSpeed",
-        148 => "GetCurrentWeatherPercent", 149 => "GetIsCurrentWeather", 150 => "IsContinuingPackagePCNear",
-        152 => "GetIsCrimeFaction", 153 => "CanHaveFlames", 154 => "HasFlames", 157 => "GetOpenState",
-        159 => "GetSitting", 161 => "GetIsCurrentPackage", 162 => "IsCurrentFurnitureRef",
-        163 => "IsCurrentFurnitureObj", 170 => "GetDayOfWeek", 172 => "GetTalkedToPCParam", 175 => "IsPCSleeping",
-        176 => "IsPCAMurderer", 180 => "HasSameEditorLocAsRef", 181 => "HasSameEditorLocAsRefAlias",
-        182 => "GetEquipped", 185 => "IsSwimming", 190 => "GetAmountSoldStolen", 192 => "GetIgnoreCrime",
-        193 => "GetPCExpelled", 195 => "GetPCFactionMurder", 197 => "GetPCEnemyofFaction",
-        199 => "GetPCFactionAttack", 203 => "GetDestroyed", 214 => "HasMagicEffect", 215 => "GetDefaultOpen",
-        219 => "GetAnimAction", 223 => "IsSpellTarget", 224 => "GetVATSMode", 225 => "GetPersuasionNumber",
-        226 => "GetVampireFeed", 227 => "GetCannibal", 228 => "GetIsClassDefault", 229 => "GetClassDefaultMatch",
-        230 => "GetInCellParam", 235 => "GetVatsTargetHeight", 237 => "GetIsGhost", 242 => "GetUnconscious",
-        244 => "GetRestrained", 246 => "GetIsUsedItem", 247 => "GetIsUsedItemType", 248 => "IsScenePlaying",
-        249 => "IsInDialogueWithPlayer", 250 => "GetLocationCleared", 254 => "GetIsPlayableRace",
-        255 => "GetOffersServicesNow", 258 => "HasAssociationType", 259 => "HasFamilyRelationship",
-        261 => "HasParentRelationship", 262 => "IsWarningAbout", 263 => "IsWeaponOut", 264 => "HasSpell",
-        265 => "IsTimePassing", 266 => "IsPleasant", 267 => "IsCloudy", 274 => "IsSmallBump",
-        277 => "GetBaseActorValue", 278 => "IsOwner", 280 => "IsCellOwner", 282 => "IsHorseStolen",
-        285 => "IsLeftUp", 286 => "IsSneaking", 287 => "IsRunning", 288 => "GetFriendHit", 289 => "IsInCombat",
-        300 => "IsInInterior", 304 => "IsWaterObject", 305 => "GetPlayerAction", 306 => "IsActorUsingATorch",
-        309 => "IsXBox", 310 => "GetInWorldspace", 312 => "GetPCMiscStat", 313 => "GetPairedAnimation",
-        314 => "IsActorAVictim", 315 => "GetTotalPersuasionNumber", 318 => "GetIdleDoneOnce", 320 => "GetNoRumors",
-        323 => "GetCombatState", 325 => "GetWithinPackageLocation", 327 => "IsRidingMount", 329 => "IsFleeing",
-        332 => "IsInDangerousWater", 338 => "GetIgnoreFriendlyHits", 339 => "IsPlayersLastRiddenMount",
-        353 => "IsActor", 354 => "IsEssential", 358 => "IsPlayerMovingIntoNewSpace", 359 => "GetInCurrentLoc",
-        360 => "GetInCurrentLocAlias", 361 => "GetTimeDead", 362 => "HasLinkedRef", 365 => "IsChild",
-        366 => "GetStolenItemValueNoCrime", 367 => "GetLastPlayerAction", 368 => "IsPlayerActionActive",
-        370 => "IsTalkingActivatorActor", 372 => "IsInList", 373 => "GetStolenItemValue",
-        375 => "GetCrimeGoldViolent", 376 => "GetCrimeGoldNonviolent", 378 => "HasShout", 381 => "GetHasNote",
-        390 => "GetHitLocation", 391 => "IsPC1stPerson", 396 => "GetCauseofDeath", 397 => "IsLimbGone",
-        398 => "IsWeaponInList", 402 => "IsBribedbyPlayer", 403 => "GetRelationshipRank", 407 => "GetVATSValue",
-        408 => "IsKiller", 409 => "IsKillerObject", 410 => "GetFactionCombatReaction", 414 => "Exists",
-        415 => "GetGroupMemberCount", 416 => "GetGroupTargetCount", 426 => "GetIsVoiceType",
-        427 => "GetPlantedExplosive", 429 => "IsScenePackageRunning", 430 => "GetHealthPercentage",
-        432 => "GetIsObjectType", 434 => "GetDialogueEmotion", 435 => "GetDialogueEmotionValue",
-        437 => "GetIsCreatureType", 444 => "GetInCurrentLocFormList", 445 => "GetInZone", 446 => "GetVelocity",
-        447 => "GetGraphVariableFloat", 448 => "HasPerk", 449 => "GetFactionRelation", 450 => "IsLastIdlePlayed",
-        453 => "GetPlayerTeammate", 454 => "GetPlayerTeammateCount", 458 => "GetActorCrimePlayerEnemy",
-        459 => "GetCrimeGold", 463 => "IsPlayerGrabbedRef", 465 => "GetKeywordItemCount",
-        470 => "GetDestructionStage", 473 => "GetIsAlignment", 476 => "IsProtected", 477 => "GetThreatRatio",
-        479 => "GetIsUsedItemEquipType", 487 => "IsCarryable", 488 => "GetConcussed", 491 => "GetMapMarkerVisible",
-        493 => "PlayerKnows", 494 => "GetPermanentActorValue", 495 => "GetKillingBlowLimb",
-        497 => "CanPayCrimeGold", 499 => "GetDaysInJail", 500 => "EPAlchemyGetMakingPoison",
-        501 => "EPAlchemyEffectHasKeyword", 503 => "GetAllowWorldInteractions", 508 => "GetLastHitCritical",
-        513 => "IsCombatTarget", 515 => "GetVATSRightAreaFree", 516 => "GetVATSLeftAreaFree",
-        517 => "GetVATSBackAreaFree", 518 => "GetVATSFrontAreaFree", 519 => "GetLockIsBroken", 520 => "IsPS3",
-        521 => "IsWin32", 522 => "GetVATSRightTargetVisible", 523 => "GetVATSLeftTargetVisible",
-        524 => "GetVATSBackTargetVisible", 525 => "GetVATSFrontTargetVisible", 528 => "IsInCriticalStage",
-        530 => "GetXPForNextLevel", 533 => "GetInfamy", 534 => "GetInfamyViolent", 535 => "GetInfamyNonViolent",
-        543 => "GetQuestCompleted", 547 => "IsGoreDisabled", 550 => "IsSceneActionComplete",
-        552 => "GetSpellUsageNum", 554 => "GetActorsInHigh", 555 => "HasLoaded3D", 560 => "HasKeyword",
-        561 => "HasRefType", 562 => "LocationHasKeyword", 563 => "LocationHasRefType", 565 => "GetIsEditorLocation",
-        566 => "GetIsAliasRef", 567 => "GetIsEditorLocAlias", 568 => "IsSprinting", 569 => "IsBlocking",
-        570 => "HasEquippedSpell", 571 => "GetCurrentCastingType", 572 => "GetCurrentDeliveryType",
-        574 => "GetAttackState", 576 => "GetEventData", 577 => "IsCloserToAThanB", 579 => "GetEquippedShout",
-        580 => "IsBleedingOut", 584 => "GetRelativeAngle", 589 => "GetMovementDirection", 590 => "IsInScene",
-        591 => "GetRefTypeDeadCount", 592 => "GetRefTypeAliveCount", 594 => "GetIsFlying", 595 => "IsCurrentSpell",
-        596 => "SpellHasKeyword", 597 => "GetEquippedItemType", 598 => "GetLocationAliasCleared",
-        600 => "GetLocAliasRefTypeDeadCount", 601 => "GetLocAliasRefTypeAliveCount", 602 => "IsWardState",
-        603 => "IsInSameCurrentLocAsRef", 604 => "IsInSameCurrentLocAsRefAlias", 605 => "LocAliasIsLocation",
-        606 => "GetKeywordDataForLocation", 608 => "GetKeywordDataForAlias", 610 => "LocAliasHasKeyword",
-        611 => "IsNullPackageData", 612 => "GetNumericPackageData", 613 => "IsFurnitureAnimType",
-        614 => "IsFurnitureEntryType", 615 => "GetHighestRelationshipRank", 616 => "GetLowestRelationshipRank",
-        617 => "HasAssociationTypeAny", 618 => "HasFamilyRelationshipAny", 619 => "GetPathingTargetOffset",
-        620 => "GetPathingTargetAngleOffset", 621 => "GetPathingTargetSpeed", 622 => "GetPathingTargetSpeedAngle",
-        623 => "GetMovementSpeed", 624 => "GetInContainer", 625 => "IsLocationLoaded", 626 => "IsLocAliasLoaded",
-        627 => "IsDualCasting", 629 => "GetVMQuestVariable", 630 => "GetVMScriptVariable",
-        631 => "IsEnteringInteractionQuick", 632 => "IsCasting", 633 => "GetFlyingState", 635 => "IsInFavorState",
-        636 => "HasTwoHandedWeaponEquipped", 637 => "IsExitingInstant", 638 => "IsInFriendStateWithPlayer",
-        639 => "GetWithinDistance", 640 => "GetActorValuePercent", 641 => "IsUnique", 642 => "GetLastBumpDirection",
-        644 => "IsInFurnitureState", 645 => "GetIsInjured", 646 => "GetIsCrashLandRequest",
-        647 => "GetIsHastyLandRequest", 650 => "IsLinkedTo", 651 => "GetKeywordDataForCurrentLocation",
-        652 => "GetInSharedCrimeFaction", 654 => "GetBribeSuccess", 655 => "GetIntimidateSuccess",
-        656 => "GetArrestedState", 657 => "GetArrestingActor", 659 => "EPTemperingItemIsEnchanted",
-        660 => "EPTemperingItemHasKeyword", 664 => "GetReplacedItemType", 672 => "IsAttacking",
-        673 => "IsPowerAttacking", 674 => "IsLastHostileActor", 675 => "GetGraphVariableInt",
-        676 => "GetCurrentShoutVariation", 678 => "ShouldAttackKill", 680 => "GetActivatorHeight",
-        681 => "EPMagic_IsAdvanceSkill", 682 => "WornHasKeyword", 683 => "GetPathingCurrentSpeed",
-        684 => "GetPathingCurrentSpeedAngle", 691 => "EPModSkillUsage_AdvanceObjectHasKeyword",
-        692 => "EPModSkillUsage_IsAdvanceAction", 693 => "EPMagic_SpellHasKeyword", 694 => "GetNoBleedoutRecovery",
-        696 => "EPMagic_SpellHasSkill", 697 => "IsAttackType", 698 => "IsAllowedToFly",
-        699 => "HasMagicEffectKeyword", 700 => "IsCommandedActor", 701 => "IsStaggered", 702 => "IsRecoiling",
-        703 => "IsExitingInteractionQuick", 704 => "IsPathing", 705 => "GetShouldHelp",
-        706 => "HasBoundWeaponEquipped", 707 => "GetCombatTargetHasKeyword", 709 => "GetCombatGroupMemberCount",
-        710 => "IsIgnoringCombat", 711 => "GetLightLevel", 713 => "SpellHasCastingPerk", 714 => "IsBeingRidden",
-        715 => "IsUndead", 716 => "GetRealHoursPassed", 718 => "IsUnlockedDoor", 719 => "IsHostileToActor",
-        720 => "GetTargetHeight", 721 => "IsPoison", 722 => "WornApparelHasKeywordCount",
-        723 => "GetItemHealthPercent", 724 => "EffectWasDualCast", 725 => "GetKnockedStateEnum",
-        726 => "DoesNotExist", 730 => "IsOnFlyingMount", 731 => "CanFlyHere", 732 => "IsFlyingMountPatrolQueud",
-        733 => "IsFlyingMountFastTravelling", 734 => "IsOverEncumbered", 735 => "GetActorWarmth",
-        _ => return format!("CTDA#{op}"),
-    }.into()
-}
-fn condition(id: u32, b: &[u8], scope: &str, context: &str, slice: &mut Slice) -> R<()> {
-    let op = word(b, 8)?;
-    let name = condition_name(op);
-    let flags = b[0];
-    let val = num(b, 4)?;
-    let cmp = ["==", "!=", ">", ">=", "<", "<=", "?", "?"][(flags >> 5) as usize];
-    let value = if flags & 4 != 0 {
-        format!("global:{val:08X}")
-    } else {
-        f32::from_bits(val).to_string()
-    };
-    println!(
-        "COND {context} {id:08X} {name}({:08X},{:08X}) {cmp} {value} flags={flags:02X} run-on={} ref={:08X} arg3={}",
-        num(b, 12)?,
-        num(b, 16)?,
-        num(b, 20)?,
-        num(b, 24)?,
-        num(b, 28)? as i32
-    );
-    inc(slice.conditions.entry(scope.to_owned()).or_default(), &name);
+// Non-quest records in the world census can also have scripts.
+fn vmad(db: &Db, id: u32, fields: &Fields, slice: &mut Slice) -> R<()> {
+    if let Some(b) = field(fields, b"VMAD") {
+        show_vmad(db, id, Some(&db.ix.vmad(db.rec(id)?, b)?), slice)?;
+    }
     Ok(())
 }
-fn quest(db: &mut Db, id: u32, s: &mut Slice) -> R<()> {
-    let data = db.data(id)?;
-    let fields = subrecords(&data);
+
+fn condition(id: u32, c: &Condition, scope: &str, context: &str, slice: &mut Slice) {
+    let Condition::Known(c) = c else {
+        println!("COND {context} {id:08X} {c:?}");
+        return;
+    };
+    let value = match c.comparison {
+        Comparison::Global(_) => format!("global:{:08X}", c.raw_comparison),
+        Comparison::Value(v) => v.to_string(),
+    };
+    println!(
+        "COND {context} {id:08X} {}({:08X},{:08X}) {} {value} flags={:02X} run-on={} ref={:08X} arg3={}",
+        c.name,
+        c.parameters[0].raw,
+        c.parameters[1].raw,
+        c.operator.symbol(),
+        c.flags,
+        c.run_on_code,
+        c.raw_reference,
+        c.argument3
+    );
+    inc(slice.conditions.entry(scope.to_owned()).or_default(), c.name);
+    for p in &c.parameters {
+        if let Some(s) = &p.string {
+            println!("COND-STRING {s}");
+        }
+    }
+}
+
+fn quest(db: &Db, id: u32, s: &mut Slice) -> R<()> {
+    let q = db.reader.quest(id)?;
     s.quest_contexts.insert(db.name(id)?);
-    vmad(db, id, &fields, s)?;
-    let mut scope = String::from("quest dialogue");
-    let mut alias = false;
-    let mut alias_id = 0;
-    let mut location_alias = 0;
-    let mut locations = HashMap::new();
-    let mut log = 0;
-    let mut subject = String::new();
-    for (tag, b) in fields {
-        match &tag {
-            b"FULL" => println!("QUEST {} {:?}", db.name(id)?, db.local(id, b, "strings")?),
-            b"DNAM" => println!("QUEST-FLAGS {:04X} priority={}", word(b, 0)?, b[2]),
-            b"NEXT" => {
-                scope = "quest event".into();
-                subject.clear();
+    show_vmad(db, id, q.scripts.as_ref(), s)?;
+    if q.name.is_some() {
+        println!("QUEST {} {:?}", db.name(id)?, text(&q.name));
+    }
+    println!("QUEST-FLAGS {:04X} priority={}", q.flags, q.priority);
+    for (scope, conditions) in [
+        ("quest dialogue", &q.dialogue_conditions),
+        ("quest event", &q.event_conditions),
+    ] {
+        for c in conditions {
+            condition(id, c, "quest", scope, s);
+        }
+    }
+    for stage in &q.stages {
+        let scope = format!("stage {}", stage.number);
+        println!("STAGE {scope} flags={}", stage.flags);
+        inc(&mut s.counts, "stages");
+        for (i, log) in stage.logs.iter().enumerate() {
+            println!("LOG {scope} entry={i} flags={}", log.flags);
+            inc(&mut s.counts, "log-entries");
+            for c in &log.conditions {
+                condition(id, c, "quest", &format!("{scope} log {i}"), s);
             }
-            b"INDX" => {
-                scope = format!("stage {}", word(b, 0)?);
-                log = 0;
-                println!("STAGE {scope} flags={}", b[2]);
-                inc(&mut s.counts, "stages");
-            }
-            b"QSDT" => {
-                subject = format!(" log {log}");
-                println!("LOG {scope} entry={log} flags={}", b[0]);
-                log += 1;
-                inc(&mut s.counts, "log-entries");
-            }
-            b"CNAM" => {
-                println!("JOURNAL {scope} {:?}", db.local(id, b, "dlstrings")?);
+            if log.journal.is_some() {
+                println!("JOURNAL {scope} {:?}", text(&log.journal));
                 inc(&mut s.counts, "journal-texts");
             }
-            b"QOBJ" => {
-                scope = format!("objective {}", word(b, 0)?);
-                inc(&mut s.counts, "objectives");
+        }
+    }
+    for obj in &q.objectives {
+        inc(&mut s.counts, "objectives");
+        let scope = format!("objective {}", obj.number);
+        if obj.text.is_some() {
+            println!("OBJECTIVE {scope} {:?}", text(&obj.text));
+        }
+        for target in &obj.targets {
+            println!("TARGET {scope} {} flags={}", target.target, target.flags);
+            for c in &target.conditions {
+                condition(id, c, "quest", &format!("{scope} target {}", target.target), s);
             }
-            b"NNAM" if scope.starts_with("objective") => {
-                println!("OBJECTIVE {scope} {:?}", db.local(id, b, "strings")?)
-            }
-            b"QSTA" => {
-                subject = format!(" target {}", num(b, 0)? as i32);
-                println!("TARGET {scope} {} flags={}", num(b, 0)? as i32, b[4]);
-            }
-            b"ALST" | b"ALLS" => {
-                alias = true;
-                alias_id = num(b, 0)?;
-                scope = format!("alias {} {alias_id}", latin1(&tag));
-                inc(&mut s.counts, "aliases");
-            }
-            b"ALID" => {
-                subject.clear();
-                scope.push(' ');
-                scope.push_str(&latin1(b));
-                println!("ALIAS {scope}");
-            }
-            b"ALED" => {
-                alias = false;
-                scope = "quest".into();
-            }
-            b"CTDA" => condition(id, b, "quest", &format!("{scope}{subject}"), s)?,
-            b"CIS1" | b"CIS2" => println!("COND-STRING {}", latin1(b)),
-            _ if alias => {
-                let value = match &tag {
-                    b"ALFR" | b"ALUA" | b"ALFL" | b"ALEQ" | b"ALCO" | b"ALRT" | b"KNAM" | b"ALPC" | b"VTCK"
-                    | b"ALFC" | b"ALSP" | b"ALDN" | b"CNTO" => {
-                        let f = db.link(id, num(b, 0)?)?;
-                        if tag == *b"ALUA" {
+        }
+    }
+    let mut locations = HashMap::new();
+    for alias in &q.aliases {
+        let kind = if alias.kind == AliasKind::Location {
+            "ALLS"
+        } else {
+            "ALST"
+        };
+        let scope = format!("alias {kind} {} {}", alias.id, alias.name);
+        println!("ALIAS {scope}");
+        inc(&mut s.counts, "aliases");
+        let mut location_alias = None;
+        for field in &alias.fields {
+            let rendered = match &field.value {
+                AliasValue::Flags(v) => format!("0x{v:08X}"),
+                AliasValue::Form(kind, link) => {
+                    let f = link.unwrap_or(0);
+                    match kind {
+                        AliasLink::UniqueActor => {
                             s.people.insert(f);
                         }
-                        if tag == *b"ALFR" {
+                        AliasLink::ForcedReference => {
                             s.refs.insert(f);
                         }
-                        if tag == *b"ALCO" {
-                            let bytes = db.data(f)?;
-                            let ff = subrecords(&bytes);
-                            let title = field(&ff, b"FULL")
-                                .map(|b| db.local(f, b, "strings"))
-                                .transpose()?
-                                .unwrap_or_default();
-                            let text = if db.tag(f) == *b"BOOK" {
-                                field(&ff, b"DESC").map(|b| db.local(f, b, "dlstrings")).transpose()?
-                            } else {
-                                None
-                            };
-                            println!(
-                                "QUEST-ITEM {} {title:?} model={} text={text:?}",
-                                db.name(f)?,
-                                field(&ff, b"MODL").map(latin1).unwrap_or_default()
-                            );
-                        }
-                        if tag == *b"ALPC" {
+                        AliasLink::CreatedObject => quest_item(db, f)?,
+                        AliasLink::Package => {
                             s.packages.insert(f);
                         }
-                        if tag == *b"ALFL" {
-                            locations.insert(alias_id, f);
+                        AliasLink::SpecificLocation => {
+                            locations.insert(alias.id as i32, f);
                         }
-                        if tag == *b"ALRT" {
-                            if let Some(&loc) = locations.get(&location_alias) {
+                        AliasLink::RefType => {
+                            if let Some(loc) = location_alias.and_then(|a| locations.get(&a)).copied() {
                                 for marker in location_refs(db, loc, f)? {
                                     println!("ALIAS-CANDIDATE {scope} {}", db.name(marker)?);
                                 }
                             }
                         }
-                        let mut v = db.name(f)?;
-                        if tag == *b"CNTO" {
-                            v.push_str(&format!(" x{}", num(b, 4)? as i32));
-                        }
-                        v
+                        _ => {}
                     }
-                    b"ALCA" => format!(
-                        "{} alias {}",
-                        if word(b, 2)? == 0x8000 { "in" } else { "at" },
-                        word(b, 0)? as i16
-                    ),
-                    b"ALFA" => {
-                        location_alias = num(b, 0)?;
-                        format!("alias {location_alias}")
+                    db.name(f)?
+                }
+                AliasValue::Alias(kind, n) => {
+                    if *kind == AliasIndex::Location {
+                        location_alias = Some(*n);
                     }
-                    b"ALFI" | b"ALEA" | b"ALNA" => format!("alias {}", num(b, 0)? as i32),
-                    b"ALCL" | b"ALNT" => num(b, 0)?.to_string(),
-                    b"FNAM" => format!("0x{:08X}", num(b, 0)?),
-                    _ => format!("{b:02X?}"),
-                };
-                println!("ALIAS-FIELD {scope} {} {value}", latin1(&tag));
-            }
-            _ => {}
+                    format!("alias {n}")
+                }
+                AliasValue::CreateAt { alias, mode } => {
+                    format!("{} alias {alias}", if *mode == 0x8000 { "in" } else { "at" })
+                }
+                AliasValue::Level(n) | AliasValue::NearType(n) => n.to_string(),
+                AliasValue::Count(n) => format!("{:02X?}", n.to_le_bytes()),
+                AliasValue::FromEvent(b) => format!("{b:02X?}"),
+                AliasValue::EventData(b) => format!("{b:02X?}"),
+                AliasValue::Inventory { item, count } => format!("{} x{count}", db.name(item.unwrap_or(0))?),
+                AliasValue::InventoryExtra {owner, rule, condition} => {
+                    format!("owner={} rule={rule:?} condition={condition}", db.name(owner.unwrap_or(0))?)
+                }
+                AliasValue::Keywords(links) => links
+                    .iter()
+                    .map(|f| db.name(f.unwrap_or(0)))
+                    .collect::<R<Vec<_>>>()?
+                    .join(" "),
+                AliasValue::Condition(c) => {
+                    condition(id, c, "quest", &scope, s);
+                    continue;
+                }
+            };
+            println!("ALIAS-FIELD {scope} {} {rendered}", latin1(&field.tag));
         }
     }
+    Ok(())
+}
+fn quest_item(db: &Db, id: u32) -> R<()> {
+    let data = db.data(id)?;
+    let ff = subrecords(&data);
+    let title = field(&ff, b"FULL")
+        .map(|b| db.local(id, b, Table::Strings))
+        .transpose()?
+        .unwrap_or_default();
+    let text = if db.tag(id) == *b"BOOK" {
+        field(&ff, b"DESC")
+            .map(|b| db.local(id, b, Table::DlStrings))
+            .transpose()?
+    } else {
+        None
+    };
+    println!(
+        "QUEST-ITEM {} {title:?} model={} text={text:?}",
+        db.name(id)?,
+        field(&ff, b"MODL").map(latin1).unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -783,222 +597,102 @@ fn route(db: &Db, quest: u32, s: &mut Slice) -> R<()> {
     Ok(())
 }
 
-// MergedIndex exposes CELL parents but not DIAL children. Read just the DIAL
-// groups in contributor order, and accept only the actual winning INFO header.
-fn info_parents(db: &Db) -> R<BTreeMap<u32, u32>> {
-    use kiln_formats::esm::{Item, Plugin};
-    let mut parents = BTreeMap::new();
-    for (i, p) in db.ix.order().plugins().iter().enumerate() {
-        let file = Plugin::open(&db.ix.order().data_dir().join(&p.header.name))?;
-        let mut group = None;
-        file.walk(0, file.data.len(), &mut |item| match *item {
-            Item::Group { kind: 0, label, .. } => label == *b"DIAL",
-            Item::Group {
-                kind: 7, label, end, ..
-            } => {
-                group = Some((u32::from_le_bytes(label), end));
-                true
-            }
-            Item::Record(h) if h.tag == *b"INFO" => {
-                if let Some((parent, _)) = group.filter(|(_, end)| h.offset < *end) {
-                    if let Ok(Some(id)) = db.ix.order().resolve(i, h.form) {
-                        if db
-                            .rec(id.global)
-                            .is_ok_and(|r| r.contributor == i && r.header.offset == h.offset)
-                        {
-                            if let Ok(Some(d)) = db.ix.order().resolve(i, parent) {
-                                parents.insert(id.global, d.global);
-                            }
-                        }
-                    }
+fn responses(db: &Db, id: u32, scope: &str, s: &mut Slice) -> R<()> {
+    let (chain, source) = db.reader.response_source(id)?;
+    for shared in chain {
+        println!("SHARED {id:08X} -> {}", db.name(shared)?);
+    }
+    for response in &source.responses {
+        if response.text.is_none() {
+            continue;
+        }
+        let number = response.number;
+        let text = text(&response.text);
+        let mut audio = false;
+        let mut lip = false;
+        let mut files = Vec::new();
+        for path in response.voice.recordings.iter().flat_map(|file| file.paths()) {
+            let mut a = false;
+            let mut l = false;
+            if path.ends_with(".fuz") {
+                let buf = db.assets.read(&path)?.ok_or("indexed voice missing")?;
+                if buf.get(..4) != Some(b"FUZE") || num(&buf, 4)? != 1 {
+                    return Err(format!("invalid FUZ {path}").into());
                 }
-                false
-            }
-            _ => false,
-        })?;
-    }
-    if parents.len() != db.ids(b"INFO").len() {
-        return Err("live INFO without winning DIAL group".into());
-    }
-    Ok(parents)
-}
-type VoiceKey = (String, u32, u8);
-fn voice_index(db: &Db) -> R<BTreeMap<VoiceKey, Set<String>>> {
-    let mut paths = Set::new();
-    for archive in &db.assets.archives.list {
-        paths.extend(archive.names().filter(|p| p.starts_with("sound\\voice\\")).cloned());
-    }
-    let root = db.ix.order().data_dir();
-    let mut dirs = vec![root.join("sound/voice")];
-    while let Some(dir) = dirs.pop() {
-        if !dir.is_dir() {
-            continue;
-        }
-        for entry in std::fs::read_dir(dir)? {
-            let e = entry?;
-            let path = e.path();
-            let kind = e.file_type()?;
-            if kind.is_dir() {
-                dirs.push(path);
-            } else if kind.is_file() {
-                paths.insert(
-                    path.strip_prefix(root)?
-                        .to_string_lossy()
-                        .replace('/', "\\")
-                        .to_lowercase(),
-                );
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    for path in paths {
-        let parts: Vec<_> = path.split('\\').collect();
-        if parts.len() != 5 {
-            continue;
-        }
-        let Some((stem, ext)) = parts[4].rsplit_once('.') else {
-            continue;
-        };
-        if !matches!(ext, "fuz" | "wav" | "xwm" | "lip") {
-            continue;
-        }
-        let mut suffix = stem.rsplit('_');
-        let Some(n) = suffix.next().and_then(|s| s.parse().ok()) else {
-            continue;
-        };
-        let Some(id) = suffix.next().and_then(|s| u32::from_str_radix(s, 16).ok()) else {
-            continue;
-        };
-        out.entry((parts[2].to_owned(), id, n))
-            .or_insert_with(Set::new)
-            .insert(path);
-    }
-    Ok(out)
-}
-fn responses(db: &mut Db, id: u32, voices: &BTreeMap<VoiceKey, Set<String>>, scope: &str, s: &mut Slice) -> R<()> {
-    let mut src = id;
-    let mut seen = Set::new();
-    while seen.insert(src) {
-        let data = db.data(src)?;
-        let fields = subrecords(&data);
-        let shared = db.linked(src, &fields, b"DNAM")?;
-        if shared != 0 {
-            println!("SHARED {id:08X} -> {}", db.name(shared)?);
-            src = shared;
-            continue;
-        }
-        let r = db.rec(src)?;
-        let owner = db.ix.resolve(r, r.header.form)?.ok_or("INFO owner")?;
-        let plugin = owner.plugin.to_lowercase();
-        let mut number = 0;
-        for (tag, b) in fields {
-            if tag == *b"TRDT" {
-                number = *b.get(12).ok_or("short TRDT")?;
-            }
-            if tag != *b"NAM1" {
-                continue;
-            }
-            let text = db.local(src, b, "ilstrings")?;
-            let mut audio = false;
-            let mut lip = false;
-            let mut files = Vec::new();
-            for path in voices.get(&(plugin.clone(), owner.local, number)).into_iter().flatten() {
-                let mut a = false;
-                let mut l = false;
-                if path.ends_with(".fuz") {
-                    let buf = db.assets.read(path)?.ok_or("indexed voice missing")?;
-                    if buf.get(..4) != Some(b"FUZE") || num(&buf, 4)? != 1 {
-                        return Err(format!("invalid FUZ {path}").into());
-                    }
-                    let len = num(&buf, 8)? as usize;
-                    if 12 + len > buf.len() {
-                        return Err(format!("short FUZ {path}").into());
-                    }
-                    a = buf.len() > 12 + len;
-                    l = len > 0;
-                } else if path.ends_with(".lip") {
-                    l = true;
-                } else {
-                    a = true;
+                let len = num(&buf, 8)? as usize;
+                if 12 + len > buf.len() {
+                    return Err(format!("short FUZ {path}").into());
                 }
-                audio |= a;
-                lip |= l;
-                files.push(format!("{path}(audio={a},lip={l})"));
+                a = buf.len() > 12 + len;
+                l = len > 0;
+            } else if path.ends_with(".lip") {
+                l = true;
+            } else {
+                a = true;
             }
-            println!("RESPONSE {scope} {id:08X}/{number} {text:?} {}", files.join(" "));
-            inc(&mut s.counts, &format!("{scope}-response-lines"));
-            if audio {
-                inc(&mut s.counts, &format!("{scope}-voiced-lines"));
-            }
-            if lip {
-                inc(&mut s.counts, &format!("{scope}-lip-lines"));
-            }
+            audio |= a;
+            lip |= l;
+            files.push(format!("{path}(audio={a},lip={l})"));
         }
-        return Ok(());
+        println!("RESPONSE {scope} {id:08X}/{number} {text:?} {}", files.join(" "));
+        inc(&mut s.counts, &format!("{scope}-response-lines"));
+        if audio {
+            inc(&mut s.counts, &format!("{scope}-voiced-lines"));
+        }
+        if lip {
+            inc(&mut s.counts, &format!("{scope}-lip-lines"));
+        }
     }
-    Err(format!("shared response cycle at {src:08X}").into())
+    Ok(())
 }
-fn dialogue(db: &mut Db, q: u32, s: &mut Slice) -> R<()> {
-    let voices = voice_index(db)?;
-    let parents = info_parents(db)?;
+fn dialogue(db: &Db, q: u32, s: &mut Slice) -> R<()> {
     let edid = db.edid(q)?.to_lowercase();
     let mut family = Set::from([q]);
-    // Companion quests authored under the same editor-ID stem include the
-    // lever demonstration. Keep that naming inference separate from QNAM ownership.
-    for f in db.ids(b"QUST") {
-        if db.edid(f)?.to_lowercase().starts_with(&edid) {
-            family.insert(f);
+    for id in db.ids(b"QUST") {
+        if db.edid(id)?.to_lowercase().starts_with(&edid) {
+            family.insert(id);
         }
     }
     let mut actors = Set::new();
     for qid in db.ids(b"QUST") {
-        let data = db.data(qid)?;
-        let fields = subrecords(&data);
-        let mut alias = None;
+        let quest = db.reader.quest(qid)?;
         if family.contains(&qid) && q != qid {
             println!(
                 "RELATED {} direct-quest-property={}",
                 db.name(qid)?,
                 s.related.contains(&qid)
             );
-            vmad(db, qid, &fields, s)?;
+            show_vmad(db, qid, quest.scripts.as_ref(), s)?;
         }
-        for (tag, b) in fields {
-            match &tag {
-                b"ALST" => alias = Some(num(b, 0)?),
-                b"ALED" => alias = None,
-                b"ALUA" | b"ALFR" if alias.is_some() => {
-                    let id = db.link(qid, num(b, 0)?)?;
-                    if s.people.contains(&id)
-                        || (db.tag(id) == *b"ACHR"
-                            && s.people.contains(&db.linked(id, &subrecords(&db.data(id)?), b"NAME")?))
-                    {
-                        actors.insert((qid, alias.unwrap()));
-                    }
+        for alias in &quest.aliases {
+            if alias.kind != AliasKind::Reference {
+                continue;
+            }
+            if let AliasFill::UniqueActor(Some(id)) | AliasFill::ForcedReference(Some(id)) = alias.fill() {
+                if s.people.contains(&id)
+                    || (db.tag(id) == *b"ACHR"
+                        && s.people.contains(&db.linked(id, &subrecords(&db.data(id)?), b"NAME")?))
+                {
+                    actors.insert((qid, alias.id));
                 }
-                _ => {}
             }
         }
     }
-    let mut topic_quests = HashMap::new();
+    let mut topic_quests = BTreeMap::new();
     let mut topics = Set::new();
     let mut scene_topics = Set::new();
     for id in db.ids(b"DIAL") {
-        let data = db.data(id)?;
-        let fields = subrecords(&data);
-        topic_quests.insert(id, db.linked(id, &fields, b"QNAM")?);
+        topic_quests.insert(id, db.reader.topic(id)?.quest.unwrap_or(0));
     }
     for id in db.ids(b"SCEN") {
-        let data = db.data(id)?;
-        let fields = subrecords(&data);
-        let owner = fields
+        let scene = db.reader.scene(id)?;
+        let owner = scene.quest.unwrap_or(0);
+        let actor = scene
+            .actors
             .iter()
-            .rev()
-            .find(|(t, _)| t == b"PNAM")
-            .map_or(Ok(0), |(_, b)| db.link(id, num(b, 0)?))?;
-        let actor = fields
-            .iter()
-            .any(|(t, b)| t == b"ALID" && num(b, 0).is_ok_and(|a| actors.contains(&(owner, a))));
+            .map(|a| a.alias)
+            .chain(scene.actions.iter().filter_map(|a| a.actor))
+            .any(|a| actors.contains(&(owner, a as u32)));
         if !family.contains(&owner) && !actor {
             continue;
         }
@@ -1015,80 +709,82 @@ fn dialogue(db: &mut Db, q: u32, s: &mut Slice) -> R<()> {
         }
         println!("SCENE {scope} {name} owner={}", db.name(owner)?);
         inc(&mut s.counts, &format!("{scope}-scenes"));
-        vmad(db, id, &fields, s)?;
-        let mut phase = false;
-        let mut phase_idx = 0;
-        let mut action = false;
-        let mut phase_conditions = 0;
-        for (tag, b) in fields {
-            match &tag {
-                b"HNAM" => {
-                    phase = !phase;
-                    if phase {
-                        phase_conditions = 0;
-                        println!("PHASE {name} {phase_idx}");
-                        phase_idx += 1;
-                        inc(&mut s.counts, &format!("{scope}-phases"));
-                    }
+        show_vmad(db, id, scene.scripts.as_ref(), s)?;
+        for (i, p) in scene.phases.iter().enumerate() {
+            println!("PHASE {name} {i}");
+            inc(&mut s.counts, &format!("{scope}-phases"));
+            if let Some(n) = &p.name {
+                println!("SCENE-NAME {n:?}");
+            }
+            for (phase, conditions) in [("start", &p.start), ("completion", &p.completion)] {
+                for c in conditions {
+                    condition(id, c, "scene", &format!("{name} phase={i} {phase}"), s);
                 }
-                b"NEXT" if phase => phase_conditions += 1,
-                b"NAM0" => println!("SCENE-NAME {:?}", latin1(b)),
-                b"ANAM" => {
-                    action = !b.is_empty();
-                    if action {
-                        println!("ACTION type={}", word(b, 0)?);
-                    }
-                }
-                b"ALID" => println!("SCENE-ALIAS {}", num(b, 0)? as i32),
-                b"SNAM" | b"ENAM" if action => println!("ACTION-{} {:08X}", latin1(&tag), num(b, 0)?),
-                b"DATA" | b"PNAM" if action => {
-                    let target = db.link(id, num(b, 0)?)?;
-                    println!("ACTION-LINK {}", db.name(target)?);
-                    if db.tag(target) == *b"DIAL" {
-                        scene_topics.insert(target);
-                    } else if db.tag(target) == *b"PACK" {
-                        s.packages.insert(target);
-                    }
-                }
-                b"CTDA" if phase => condition(
-                    id,
-                    b,
-                    "scene",
-                    &format!(
-                        "{name} phase={} {}",
-                        phase_idx - 1,
-                        if phase_conditions == 0 { "start" } else { "completion" }
-                    ),
-                    s,
-                )?,
-                b"CTDA" => condition(id, b, "scene", &name, s)?,
-                b"CIS1" | b"CIS2" => println!("COND-STRING {}", latin1(b)),
-                _ => {}
             }
         }
-    }
-    for (id, topic) in parents {
-        let owner = topic_quests.get(&topic).copied().unwrap_or(0);
-        let data = db.data(id)?;
-        let fields = subrecords(&data);
-        let mut explicit = s.people.contains(&db.linked(id, &fields, b"ANAM")?);
-        let mut quest_condition = false;
-        for (_, b) in fields.iter().filter(|(t, _)| t == b"CTDA") {
-            let op = word(b, 8)?;
-            let raw = num(b, 12)?;
-            let target = || db.link(id, raw);
-            match op {
-                72 | 84 if b[0] & 10 == 0 => explicit |= s.people.contains(&target()?),
-                1 | 45 | 136 | 403 | 624 if b[0] & 10 == 0 => {
-                    explicit |= s.refs.contains(&target()?) && db.tag(target()?) == *b"ACHR"
+        for a in &scene.actors {
+            println!("SCENE-ALIAS {}", a.alias);
+        }
+        for a in &scene.actions {
+            println!(
+                "ACTION type={}",
+                match a.kind {
+                    ActionKind::Dialogue => 0,
+                    ActionKind::Package => 1,
+                    ActionKind::Timer => 2,
                 }
-                566 => explicit |= actors.contains(&(owner, raw)),
-                56 | 58 | 59 | 79 | 543 | 629 if b[0] & 2 == 0 => quest_condition |= target()? == q,
+            );
+            if let Some(n) = &a.name {
+                println!("SCENE-NAME {n:?}");
+            }
+            if let Some(actor) = a.actor {
+                println!("SCENE-ALIAS {actor}");
+            }
+            if let Some(start) = a.start {
+                println!("ACTION-SNAM {start:08X}");
+            }
+            if let Some(end) = a.end {
+                println!("ACTION-ENAM {end:08X}");
+            }
+            if let Some(seconds) = a.seconds {
+                println!("ACTION-SNAM {:08X}", seconds.to_bits());
+            }
+            for link in a.packages.iter().chain(a.topic.iter()) {
+                let target = link.unwrap_or(0);
+                println!("ACTION-LINK {}", db.name(target)?);
+                match &db.tag(target) {
+                    b"DIAL" => {
+                        scene_topics.insert(target);
+                    }
+                    b"PACK" => {
+                        s.packages.insert(target);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for c in &scene.conditions {
+            condition(id, c, "scene", &name, s);
+        }
+    }
+    for (&id, &topic) in db.reader.info_parents() {
+        let owner = topic_quests.get(&topic).copied().unwrap_or(0);
+        let info = db.reader.info(id)?;
+        let mut explicit = info.speaker.is_some_and(|speaker| s.people.contains(&speaker));
+        let mut quest_condition = false;
+        for c in &info.conditions {
+            let Condition::Known(c) = c else { continue };
+            match (c.function, &c.parameters[0].value) {
+                (72 | 84, Argument::Form(Some(f))) => explicit |= s.people.contains(f),
+                (1 | 45 | 136 | 403 | 624, Argument::Form(Some(f))) => {
+                    explicit |= s.refs.contains(f) && db.tag(*f) == *b"ACHR"
+                }
+                (566, Argument::Alias(a)) => explicit |= actors.contains(&(owner, *a as u32)),
+                (56 | 58 | 59 | 79 | 543 | 629, Argument::Form(Some(f))) => quest_condition |= *f == q,
                 _ => {}
             }
-            if num(b, 20)? == 2 {
-                let reference = db.link(id, num(b, 24)?)?;
-                explicit |= s.refs.contains(&reference) && db.tag(reference) == *b"ACHR";
+            if let RunOn::Reference(Some(f)) = c.run_on {
+                explicit |= s.refs.contains(&f) && db.tag(f) == *b"ACHR";
             }
         }
         if !family.contains(&owner) && !explicit && !quest_condition && !scene_topics.contains(&topic) {
@@ -1102,44 +798,38 @@ fn dialogue(db: &mut Db, q: u32, s: &mut Slice) -> R<()> {
             "speaker"
         };
         if topics.insert(topic) {
-            let td = db.data(topic)?;
-            let tf = subrecords(&td);
-            let prompt = field(&tf, b"FULL")
-                .map(|b| db.local(topic, b, "strings"))
-                .transpose()?
-                .unwrap_or_default();
+            let t = db.reader.topic(topic)?;
+            let prompt = text(&t.name);
             println!(
                 "TOPIC {scope} {} owner={} branch={} {prompt:?}",
                 db.name(topic)?,
                 db.name(owner)?,
-                db.name(db.linked(topic, &tf, b"BNAM")?)?
+                db.name(t.branch.unwrap_or(0))?
             );
             inc(&mut s.counts, &format!("{scope}-topics"));
         }
-        let prompt = field(&fields, b"RNAM")
-            .map(|b| db.local(id, b, "strings"))
-            .transpose()?
-            .unwrap_or_default();
+        let prompt = text(&info.prompt);
         println!(
             "INFO {scope} {id:08X} topic={topic:08X} speaker={} prompt={prompt:?}",
-            db.name(db.linked(id, &fields, b"ANAM")?)?
+            db.name(info.speaker.unwrap_or(0))?
         );
         inc(&mut s.counts, &format!("{scope}-infos"));
-        for (t, b) in &fields {
-            match t {
-                b"CTDA" => condition(id, b, &format!("{scope}-talk"), "INFO", s)?,
-                b"CIS1" | b"CIS2" => println!("COND-STRING {}", latin1(b)),
-                b"TCLT" | b"TWAT" => println!("INFO-LINK {}", db.name(db.link(id, num(b, 0)?)?)?),
-                _ => {}
-            }
+        for link in &info.links {
+            println!("INFO-LINK {}", db.name(link.unwrap_or(0))?);
+        }
+        for c in &info.conditions {
+            condition(id, c, &format!("{scope}-talk"), "INFO", s);
+        }
+        if let Some(f) = info.walk_away {
+            println!("INFO-LINK {}", db.name(f)?);
         }
         if owner == q {
             s.quest_contexts.insert(db.name(id)?);
         }
-        vmad(db, id, &fields, s)?;
-        responses(db, id, &voices, scope, s)?;
+        show_vmad(db, id, info.scripts.as_ref(), s)?;
+        responses(db, id, scope, s)?;
     }
-    for (topic, owner) in BTreeMap::from_iter(topic_quests) {
+    for (topic, owner) in topic_quests {
         if family.contains(&owner) && !topics.contains(&topic) {
             let scope = if owner == q { "quest" } else { "related" };
             inc(&mut s.counts, &format!("{scope}-topics"));
@@ -2098,10 +1788,11 @@ fn main() -> R<()> {
         ix.issues.len(),
         assets.issues.len()
     );
+    let reader = QuestReader::new(&ix, &assets, "English")?;
     let mut db = Db {
         ix: &ix,
         assets,
-        tables: HashMap::new(),
+        reader,
         named_types: Default::default(),
     };
     let mut found = None;
