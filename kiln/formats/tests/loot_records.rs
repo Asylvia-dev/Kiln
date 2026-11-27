@@ -584,6 +584,131 @@ fn actor_template_categories_and_links_survive_a_cyclic_nested_list() {
 }
 
 #[test]
+fn armor_masks_enchantment_and_optional_legacy_type() {
+    for (tag, tail, ty) in [
+        (b"BOD2", 1u32.to_le_bytes().to_vec(), Some(ArmorType::Heavy)),
+        (b"BODT", vec![0x10, 0, 0, 0], None),
+        (
+            b"BODT",
+            [0x10u32.to_le_bytes(), 2u32.to_le_bytes()].concat(),
+            Some(ArmorType::Clothing),
+        ),
+    ] {
+        let mask = 0x80000005u32;
+        let body = [mask.to_le_bytes().as_slice(), &tail].concat();
+        let fields = [
+            field(b"DATA", &[0; 8]),
+            field(b"DNAM", &[0; 4]),
+            field(tag, &body),
+            field(b"EAMT", &501u16.to_le_bytes()),
+        ]
+        .concat();
+        let LootKind::Item(i) = read(&index(b"ARMO", &fields, &[]), 0x900).unwrap().kind else {
+            panic!()
+        };
+        let ItemDetails::Armor {
+            body,
+            enchantment_capacity,
+            ..
+        } = i.details
+        else {
+            panic!()
+        };
+        assert_eq!(
+            body,
+            Some(ArmorBody {
+                slots: mask,
+                armor_type: ty
+            })
+        );
+        assert_eq!(enchantment_capacity, Some(501));
+    }
+}
+
+#[test]
+fn faction_crime_values_preserve_complete_suffix_fields_only() {
+    let mut data = vec![1, 0];
+    for n in [60000u16, 250, 5, 25, 0x1234] {
+        data.extend(n.to_le_bytes());
+    }
+    data.extend(0.5f32.to_le_bytes());
+    data.extend(99u16.to_le_bytes());
+    data.extend(1000u16.to_le_bytes());
+    for len in [12, 16, 18, 20] {
+        let LootKind::Faction(f) = read(&index(b"FACT", &field(b"CRVA", &data[..len]), &[]), 0x900)
+            .unwrap()
+            .kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            f.crime,
+            Some(CrimeValues {
+                arrest: true,
+                attack_on_sight: false,
+                murder: 60000,
+                assault: 250,
+                trespass: 5,
+                pickpocket: 25,
+                unknown: 0x1234,
+                steal_multiplier: (len >= 16).then_some(0.5),
+                escape: (len >= 18).then_some(99),
+                werewolf: (len == 20).then_some(1000)
+            })
+        );
+    }
+}
+
+#[test]
+fn reference_owner_overrides_the_winning_cells_owner_and_rank() {
+    let p = Profile::new();
+    let child = group(
+        0x900,
+        kiln_formats::esm::G_CELL_CHILDREN,
+        &[
+            record(b"REFR", 0, 0x911, &[]),
+            record(b"ACHR", 0, 0x912, &field(b"XOWN", &0x905u32.to_le_bytes())),
+        ]
+        .concat(),
+    );
+    p.plugin(
+        "Skyrim.esm",
+        1,
+        &[],
+        &[record(b"CELL", 0, 0x900, &[]), child].concat(),
+    );
+    p.plugin(
+        "Small.esl",
+        0x281,
+        &["Skyrim.esm"],
+        &record(
+            b"CELL",
+            0,
+            0x900,
+            &[
+                field(b"XOWN", &RAW.to_le_bytes()),
+                field(b"XRNK", &(-2i32).to_le_bytes()),
+            ]
+            .concat(),
+        ),
+    );
+    let ix = MergedIndex::build(&p.order("*Small.esl")).unwrap();
+    for (id, owner, rank) in [(0x911, GLOBAL, Some(-2)), (0x912, 0x905, None)] {
+        let LootKind::Placed(r) = read(&ix, id).unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(r.cell, Some(0x900));
+        assert_eq!(
+            r.effective_ownership(&ix).unwrap(),
+            Ownership {
+                owner: Some(owner),
+                faction_rank: rank
+            }
+        );
+    }
+}
+
+#[test]
 fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
     let fields = [
         field(b"RNAM", &[0; 4]),

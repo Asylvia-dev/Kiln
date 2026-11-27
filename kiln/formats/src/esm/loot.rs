@@ -76,6 +76,7 @@ pub enum LootKind {
     Faction(Faction),
     Global(Global),
     Placed(Placed),
+    Cell(Ownership),
     Item(Item),
 }
 
@@ -92,6 +93,7 @@ pub fn supports(tag: &[u8; 4]) -> bool {
             | b"GLOB"
             | b"REFR"
             | b"ACHR"
+            | b"CELL"
             | b"KEYM"
             | b"WEAP"
             | b"ARMO"
@@ -262,6 +264,7 @@ impl Fields<'_> {
             },
             b"FACT" => LootKind::Faction(self.faction()?),
             b"GLOB" => LootKind::Global(self.global()?),
+            b"CELL" => LootKind::Cell(self.ownership()?),
             b"REFR" | b"ACHR" => LootKind::Placed(self.placed()?),
             b"KEYM" | b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"INGR" | b"BOOK"
             | b"SCRL" | b"SLGM" => LootKind::Item(self.item()?),

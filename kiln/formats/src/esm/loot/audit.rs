@@ -64,6 +64,9 @@ fn consumed(k: &Tag, t: &Tag) -> Option<Cardinality> {
             b"DATA" | b"VEND" | b"VENC" | b"JAIL" | b"WAIT" | b"STOL" | b"PLCN" | b"CRGR" | b"JOUT"
             | b"PLVD" | b"VENV",
         )
+        | (b"FACT", b"CRVA")
+        | (b"ARMO", b"BODT" | b"BOD2" | b"EAMT")
+        | (b"CELL", b"XOWN" | b"XRNK")
         | (b"GLOB", b"FNAM" | b"FLTV")
         | (b"KYWD", b"CNAM")
         | (b"REFR" | b"ACHR", b"XLOC" | b"XOWN" | b"XRNK") => One,
@@ -102,8 +105,14 @@ fn ignored(k: &Tag, t: &Tag) -> Option<Cardinality> {
         | (b"WEAP", b"MOD3" | b"MO3T" | b"NNAM" | b"VNAM") => One,
         // Display descriptions and short names; the book reader consumes its text.
         (b"ARMO" | b"WEAP" | b"AMMO" | b"SCRL" | b"ALCH", b"DESC") | (b"AMMO", b"ONAM") => One,
-        // Body template and faction crime.
-        (b"ARMO", b"BODT" | b"BOD2" | b"EAMT") | (b"FACT", b"CRVA") => One,
+        // The cell reader only needs ownership. Grid, lighting, regions, water,
+        // visibility, lock list, image space, encounters and acoustics belong to world readers.
+        (
+            b"CELL",
+            b"DATA" | b"LNAM" | b"LTMP" | b"MHDT" | b"TVDT" | b"XCAS" | b"XCCM" | b"XCIM" | b"XCLC"
+            | b"XCLL" | b"XCLR" | b"XCLW" | b"XCMO" | b"XCWT" | b"XEZN" | b"XILL" | b"XLCN"
+            | b"XNAM" | b"XWCN" | b"XWCS" | b"XWCU" | b"XWEM",
+        ) => One,
         // Actor appearance, packages, combat, spells, sounds, death items and outfits.
         (
             b"NPC_",

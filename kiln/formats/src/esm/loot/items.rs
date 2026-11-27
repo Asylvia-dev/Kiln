@@ -25,6 +25,8 @@ pub enum ItemDetails {
         template: Link,
     },
     Armor {
+        body: Option<ArmorBody>,
+        enchantment_capacity: Option<u16>,
         rating_hundredths: i32,
         armature: Vec<Link>,
         race: Link,
@@ -70,6 +72,22 @@ pub enum ItemDetails {
         linked_gem: Link,
         can_hold_npc_soul: bool,
     },
+}
+
+/// BOD2/BODT slot mask, where bit 0 is biped slot 30 and bit 31 is slot 61.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArmorBody {
+    pub slots: u32,
+    /// Absent from the short legacy BODT.
+    pub armor_type: Option<ArmorType>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArmorType {
+    Light,
+    Heavy,
+    Clothing,
+    Unknown(u32),
 }
 
 /// WEAP DNAM, wbDefinitionsTES5.pas. Skill is a signed actor-value index (-1 = none).
@@ -137,6 +155,39 @@ impl Fields<'_> {
         }
         Ok(effects)
     }
+    fn enchantment_capacity(&self) -> R<Option<u16>> {
+        self.get(b"EAMT")
+            .map(|b| exact(b"EAMT", b).map(u16::from_le_bytes))
+            .transpose()
+    }
+    fn armor_body(&self) -> R<Option<ArmorBody>> {
+        let current = self.get(b"BOD2");
+        let legacy = self.get(b"BODT");
+        let (b, kind) = if let Some(b) = current {
+            size(b"BOD2", b, &[8])?;
+            if legacy.is_some() {
+                self.issues
+                    .borrow_mut()
+                    .push("both BOD2 and BODT present; using BOD2".into());
+            }
+            (b, Some(num(b, 4)))
+        } else if let Some(b) = legacy {
+            size(b"BODT", b, &[8, 12])?;
+            (b, (b.len() == 12).then(|| num(b, 8)))
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(ArmorBody {
+            slots: num(b, 0),
+            armor_type: kind.map(|v| match v {
+                0 => ArmorType::Light,
+                1 => ArmorType::Heavy,
+                2 => ArmorType::Clothing,
+                n => ArmorType::Unknown(n),
+            }),
+        }))
+    }
+
     fn weapon_handling(&self) -> R<Option<WeaponHandling>> {
         self.get(b"DNAM")
             .map(|b| {
@@ -176,10 +227,7 @@ impl Fields<'_> {
         let (value, weight, details) = match tag {
             b"WEAP" => {
                 size(b"DATA", b, &[10])?;
-                let capacity = self
-                    .get(b"EAMT")
-                    .map(|v| exact(b"EAMT", v).map(u16::from_le_bytes))
-                    .transpose()?;
+                let capacity = self.enchantment_capacity()?;
                 (
                     i64::from(num(b, 0)),
                     Some(float(b, 4)),
@@ -268,6 +316,8 @@ impl Fields<'_> {
             b"KEYM" => ItemDetails::Key,
             b"MISC" => ItemDetails::Misc,
             b"ARMO" => ItemDetails::Armor {
+                body: self.armor_body()?,
+                enchantment_capacity: self.enchantment_capacity()?,
                 rating_hundredths: i32::from_le_bytes(exact(b"DNAM", self.required(b"DNAM")?)?),
                 armature: self.forms(b"MODL")?,
                 race: self.form(b"RNAM")?,

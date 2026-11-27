@@ -44,6 +44,7 @@ pub struct VendorLocation {
 #[derive(Debug, Default)]
 pub struct Faction {
     pub flags: u32,
+    pub crime: Option<CrimeValues>,
     pub ranks: Vec<Rank>,
     pub relations: Vec<Relation>,
     pub buy_sell_list: Link,
@@ -57,6 +58,21 @@ pub struct Faction {
     pub crime_factions: Link,
     pub jail_outfit: Link,
 }
+/// FACT CRVA. Historical records may end after the base fines or any complete suffix field.
+#[derive(Debug, PartialEq)]
+pub struct CrimeValues {
+    pub arrest: bool,
+    pub attack_on_sight: bool,
+    pub murder: u16,
+    pub assault: u16,
+    pub trespass: u16,
+    pub pickpocket: u16,
+    pub unknown: u16,
+    pub steal_multiplier: Option<f32>,
+    pub escape: Option<u16>,
+    pub werewolf: Option<u16>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Global {
     pub value_type: u8,
@@ -70,11 +86,42 @@ pub struct Lock {
     pub flags: u8,
 }
 
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub struct Ownership {
+    /// XOWN points to an NPC_ or FACT.
+    pub owner: Link,
+    pub faction_rank: Option<i32>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Placed {
+    /// Enclosing winning placement's CELL, from its contributor's group labels.
+    pub cell: Link,
     pub lock: Option<Lock>,
     pub owner: Link,
     pub faction_rank: Option<i32>,
+}
+
+impl Placed {
+    /// Explicit reference ownership wins as a pair, including its optional rank.
+    /// Otherwise resolve the parent CELL's XOWN using the cell's own contributor.
+    pub fn effective_ownership(&self, ix: &MergedIndex) -> R<Ownership> {
+        if self.owner.is_some() {
+            return Ok(Ownership {
+                owner: self.owner,
+                faction_rank: self.faction_rank,
+            });
+        }
+        let Some(cell) = self.cell else {
+            return Ok(Ownership::default());
+        };
+        with_fields(ix, cell, &|_| Ok(()), |f| {
+            if &f.rec.header.tag != b"CELL" {
+                return Err(EsmError(format!("{cell:08X} is not a CELL")));
+            }
+            f.ownership()
+        })
+    }
 }
 
 /// Read KSIZ/KWDA on any winning record, including types outside the loot module.
@@ -133,6 +180,12 @@ impl Fields<'_> {
             constant: self.rec.header.flags & 0x40 != 0,
         })
     }
+    pub(super) fn ownership(&self) -> R<Ownership> {
+        Ok(Ownership {
+            owner: self.form(b"XOWN")?,
+            faction_rank: self.integer(b"XRNK")?.map(|x| x as i32),
+        })
+    }
     pub(super) fn placed(&self) -> R<Placed> {
         // wbDefinitionsTES5.pas: REFR/XLOC. The last two padding fields are optional.
         let lock = self
@@ -146,15 +199,38 @@ impl Fields<'_> {
                 })
             })
             .transpose()?;
+        let Ownership {
+            owner,
+            faction_rank,
+        } = self.ownership()?;
         Ok(Placed {
+            cell: self.rec.cell,
             lock,
-            owner: self.form(b"XOWN")?,
-            faction_rank: self.integer(b"XRNK")?.map(|x| x as i32),
+            owner,
+            faction_rank,
         })
     }
     pub(super) fn faction(&self) -> R<Faction> {
         let mut f = Faction {
             flags: self.integer(b"DATA")?.unwrap_or(0),
+            crime: self
+                .get(b"CRVA")
+                .map(|b| -> R<CrimeValues> {
+                    size(b"CRVA", b, &[12, 16, 18, 20])?;
+                    Ok(CrimeValues {
+                        arrest: b[0] != 0,
+                        attack_on_sight: b[1] != 0,
+                        murder: word(b, 2),
+                        assault: word(b, 4),
+                        trespass: word(b, 6),
+                        pickpocket: word(b, 8),
+                        unknown: word(b, 10),
+                        steal_multiplier: (b.len() >= 16).then(|| float(b, 12)),
+                        escape: (b.len() >= 18).then(|| word(b, 16)),
+                        werewolf: (b.len() >= 20).then(|| word(b, 18)),
+                    })
+                })
+                .transpose()?,
             buy_sell_list: self.form(b"VEND")?,
             merchant_container: self.form(b"VENC")?,
             jail: self.form(b"JAIL")?,
