@@ -124,6 +124,7 @@ fn rows(tag: [u8; 4], kind: &LootKind) -> Vec<Row> {
 struct Count {
     ok: usize,
     bad: usize,
+    tags: BTreeMap<loot::TagIssue, (usize, u32)>,
     links: Cell<usize>,
     nulls: Cell<usize>,
 }
@@ -141,6 +142,7 @@ fn main() -> R<()> {
         .filter(|(_, r)| loot::supports(&r.header.tag) && r.header.flags & REC_DELETED == 0)
         .collect();
     records.sort_unstable_by_key(|(_, r)| (r.contributor, r.header.offset));
+    // Audit every supported winner, including records with malformed loot fields.
     let mut counts = BTreeMap::<_, Count>::new();
     let mut compared = BTreeMap::<_, (usize, usize)>::new();
     let mut failures = ix.issues.len();
@@ -150,20 +152,29 @@ fn main() -> R<()> {
     for (id, r) in records {
         let tag = r.header.tag;
         let count = counts.entry(tag).or_default();
-        let result = loot::read_with_links(&ix, id, |link| {
-            if let Some(target) = link {
-                if !ix
-                    .get(target)
-                    .is_some_and(|r| r.header.flags & REC_DELETED == 0)
-                {
-                    return Err(EsmError(format!("missing or deleted target {target:08X}")));
+        let result = loot::read_audited(
+            &ix,
+            id,
+            |link| {
+                if let Some(target) = link {
+                    if !ix
+                        .get(target)
+                        .is_some_and(|r| r.header.flags & REC_DELETED == 0)
+                    {
+                        return Err(EsmError(format!("missing or deleted target {target:08X}")));
+                    }
+                    count.links.set(count.links.get() + 1);
+                } else {
+                    count.nulls.set(count.nulls.get() + 1);
                 }
-                count.links.set(count.links.get() + 1);
-            } else {
-                count.nulls.set(count.nulls.get() + 1);
-            }
-            Ok(())
-        });
+                Ok(())
+            },
+            |issue| {
+                let (n, _) = count.tags.entry(issue).or_insert((0, id));
+                *n += 1;
+                failures += 1;
+            },
+        );
         match result {
             Ok(record) => {
                 count.ok += 1;
@@ -199,13 +210,20 @@ fn main() -> R<()> {
         failures += 1;
     }
     for (tag, c) in counts {
+        for (issue, (n, first)) in &c.tags {
+            eprintln!(
+                "FAIL {} {issue} occurrences={n} first={first:08X}",
+                latin1(&tag)
+            );
+        }
         println!(
-            "{} decoded={} links={} explicit-null={} errors={}",
+            "{} decoded={} links={} explicit-null={} errors={} tag-issues={}",
             latin1(&tag),
             c.ok,
             c.links.get(),
             c.nulls.get(),
-            c.bad
+            c.bad,
+            c.tags.values().map(|(n, _)| n).sum::<usize>()
         );
     }
     for (tag, (forms, rows)) in compared {

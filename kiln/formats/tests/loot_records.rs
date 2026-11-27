@@ -508,6 +508,32 @@ fn audit_sees_the_suppliers_links_including_explicit_nulls_and_embedded_textures
     }
 }
 #[test]
+fn audit_checks_singletons_per_record_and_per_rank_even_when_decoding_fails() {
+    let fields = [
+        field(b"RNAM", &[0; 4]),
+        field(b"MNAM", &[0; 4]),
+        field(b"RNAM", &[1; 4]),
+        field(b"MNAM", &[1; 4]),
+        field(b"MNAM", &[2; 4]),
+        field(b"ZZZZ", &[]),
+        field(b"DATA", &[0]),
+        field(b"DATA", &[0; 4]),
+    ]
+    .concat();
+    let ix = index(b"FACT", &fields, &[]);
+    let mut issues = Vec::new();
+    assert!(read_audited(&ix, 0x900, |_| Ok(()), |i| issues.push(i)).is_err());
+    assert_eq!(
+        issues,
+        [
+            TagIssue::Repeated(*b"MNAM"),
+            TagIssue::Unknown(*b"ZZZZ"),
+            TagIssue::Repeated(*b"DATA")
+        ]
+    );
+}
+
+#[test]
 fn short_fields_inconsistent_counts_and_partial_tails_fail() {
     for b in [
         field(b"LVLO", &[0; 11]),

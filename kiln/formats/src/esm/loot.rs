@@ -1,6 +1,8 @@
 //! Loot fields from winning Skyrim records. Form links are session-global IDs, with
 //! on-disk zero represented by None. The supplying record owns its localized strings.
 //! Layouts: [xEdit Skyrim definitions](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas).
+mod audit;
+pub use audit::TagIssue;
 mod groups;
 pub use groups::*;
 mod item_links;
@@ -192,6 +194,20 @@ pub fn read_with_links(ix: &MergedIndex, id: u32, visit: impl Fn(Link) -> R<()>)
     with_fields(ix, id, &visit, |f| f.decode())
 }
 
+/// Visit unknown and unexpected repeated tags before decoding the payload, so a
+/// malformed field cannot hide a schema finding elsewhere in the same record.
+pub fn read_audited(
+    ix: &MergedIndex,
+    id: u32,
+    visit: impl Fn(Link) -> R<()>,
+    mut report: impl FnMut(TagIssue),
+) -> R<LootRecord> {
+    with_fields(ix, id, &visit, |f| {
+        audit::inspect(&f.rec.header.tag, f.all, &mut report);
+        f.decode()
+    })
+}
+
 fn with_fields<T>(
     ix: &MergedIndex,
     id: u32,
@@ -236,7 +252,7 @@ impl Fields<'_> {
             .all
             .iter()
             .enumerate()
-            .filter(|(_, (tag, _))| matches!(tag, b"VMAD" | b"CTDA" | b"CIS1" | b"CIS2"))
+            .filter(|(_, (tag, _))| matches!(tag, b"VMAD" | b"CITC" | b"CTDA" | b"CIS1" | b"CIS2"))
             .map(|(index, (tag, b))| RawField {
                 index,
                 tag: *tag,
