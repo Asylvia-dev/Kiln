@@ -598,6 +598,13 @@ impl MergedIndex {
                 issues.push(format!("unknown CTDA run-on {run_on}"));
             }
         }
+        let mut strings = [None; 2];
+        for (tag, text) in &fields[1..consumed] {
+            let slot = usize::from(tag == b"CIS2");
+            if strings[slot].replace(*text).is_some() {
+                issues.push(format!("repeated CIS{} in CTDA", slot + 1));
+            }
+        }
         if !issues.is_empty() {
             return Ok((
                 Condition::Unknown {
@@ -692,15 +699,8 @@ impl MergedIndex {
             })
         };
         let mut parameters = [parameter(a, word(12))?, parameter(b, word(16))?];
-        for (tag, text) in &fields[1..consumed] {
-            let slot = match tag {
-                b"CIS1" => 0,
-                b"CIS2" => 1,
-                _ => break,
-            };
-            if parameters[slot].string.replace(latin1(text)).is_some() {
-                return Err(ReaderError("duplicate condition string".into()));
-            }
+        for (param, value) in parameters.iter_mut().zip(strings) {
+            param.string = value.map(latin1);
         }
         let run_on_code = word(20);
         let raw_reference = word(24);

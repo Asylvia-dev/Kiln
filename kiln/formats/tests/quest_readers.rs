@@ -518,6 +518,66 @@ fn with_reader(tag: &[u8; 4], fields: &[u8], check: impl FnOnce(&kiln_formats::e
 }
 
 #[test]
+fn repeated_condition_strings_keep_their_bytes_and_the_next_condition() {
+    use kiln_formats::esm::condition::Condition;
+    use profile::field;
+    let mut ctda = [0; 32];
+    ctda[8..10].copy_from_slice(&629u16.to_le_bytes());
+    let strings = [(*b"CIS2", vec![0x80, 0]), (*b"CIS1", vec![0]), (*b"CIS2", vec![0xff])];
+    let mut fields = field(b"CTDA", &ctda);
+    for (tag, b) in &strings {
+        fields.extend(field(tag, b));
+    }
+    fields.extend(field(b"CTDA", &ctda));
+    with_reader(b"QUST", &fields, |reader| {
+        let q = reader.quest(0x800).unwrap();
+        assert!(q.issues.iter().any(|s| s.contains("repeated CIS2")));
+        assert!(matches!(&q.dialogue_conditions[..], [
+            Condition::Unknown { bytes, strings: raw, .. }, Condition::Known(_)
+        ] if bytes == &ctda && raw == &strings));
+    });
+}
+
+#[test]
+fn unknown_action_keeps_its_body_and_a_nonempty_marker_still_ends_it() {
+    use kiln_formats::esm::quest::ActionKind;
+    use profile::field;
+    let mut fields = field(b"ANAM", &0x1234u16.to_le_bytes());
+    fields.extend(field(b"SNAM", &[0xff]));
+    fields.extend(field(b"CTDA", &[0x80]));
+    fields.extend(field(b"CIS2", &[0]));
+    fields.extend(field(b"ANAM", &[0xac, 0xdc]));
+    fields.extend(field(b"ANAM", &2u16.to_le_bytes()));
+    fields.extend(field(b"INAM", &7u32.to_le_bytes()));
+    fields.extend(field(b"ANAM", &[]));
+    with_reader(b"SCEN", &fields, |reader| {
+        let s = reader.scene(0x800).unwrap();
+        assert!(s.issues.iter().any(|i| i.contains("unknown scene action")));
+        assert!(s.issues.iter().any(|i| i.contains("ANAM marker")));
+        assert_eq!(s.marker_payloads, [(*b"ANAM", vec![0xac, 0xdc])]);
+        assert!(matches!(&s.actions[0].kind, ActionKind::Unknown { code: 0x1234, fields }
+            if fields == &[(*b"SNAM", vec![0xff]), (*b"CTDA", vec![0x80]), (*b"CIS2", vec![0])]));
+        assert!(matches!(s.actions[1].kind, ActionKind::Timer));
+        assert_eq!(s.actions[1].index, 7);
+    });
+}
+
+#[test]
+fn trailing_vmad_bytes_leave_the_quest_and_fragment_table_readable() {
+    use profile::field;
+    let mut fields = field(b"VMAD", &[5, 0, 2, 0, 0, 0, 2, 0, 0, 1, 0, b'F', 0, 0, 0xfe, 0xff]);
+    fields.extend(field(b"EDID", b"QuestAfterVMAD"));
+    with_reader(b"QUST", &fields, |reader| {
+        let q = reader.quest(0x800).unwrap();
+        assert_eq!(q.editor_id, "QuestAfterVMAD");
+        assert!(q.issues.iter().any(|i| i.contains("trailing VMAD")));
+        let vm = q.scripts.unwrap();
+        assert_eq!(vm.fragments.unwrap().filename, "F");
+        assert_eq!(vm.opaque_tail.unwrap().1, [0xfe, 0xff]);
+    });
+}
+
+#[test]
 fn action_timer_uses_snam_after_end_phase_even_without_start_phase() {
     use profile::field;
     let mut fields = Vec::new();

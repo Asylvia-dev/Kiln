@@ -55,9 +55,11 @@ impl Links {
         self.clamped
             .extend(pairs.iter().map(|&(raw, id)| (self.source, raw, id)));
     }
-    fn vmad(&mut self, vm: &Vmad) {
-        if let Some((issue, b)) = &vm.opaque_tail {
-            self.issue(format_args!("{issue} ({} bytes retained)", b.len()));
+    fn vmad(&mut self, vm: &Vmad, reports_record_issues: bool) {
+        if !reports_record_issues {
+            if let Some((issue, b)) = &vm.opaque_tail {
+                self.issue(format_args!("{issue} ({} bytes retained)", b.len()));
+            }
         }
         let aliases = vm.fragments.iter().flat_map(|table| &table.aliases);
         for alias in aliases.clone() {
@@ -143,6 +145,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         };
         let fields = subrecords(&data);
+        let reports_record_issues = matches!(&rec.header.tag, b"QUST" | b"DIAL" | b"INFO" | b"DLBR" | b"SCEN");
         if !data.is_empty() && fields.last().map(|(_, b)| b.as_ptr_range().end) != Some(data.as_ptr_range().end) {
             fail("incomplete subrecord stream");
             continue;
@@ -153,7 +156,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             match &tag {
                 b"VMAD" => match index.vmad(rec, b) {
                     Ok(vm) => {
-                        links.vmad(&vm);
+                        links.vmad(&vm, reports_record_issues);
                         let entry = shared.entry((rec.header.tag, tag)).or_insert((0usize, 0usize));
                         entry.0 += 1;
                         entry.1 += b.len();
@@ -178,8 +181,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         ))
                                         .or_insert(0) += 1;
                                 }
-                                for issue in issues {
-                                    links.issue(issue);
+                                if !reports_record_issues {
+                                    for issue in issues {
+                                        links.issue(issue);
+                                    }
                                 }
                             }
                         }

@@ -155,7 +155,7 @@ pub struct Vmad {
     pub format: u16,
     pub scripts: Vec<Script>,
     pub fragments: Option<Fragments>,
-    /// Unsupported header or fragment layout, from its first byte through the VMAD boundary.
+    /// Unsupported header, fragment layout or trailing bytes through the VMAD boundary.
     pub opaque_tail: Option<(String, Vec<u8>)>,
 }
 
@@ -355,7 +355,7 @@ impl MergedIndex {
             }
         }
         if c.left() != 0 && result.opaque_tail.is_none() {
-            return Err(ReaderError(format!("{} trailing VMAD bytes", c.left())).into());
+            result.opaque_tail = Some((format!("{} trailing VMAD bytes", c.left()), bytes[c.p..].to_vec()));
         }
         result.fragments = Some(Fragments {
             version,

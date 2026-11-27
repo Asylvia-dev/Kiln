@@ -197,6 +197,8 @@ pub struct Record<T> {
     /// Old Creation Kit compiled script blocks and fields xEdit identifies as opaque.
     pub legacy: Vec<(Tag, Vec<u8>)>,
     pub unlisted: Vec<(Tag, Vec<u8>)>,
+    /// Unexpected payloads of recognized delimiters, in occurrence order.
+    pub marker_payloads: Vec<(Tag, Vec<u8>)>,
     pub issues: Vec<String>,
 }
 impl<T> Deref for Record<T> {
@@ -664,6 +666,8 @@ pub enum ActionKind {
     Dialogue,
     Package,
     Timer,
+    /// The type code and all fields up to the closing ANAM.
+    Unknown { code: u16, fields: Vec<(Tag, Vec<u8>)> },
 }
 #[derive(Debug)]
 pub struct Action {
@@ -699,15 +703,13 @@ fn u32_field(b: &[u8]) -> R<u32> {
 fn u16_field(b: &[u8]) -> R<u16> {
     Ok(u16::from_le_bytes(b.try_into()?))
 }
-fn unknown(tag: &Tag) -> ReaderError {
-    format!("unexpected {} subrecord", latin1(tag)).into()
-}
-
 struct Source<'a> {
     index: &'a MergedIndex,
     record: &'a MergedRecord,
     clamped: Vec<(u32, u32)>,
     unlisted: Vec<(Tag, Vec<u8>)>,
+    marker_payloads: Vec<(Tag, Vec<u8>)>,
+    remaining: &'a [(Tag, &'a [u8])],
     seen: BTreeSet<(Tag, &'static str, usize, usize)>,
     issues: Vec<String>,
 }
@@ -744,11 +746,10 @@ impl Field<'_> {
     fn float(&self) -> R<f32> {
         Ok(f32::from_bits(self.number()?))
     }
-    fn marker(&self) -> R<()> {
-        if self.b.is_empty() {
-            Ok(())
-        } else {
-            Err(unknown(&self.tag))
+    fn marker(&self, source: &mut Source) {
+        if !self.b.is_empty() {
+            source.issues.push(format!("{} marker has {} payload bytes", latin1(&self.tag), self.b.len()));
+            source.marker_payloads.push((self.tag, self.b.to_vec()));
         }
     }
 }
@@ -811,12 +812,14 @@ impl<'a> QuestReader<'a> {
             record: rec,
             clamped: Vec::new(),
             unlisted: Vec::new(),
+            marker_payloads: Vec::new(),
+            remaining: &fields,
             seen: BTreeSet::new(),
             issues: Vec::new(),
         };
-        let mut i = 0;
-        while i < fields.len() {
-            let (tag, b) = fields[i];
+        while let Some((&(tag, b), rest)) = source.remaining.split_first() {
+            let fields = source.remaining;
+            source.remaining = rest;
             let scalar = match &rec.header.tag {
                 b"DIAL" => matches!(
                     &tag,
@@ -835,15 +838,24 @@ impl<'a> QuestReader<'a> {
             }
             match &tag {
                 b"EDID" => result.editor_id = latin1(b),
-                b"VMAD" => result.scripts = Some(self.index.vmad(rec, b)?),
+                b"VMAD" => {
+                    let vm = self.index.vmad(rec, b)?;
+                    if let Some((issue, _)) = &vm.opaque_tail {
+                        source.issues.push(issue.clone());
+                    }
+                    result.scripts = Some(vm);
+                }
                 b"SCHR" | b"SCTX" | b"SCDA" => result.legacy.push((tag, b.to_vec())),
                 b"VNAM" if rec.header.tag == *b"SCEN" => result.legacy.push((tag, b.to_vec())),
                 b"QNAM" if rec.header.tag == *b"QUST" => result.legacy.push((tag, b.to_vec())),
                 b"DATA" if rec.header.tag == *b"INFO" => result.legacy.push((tag, b.to_vec())),
                 _ => {
                     let condition = if tag == *b"CTDA" {
-                        let (condition, n) = self.index.condition(rec, &fields[i..])?;
-                        i += n - 1;
+                        let (condition, n) = self.index.condition(rec, fields)?;
+                        source.remaining = &fields[n..];
+                        if let Condition::Unknown { issues, .. } = &condition {
+                            source.issues.extend(issues.iter().cloned());
+                        }
                         Some(condition)
                     } else {
                         None
@@ -852,10 +864,10 @@ impl<'a> QuestReader<'a> {
                         .map_err(|e| format!("{} {id:08X} {}: {e}", latin1(&rec.header.tag), latin1(&tag)))?;
                 }
             }
-            i += 1;
         }
         result.issues = source.issues;
         result.unlisted = source.unlisted;
+        result.marker_payloads = source.marker_payloads;
         result.clamped_links = source.clamped;
         Ok(result)
     }
@@ -923,7 +935,7 @@ impl<'a> QuestReader<'a> {
                 b"CNAM" => t.favor = <[u8; 1]>::try_from(f.b)?[0],
                 b"RNAM" => t.prompt = self.text(source.record, Table::Strings, f.b)?,
                 b"CTDA" => t.conditions.push(f.condition.unwrap()),
-                b"NEXT" => f.marker()?,
+                b"NEXT" => f.marker(source),
                 b"TRDT" => {
                     let b = <&[u8; 24]>::try_from(f.b)?;
                     let owner = self
@@ -1044,7 +1056,7 @@ impl<'a> QuestReader<'a> {
                 let alias = q.aliases.last_mut().ok_or("missing alias")?;
                 match &f.tag {
                     b"ALED" => {
-                        f.marker()?;
+                        f.marker(source);
                         scope = Scope::Aliases;
                     }
                     b"ALID" => alias.name = latin1(f.b),
@@ -1070,7 +1082,7 @@ impl<'a> QuestReader<'a> {
                 b"FLTR" => q.filter = latin1(f.b),
                 b"QTGL" => q.globals.push(source.link(f.number()?)?),
                 b"NEXT" => {
-                    f.marker()?;
+                    f.marker(source);
                     scope = Scope::Event;
                 }
                 b"INDX" => {
@@ -1278,7 +1290,7 @@ impl<'a> QuestReader<'a> {
         let mut in_action = false;
         let result = self.record(id, b"SCEN", |source, s: &mut Scene, f| {
             if f.tag == *b"HNAM" {
-                f.marker()?;
+                f.marker(source);
                 in_phase = !in_phase;
                 if in_phase {
                     s.phases.push(Phase::default());
@@ -1293,7 +1305,7 @@ impl<'a> QuestReader<'a> {
                     b"NAM0" => p.name = Some(latin1(f.b)),
                     b"WNAM" => p.editor_width = f.number()?,
                     b"NEXT" => {
-                        f.marker()?;
+                        f.marker(source);
                         completion = true;
                     }
                     b"CTDA" => if completion { &mut p.completion } else { &mut p.start }.push(f.condition.unwrap()),
@@ -1302,14 +1314,24 @@ impl<'a> QuestReader<'a> {
                 }
             } else if f.tag == *b"ANAM" {
                 if in_action {
-                    f.marker()?;
+                    f.marker(source);
                     in_action = false;
                 } else {
                     let kind = match u16_field(f.b)? {
                         0 => ActionKind::Dialogue,
                         1 => ActionKind::Package,
                         2 => ActionKind::Timer,
-                        n => return Err(format!("unknown scene action {n}").into()),
+                        code => {
+                            source.issues.push(format!("unknown scene action {code}"));
+                            let end = source.remaining.iter().position(|(tag, _)| tag == b"ANAM")
+                                .ok_or("missing scene action end marker")?;
+                            let (fields, rest) = source.remaining.split_at(end);
+                            source.remaining = rest;
+                            ActionKind::Unknown {
+                                code,
+                                fields: fields.iter().map(|(tag, b)| (*tag, b.to_vec())).collect(),
+                            }
+                        }
                     };
                     s.actions.push(Action {
                         kind,
@@ -1385,7 +1407,7 @@ impl<'a> QuestReader<'a> {
                     }),
                     b"LNAM" => s.actors.last_mut().ok_or("flags without scene actor")?.flags = f.number()?,
                     b"DNAM" => s.actors.last_mut().ok_or("behavior without scene actor")?.behavior = f.number()?,
-                    b"NEXT" => f.marker()?,
+                    b"NEXT" => f.marker(source),
                     b"PNAM" => s.quest = source.link(f.number()?)?,
                     b"INAM" => s.last_action = f.number()?,
                     b"CTDA" => s.conditions.push(f.condition.unwrap()),
