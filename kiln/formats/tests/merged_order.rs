@@ -89,8 +89,8 @@ fn master_cell_keeps_survivors_and_acquires_light_plugin_children() {
     let merged = MergedIndex::build(&order).unwrap();
     assert!(merged.issues.is_empty(), "{:?}", merged.issues);
     assert_eq!(merged.world_cells(WORLD), &[CELL, NEXT]);
-    assert_eq!(merged.index.cells[&(WORLD, 0, 0)].form, CELL);
-    assert_eq!(merged.index.models[&BASE], "winner.nif");
+    assert_eq!(merged.cell_at(WORLD, 0, 0).unwrap().form, CELL);
+    assert_eq!(merged.models()[&BASE], "winner.nif");
     assert_eq!(merged.get(0xaaa).unwrap().contributor, 1);
     assert!(merged.get(0xaaa).unwrap().overridden);
     assert_eq!(merged.get(0xaab).unwrap().header.flags & REC_DELETED, REC_DELETED);

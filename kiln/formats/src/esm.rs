@@ -8,6 +8,7 @@ pub mod resident;
 mod merged_records;
 pub use merged_records::{MergedIndex, MergedRecord};
 mod merged;
+pub use merged::MergedCell;
 
 use crate::bin::{latin1, Cur};
 use std::borrow::Cow;

@@ -93,6 +93,13 @@ pub(super) fn checked_subrecords(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, E
 
 /// A read-only snapshot of the active order. Record and child keys are session-global IDs.
 /// Only one plugin's bytes are staged during construction. Queries seek in the winning file.
+///
+/// ```compile_fail,E0616
+/// use kiln_formats::esm::{Index, MergedIndex};
+/// fn single_file_index<'a>(merged: &'a MergedIndex<'_>) -> &'a Index {
+///     &merged.index
+/// }
+/// ```
 pub struct MergedIndex<'a> {
     order: &'a LoadOrder,
     files: Vec<Mutex<Source>>,
@@ -100,9 +107,8 @@ pub struct MergedIndex<'a> {
     children: HashMap<u32, Vec<u32>>,
     world_cells: HashMap<u32, Vec<u32>>,
     pub persistent_cells: HashMap<u32, u32>,
-    /// Decoded winning metadata. Single-file offsets/ranges cannot describe merged children;
-    /// use the methods on MergedIndex to read placements, terrain, lighting and item names.
-    pub index: Index,
+    // File-relative offsets in this index are meaningful only inside contributor-aware queries.
+    pub(super) index: Index,
     pub issues: Vec<String>,
 }
 

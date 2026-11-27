@@ -2,7 +2,7 @@
 use super::{LoadOrder, MergedIndex, Result};
 use kiln_formats::bsa::Archives;
 use kiln_formats::esm::{
-    subrecords, CellLoc, Index, Item, Plugin, RecHeader, Reference, G_CELL_CHILDREN, REC_DELETED, REC_IGNORED,
+    subrecords, CellLoc, Index, Item, MergedCell, Plugin, RecHeader, Reference, G_CELL_CHILDREN, REC_DELETED, REC_IGNORED,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
@@ -109,7 +109,7 @@ fn check_payloads(base: &Baseline<'_>, file: &Plugin, merged: &MergedIndex<'_>) 
     Ok(())
 }
 
-fn check_cell(base: &Baseline<'_>, old: &CellLoc, new: &CellLoc) {
+fn check_cell(base: &Baseline<'_>, old: &CellLoc, new: MergedCell) {
     assert_eq!(
         (new.form, new.flags, new.location, new.water, new.has_water),
         (
@@ -124,11 +124,10 @@ fn check_cell(base: &Baseline<'_>, old: &CellLoc, new: &CellLoc) {
     );
 }
 
-fn maps(base: &Baseline<'_>, old: &Index, merged: &MergedIndex<'_>) {
-    let new = &merged.index;
+fn maps(base: &Baseline<'_>, old: &Index, new: &MergedIndex<'_>) {
     macro_rules! same {
         ($($name:ident),+) => {
-            $(base.map(stringify!($name), &old.$name, &new.$name, Clone::clone);)+
+            $(base.map(stringify!($name), &old.$name, new.$name(), Clone::clone);)+
         };
     }
     same!(
@@ -143,18 +142,18 @@ fn maps(base: &Baseline<'_>, old: &Index, merged: &MergedIndex<'_>) {
         world_flags,
         world_water
     );
-    base.map("LTEX TNAM", &old.ltex_txst, &new.ltex_txst, |t| base.id(*t));
-    base.map("LTEX GNAM", &old.ltex_grass, &new.ltex_grass, |v| {
+    base.map("LTEX TNAM", &old.ltex_txst, new.ltex_txst(), |t| base.id(*t));
+    base.map("LTEX GNAM", &old.ltex_grass, new.ltex_grass(), |v| {
         v.iter().map(|&g| base.id(g)).collect()
     });
-    base.map("WRLD WNAM", &old.world_parent, &new.world_parent, |p| base.id(*p));
-    base.map("STAT DNAM", &old.dir_material, &new.dir_material, |&(s, m)| {
+    base.map("WRLD WNAM", &old.world_parent, new.world_parent(), |p| base.id(*p));
+    base.map("STAT DNAM", &old.dir_material, new.dir_material(), |&(s, m)| {
         (s, base.id(m))
     });
     for (before, after) in [
-        (&old.location_by_edid, &new.location_by_edid),
-        (&old.world_by_edid, &new.world_by_edid),
-        (&old.interior_by_edid, &new.interior_by_edid),
+        (&old.location_by_edid, new.location_by_edid()),
+        (&old.world_by_edid, new.world_by_edid()),
+        (&old.interior_by_edid, new.interior_by_edid()),
     ] {
         for (name, &raw) in before {
             if base.live_raw(raw) {
@@ -169,11 +168,12 @@ fn maps(base: &Baseline<'_>, old: &Index, merged: &MergedIndex<'_>) {
     }
     for (&raw, cell) in &old.interiors {
         if base.live_raw(raw) {
-            check_cell(base, cell, &new.interiors[&base.id(raw)]);
+            check_cell(base, cell, new.interior(base.id(raw)).unwrap());
         }
     }
-    for id in new.interiors.keys() {
-        if let Some(h) = base.live(*id) {
+    for cell in new.interiors() {
+        let id = cell.form;
+        if let Some(h) = base.live(id) {
             assert!(old.interiors.contains_key(&h.form), "extra interior {id:08X}");
         }
     }
@@ -181,14 +181,14 @@ fn maps(base: &Baseline<'_>, old: &Index, merged: &MergedIndex<'_>) {
     for (&(world, x, y), cell) in &old.cells {
         if base.live_raw(cell.form) {
             let key = (base.id(world), x, y);
-            check_cell(base, cell, &new.cells[&key]);
+            check_cell(base, cell, new.cell_at(key.0, x, y).unwrap());
             expected_cells.insert(key);
         }
     }
-    for (key, cell) in &new.cells {
+    for (key, cell) in new.cells() {
         if base.live(cell.form).is_some() {
             assert!(
-                expected_cells.contains(key),
+                expected_cells.contains(&key),
                 "extra exterior CELL {:08X} at {key:?}",
                 cell.form
             );

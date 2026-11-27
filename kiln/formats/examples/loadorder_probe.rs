@@ -190,8 +190,8 @@ fn survey(order: &LoadOrder, merged: &MergedIndex) -> Result<()> {
         assert_eq!(merged.data(actual)?.as_ref(), expected.data.as_slice(), "{global:08X}");
     }
     assert!(merged.get(TEMPER).unwrap().overridden);
-    assert_eq!(merged.index.world_by_edid["Tamriel"], TAMRIEL);
-    assert_eq!(merged.index.cells[&(TAMRIEL, x, y)].form, DIMHOLLOW);
+    assert_eq!(merged.world_by_edid()["Tamriel"], TAMRIEL);
+    assert_eq!(merged.cell_at(TAMRIEL, x, y).unwrap().form, DIMHOLLOW);
     assert!(merged.children(DIMHOLLOW).contains(&lamp.global));
     let placements = merged.placements(DIMHOLLOW)?;
     let placed = placements
@@ -199,9 +199,9 @@ fn survey(order: &LoadOrder, merged: &MergedIndex) -> Result<()> {
         .find(|r| r.form == lamp.global)
         .ok_or("missing typed Dawnguard lamp")?;
     assert_eq!(placed.base, LAMP_BASE);
-    assert_eq!(merged.index.base_tag[&placed.base], *b"STAT");
-    assert_eq!(merged.index.models[&placed.base], latin1(field(object, b"MODL")?));
-    assert_eq!(merged.index.base_tag[&soap.global], *b"INGR");
+    assert_eq!(merged.base_tag()[&placed.base], *b"STAT");
+    assert_eq!(merged.models()[&placed.base], latin1(field(object, b"MODL")?));
+    assert_eq!(merged.base_tag()[&soap.global], *b"INGR");
     let lamp_record = merged
         .get(lamp.identity().global(order)?)
         .ok_or("missing Dawnguard lamp")?;

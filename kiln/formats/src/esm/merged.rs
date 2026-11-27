@@ -11,7 +11,66 @@ fn global(order: &LoadOrder, contributor: usize, raw: u32) -> Result<u32, EsmErr
     Ok(order.resolve(contributor, raw)?.map_or(0, |form| form.global))
 }
 
+/// Winning CELL metadata. Child records and payload reads are keyed by the global form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MergedCell {
+    pub form: u32,
+    pub flags: u32,
+    pub location: u32,
+    pub water: Option<f32>,
+    pub has_water: bool,
+}
+
+impl From<&CellLoc> for MergedCell {
+    fn from(cell: &CellLoc) -> Self {
+        Self { form: cell.form, flags: cell.flags, location: cell.location, water: cell.water, has_water: cell.has_water }
+    }
+}
+
+// Only decoded values and resolved FormIDs can be exposed from the single-file index.
+macro_rules! metadata_maps {
+    ($($name:ident: $key:ty => $value:ty),+ $(,)?) => {
+        $(pub fn $name(&self) -> &HashMap<$key, $value> { &self.index.$name })+
+    };
+}
+
 impl MergedIndex<'_> {
+    metadata_maps! {
+        models: u32 => String,
+        base_tag: u32 => [u8; 4],
+        scenery_without_lod: u32 => [f32; 3],
+        ltex_txst: u32 => u32,
+        txst_diffuse: u32 => String,
+        txst_normal: u32 => String,
+        ltex_grass: u32 => Vec<u32>,
+        grass: u32 => Grass,
+        dir_material: u32 => (f32, u32),
+        materials: u32 => MaterialObject,
+        location_by_edid: String => u32,
+        world_by_edid: String => u32,
+        world_parent: u32 => u32,
+        world_parent_flags: u32 => u16,
+        world_flags: u32 => u8,
+        world_water: u32 => f32,
+        interior_by_edid: String => u32,
+    }
+
+    pub fn cell_at(&self, world: u32, x: i32, y: i32) -> Option<MergedCell> {
+        self.index.cells.get(&(world, x, y)).map(MergedCell::from)
+    }
+
+    pub fn cells(&self) -> impl Iterator<Item = ((u32, i32, i32), MergedCell)> + '_ {
+        self.index.cells.iter().map(|(&key, cell)| (key, cell.into()))
+    }
+
+    pub fn interior(&self, id: u32) -> Option<MergedCell> {
+        self.index.interiors.get(&id).map(MergedCell::from)
+    }
+
+    pub fn interiors(&self) -> impl Iterator<Item = MergedCell> + '_ {
+        self.index.interiors.values().map(MergedCell::from)
+    }
+
     pub(super) fn index_winner(
         &mut self,
         id: u32,
