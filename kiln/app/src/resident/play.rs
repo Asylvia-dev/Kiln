@@ -1,7 +1,7 @@
 use super::*;
 use crate::resident_actor::ResidentActor;
 use crate::tuning::Tuning;
-use crate::{App, Collision, Gpu, DT};
+use crate::{Game, Collision, Gpu, DT};
 use glam::Vec3;
 
 pub(crate) struct ResidentPlay {
@@ -88,7 +88,7 @@ impl ResidentPlay {
     }
 }
 
-impl App {
+impl Game {
     pub(crate) fn resident_tick(&mut self) {
         if let Some((r, v)) = self.resident.as_mut().zip(self.visits.as_ref()) {
             r.advance(1, v.save.place, self.body.feet(1.0), Some((&self.ground, &self.tune.value)));

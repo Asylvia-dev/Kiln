@@ -31,6 +31,7 @@
 //!   kiln-app --whiterun-play --frames N --shot out.png               capture the playable first-person view on exit
 
 mod args;
+mod game;
 mod modes;
 mod movement;
 mod capture;
@@ -95,6 +96,7 @@ pub(crate) use walk_check::walk_test;
 use collision::Collision;
 use glam::Vec3;
 use gpu::{Camera, Gpu};
+use game::Game;
 use kiln_core::player::{step_player, Ground, PState, FLAG_JUMP, FLAG_SPRINT};
 use kiln_core::tune::{Tune, DEFAULTS};
 use std::collections::HashSet;
@@ -373,21 +375,25 @@ fn main() {
     ).transpose().unwrap_or_else(|e| interiors::start_error("load Riverwood resident", e));
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
-        files, visits, resident, trip: a.trip, parked: None, avatar: None, stream: None, initial: stream::Tile { centre: a.cell, radius: a.radius },
-        replay, static_bench: a.static_bench, failure: None, started,
-        window_size: a.size, shot_path: a.shot, world: Some(w), ground, body, cam,
+        game: Game {
+            files, visits, resident, parked: None, avatar: None, stream: None,
+            initial: stream::Tile { centre: a.cell, radius: a.radius }, replay, failure: None,
+            world: Some(w), ground, body, cam, jump_queued: false,
+            bandit, tune, tune_poll: 0.0, hit_queued: None, reset_queued: false,
+            swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(), last_pose: initial_pose,
+            hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, magic: None,
+        },
+        trip: a.trip, static_bench: a.static_bench, started, window_size: a.size, shot_path: a.shot,
         state: None, keys: HashSet::new(), grabbed: false, last: std::time::Instant::now(),
         input_epoch: std::time::Instant::now(), slash_gesture: Default::default(),
-        frames: 0, fps_frames: 0, fps_t: 0.0, max_frames: a.frames, jump_queued: false,
-        bandit, tune, tune_poll: 0.0, hit_queued: None, reset_queued: false,
+        frames: 0, fps_frames: 0, fps_t: 0.0, max_frames: a.frames,
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
         sounds: a.world.is_none().then(|| kiln_formats::bsa::Archives::open_data_dir(&data).ok()).flatten().map(|arch| audio::Sounds::load(&arch)),
-        noise: 0, swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(),
-        last_pose: initial_pose, hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, hud: None, magic: None,
+        noise: 0, hud: None,
     };
-    app.swing.tune = app.tune.value.swing;
+    app.game.swing.tune = app.game.tune.value.swing;
     event_loop.run_app(&mut app).expect("run");
-    if let Some(e) = app.failure.take() { eprintln!("FAIL {e}"); drop(app); std::process::exit(1); }
+    if let Some(e) = app.game.failure.take() { eprintln!("FAIL {e}"); drop(app); std::process::exit(1); }
 }
 
 struct State {
@@ -469,24 +475,12 @@ fn to_local(origin: Vec3, p: Vec3) -> kiln_core::m::V3 {
 }
 
 struct App {
-    files: Option<Arc<world::WorldFiles>>,
-    visits: Option<interiors::Visits>,
-    resident: Option<resident::ResidentPlay>,
+    game: Game,
     trip: Option<interior_trip::Phase>,
-    parked: Option<(Bandit, Vec<bool>)>,
-    avatar: Option<interiors::IndoorAvatar>,
-    stream: Option<stream::Stream>,
-    initial: stream::Tile,
-    replay: Option<road_crossing::RoadReplay>,
     static_bench: bool,
     started: std::time::Instant,
     window_size: Option<(u32,u32)>,
     shot_path: Option<String>,
-    failure: Option<String>,
-    world: Option<world::WorldData>,
-    ground: Collision,
-    body: Body,
-    cam: Camera,
     state: Option<State>,
     keys: HashSet<KeyCode>,
     grabbed: bool,
@@ -497,35 +491,19 @@ struct App {
     fps_frames: u32,
     fps_t: f32,
     max_frames: Option<u32>,
-    jump_queued: bool,
-    bandit: Option<Bandit>,
-    tune: tuning::TuneFile,
-    tune_poll: f32,
-    hit_queued: Option<f32>,
-    reset_queued: bool,
     audio: Option<audio::Audio>,
     sounds: Option<audio::Sounds>,
     /// Picks among sound variations and nudges pitch, so repeats don't sound canned.
     noise: u32,
-    swing: kiln_core::swing::Swing,
-    cut_aim: kiln_core::swing::CutAim,
-    last_pose: kiln_core::swing::Pose,
-    /// Hit-stop left (s), and the camera kick (yaw, pitch offsets and their rates).
-    hitstop: f32,
-    kick: (f32, f32),
-    kick_v: (f32, f32),
-    /// This swing has landed (hit-stop and kick happen once per swing).
-    landed: bool,
     /// The fight's health bars, drawn over the finished frame.
     hud: Option<hud::Hud>,
-    magic: Option<live_magic::LiveMagic>,
 }
 
 impl App {
     fn grab(&mut self, on: bool) {
         if !on {
-            if let Some(m) = &mut self.magic { m.cast.queue(casting::Edge::Cancel); }
-            self.swing.cancel_input(self.last_pose);
+            if let Some(m) = &mut self.game.magic { m.cast.queue(casting::Edge::Cancel); }
+            self.game.swing.cancel_input(self.game.last_pose);
             self.slash_gesture = Default::default();
         }
         let Some(s) = &self.state else { return };
@@ -558,9 +536,9 @@ impl App {
                 self.sound(heavy as u8, if yours { gain } else { gain * 0.85 }, (0.95, 2550.0), pan);
             }
             fight::Event::Landed { strength: s, leather, pan, kick, .. } => {
-                self.hitstop = (0.035 + 0.05 * s) * self.tune.value.hitstop;
-                let k = self.tune.value.kick;
-                self.kick_v = (self.kick_v.0 + kick.0 * k, self.kick_v.1 + kick.1 * k);
+                self.game.hitstop = (0.035 + 0.05 * s) * self.game.tune.value.hitstop;
+                let k = self.game.tune.value.kick;
+                self.game.kick_v = (self.game.kick_v.0 + kick.0 * k, self.game.kick_v.1 + kick.1 * k);
                 // What the blade met: bracers and boots are leather, the rest is flesh.
                 self.sound(if leather { 3 } else { 2 }, (0.35 + 0.65 * s / 1.5).min(1.0), (0.94, 2100.0), pan);
             }
@@ -571,7 +549,7 @@ impl App {
                 if let Some(hud) = &mut self.hud { hud.notice(&format!("Spell needs {cost:.1} magicka   ·   {available:.1} available")); }
             }
             fight::Event::Clash { strength: s, pan } => {
-                self.hitstop = (0.02 + 0.03 * s) * self.tune.value.hitstop;
+                self.game.hitstop = (0.02 + 0.03 * s) * self.game.tune.value.hitstop;
                 self.sound(3, (0.45 + 0.55 * s / 1.5).min(1.0), (1.05, 1800.0), pan);
             }
             _ => {}
@@ -579,31 +557,31 @@ impl App {
     }
 
     fn update(&mut self, dt: f32) {
-        if self.magic.as_ref().is_some_and(|m| m.book.open) { return; }
-        self.tune_poll -= dt;
-        if self.tune_poll <= 0.0 {
-            self.tune_poll = 0.5;
-            if self.replay.is_none() && self.tune.poll() {
-                self.tune.value.apply_to(&mut self.body.tune);
-                self.swing.tune = self.tune.value.swing;
-                if let Some(b) = &mut self.bandit {
-                    b.rd.retune(&self.tune.value.stance);
+        if self.game.magic.as_ref().is_some_and(|m| m.book.open) { return; }
+        self.game.tune_poll -= dt;
+        if self.game.tune_poll <= 0.0 {
+            self.game.tune_poll = 0.5;
+            if self.game.replay.is_none() && self.game.tune.poll() {
+                self.game.tune.value.apply_to(&mut self.game.body.tune);
+                self.game.swing.tune = self.game.tune.value.swing;
+                if let Some(b) = &mut self.game.bandit {
+                    b.rd.retune(&self.game.tune.value.stance);
                 }
             }
         }
-        let st = self.tune.value.stance;
-        if self.reset_queued {
-            self.reset_queued = false;
-            if let Some(b) = &mut self.bandit {
-                if let Some(m) = &mut self.magic { m.cast.reset(); }
+        let st = self.game.tune.value.stance;
+        if self.game.reset_queued {
+            self.game.reset_queued = false;
+            if let Some(b) = &mut self.game.bandit {
+                if let Some(m) = &mut self.game.magic { m.cast.reset(); }
                 // Reset the opponent (and the fight) in the same local world. Preserve the
                 // player's real hilt even when the camera has turned away from a committed cut.
-                fight::restart(b, &self.ground, &self.tune.value);
+                fight::restart(b, &self.game.ground, &self.game.tune.value);
             }
         }
-        if let (Some(imp), Some(b)) = (self.hit_queued.take(), &mut self.bandit) {
+        if let (Some(imp), Some(b)) = (self.game.hit_queued.take(), &mut self.game.bandit) {
             let o = b.rd.origin;
-            let (from, d) = (to_local(o, self.cam.pos), self.cam.dir());
+            let (from, d) = (to_local(o, self.game.cam.pos), self.game.cam.dir());
             let dir = kiln_core::m::v3(d.x, -d.z, d.y);
             if let Some((body, at, _)) = b.rd.raycast(from, dir, 3.5) {
                 b.rd.hit(body, at, dir * imp, &st);
@@ -613,78 +591,47 @@ impl App {
         let axis = |pos: KeyCode, neg: KeyCode| (k(pos) as i32 - k(neg) as i32) as f32;
         let (mx, mz) = (axis(KeyCode::KeyD, KeyCode::KeyA), axis(KeyCode::KeyW, KeyCode::KeyS));
         let (shift_held, space_held) = (k(KeyCode::ShiftLeft), k(KeyCode::Space));
-        if self.body.fly {
-            let f = self.cam.dir();
+        if self.game.body.fly {
+            let f = self.game.cam.dir();
             let right = f.cross(Vec3::Y).normalize_or_zero();
             let up = axis(KeyCode::Space, KeyCode::ControlLeft);
             let speed = if k(KeyCode::ShiftLeft) { 40.0 } else { 8.0 };
-            let p = self.body.cur;
+            let p = self.game.body.cur;
             let np = Vec3::new(p.x, p.y, p.z) + (f * mz + right * mx + Vec3::Y * up).normalize_or_zero() * speed * dt;
-            self.body.set(np);
-            self.body.acc += dt;
-            while self.body.acc >= DT {
-                self.body.acc -= DT;
-                self.resident_tick();
+            self.game.body.set(np);
+            self.game.body.acc += dt;
+            while self.game.body.acc >= DT {
+                self.game.body.acc -= DT;
+                self.game.resident_tick();
             }
         } else {
             // A hit can start or finish its pause in the middle of a render frame.
             // Spend only the paused portion, even when several physics ticks fit in one frame.
             let mut remaining = dt;
             loop {
-                let pause = self.hitstop.min(remaining);
-                self.hitstop -= pause;
+                let pause = self.game.hitstop.min(remaining);
+                self.game.hitstop -= pause;
                 remaining -= pause;
-                let until_tick = DT - self.body.acc;
+                let until_tick = DT - self.game.body.acc;
                 if remaining < until_tick {
-                    self.body.acc += remaining;
+                    self.game.body.acc += remaining;
                     break;
                 }
                 remaining -= until_tick;
-                self.body.acc = 0.0;
-                let replay_input = self.replay.as_ref().and_then(|r| r.next_input());
-                if self.replay.is_some() && replay_input.is_none() { break; }
-                let (mx, mz) = if let Some((yaw, _)) = replay_input {
-                    self.cam.yaw = yaw;
-                    (0.0, 1.0)
-                } else { (mx, mz) };
-                // A fallen player stays down until the fight restarts.
-                let fallen = self.bandit.as_ref().and_then(fight::you_fell).is_some();
-                let (mx, mz) = if fallen { (0.0, 0.0) } else { (mx, mz) };
-                let mut flags = 0;
-                // Let the feet settle toward walking speed as the player sets up and delivers a cut.
-                use kiln_core::swing::Phase;
-                let attacking = matches!(self.swing.phase, Phase::Prepare | Phase::Windup { .. } | Phase::Strike { .. } | Phase::Rebound);
-                if shift_held && !attacking && !fallen { flags |= FLAG_SPRINT; }
-                if (self.jump_queued || space_held) && !fallen { flags |= FLAG_JUMP; }
-                self.jump_queued = false;
-                if let Some((_, recorded)) = replay_input { flags = recorded; }
-                let advanced = self.body.tick(&self.ground, mx, mz, self.cam.yaw, flags);
-                if !advanced {
-                    if let Some(r) = &mut self.replay { r.blocked(); }
-                    continue;
-                }
-                self.resident_tick();
-                let mut you = fight::You {
-                    body: &mut self.body, swing: &mut self.swing, cut_aim: &mut self.cut_aim, last_pose: &mut self.last_pose,
-                    landed: &mut self.landed, cam_yaw: self.cam.yaw, cam_pitch: self.cam.pitch, sprint_held: flags & FLAG_SPRINT != 0,
-                };
-                let events = if let Some(m) = &mut self.magic {
-                    m.tick(self.bandit.as_mut(), self.avatar.as_mut(), &mut you, &self.ground, &self.tune.value, &self.cam)
-                } else if let Some(b) = &mut self.bandit {
-                    fight::tick(b, &mut you, &self.ground, &self.tune.value, DT)
-                } else if let Some(avatar) = self.avatar.as_mut() {
-                    avatar.tick(&mut you, &self.ground, &self.tune.value, DT)
-                } else { Vec::new() };
+                self.game.body.acc = 0.0;
+                let replay_input = self.game.replay.as_ref().and_then(|r| r.next_input());
+                if self.game.replay.is_some() && replay_input.is_none() { break; }
+                let Some(events) = self.game.tick(mx, mz, shift_held, space_held, replay_input) else { continue };
                 for e in events { self.feedback(e); }
-                if let Some(r) = &mut self.replay {
-                    if let Err(e) = r.validate(&self.ground, &self.body.cur) { self.failure = Some(e); return; }
+                if let Some(r) = &mut self.game.replay {
+                    if let Err(e) = r.validate(&self.game.ground, &self.game.body.cur) { self.game.failure = Some(e); return; }
                 }
             }
         }
-        let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
-        let mut eye = self.body.eye(alpha);
+        let alpha = if self.game.body.fly { 1.0 } else { self.game.body.acc / DT };
+        let mut eye = self.game.body.eye(alpha);
         // Fallen in the fight: the view rides your falling head until the restart.
-        if let Some(head) = self.bandit.as_ref().and_then(|b| fight::fallen_eye(b, alpha)) {
+        if let Some(head) = self.game.bandit.as_ref().and_then(|b| fight::fallen_eye(b, alpha)) {
             eye = head;
         }
         // Camera kick: a stiff, critically damped spring back to centre, stepped in 4 ms slices so
@@ -693,14 +640,14 @@ impl App {
         let n = (dt / 0.004).ceil().max(1.0);
         let h = dt / n;
         for _ in 0..n as usize {
-            for (x, v) in [(&mut self.kick.0, &mut self.kick_v.0), (&mut self.kick.1, &mut self.kick_v.1)] {
+            for (x, v) in [(&mut self.game.kick.0, &mut self.game.kick_v.0), (&mut self.game.kick.1, &mut self.game.kick_v.1)] {
                 *v += (-w * w * *x - 2.0 * w * *v) * h;
                 *x += *v * h;
             }
         }
-        self.kick.1 = self.kick.1.clamp(-1.5 - self.cam.pitch, 1.5 - self.cam.pitch);
-        let shoulder = self.magic.as_ref().map_or(0., |m| m.previous_shoulder + (m.shoulder - m.previous_shoulder) * alpha);
-        self.cam.pos = if self.body.third { live_magic::chase_eye(&self.ground, eye, &self.cam, shoulder) } else { player_body::first_eye(eye, self.cam.yaw, self.cam.pitch) };
+        self.game.kick.1 = self.game.kick.1.clamp(-1.5 - self.game.cam.pitch, 1.5 - self.game.cam.pitch);
+        let shoulder = self.game.magic.as_ref().map_or(0., |m| m.previous_shoulder + (m.shoulder - m.previous_shoulder) * alpha);
+        self.game.cam.pos = if self.game.body.third { live_magic::chase_eye(&self.game.ground, eye, &self.game.cam, shoulder) } else { player_body::first_eye(eye, self.game.cam.yaw, self.game.cam.pitch) };
     }
 }
 
@@ -723,63 +670,63 @@ impl ApplicationHandler for App {
         let mut gpu = Gpu::new(&adapter, config.format);
         self.hud = Some(hud::Hud::new(&gpu.device, config.format));
         surface.configure(&gpu.device, &config);
-        let files = self.files.clone();
-        if let Some(files) = files.as_ref().filter(|_| self.replay.is_none()) {
-            match live_magic::LiveMagic::load(&mut gpu, files.plugin(), files.archives(), self.body.feet(1.0)) {
-                Ok(magic) => self.magic = Some(magic),
-                Err(e) => { self.failure = Some(format!("load spell ingredients: {e}")); el.exit(); return; }
+        let files = self.game.files.clone();
+        if let Some(files) = files.as_ref().filter(|_| self.game.replay.is_none()) {
+            match live_magic::LiveMagic::load(&mut gpu, files.plugin(), files.archives(), self.game.body.feet(1.0)) {
+                Ok(magic) => self.game.magic = Some(magic),
+                Err(e) => { self.game.failure = Some(format!("load spell ingredients: {e}")); el.exit(); return; }
             }
         }
         let mut uploader = gpu.stream_uploader();
-        if self.body.interior {
-            gpu.upload(self.world.as_ref().expect("initial interior"));
-            self.avatar = self.indoor_avatar(&mut gpu);
+        if self.game.body.interior {
+            gpu.upload(self.game.world.as_ref().expect("initial interior"));
+            self.game.avatar = self.game.indoor_avatar(&mut gpu);
         } else if files.is_none() {
-            gpu.upload(&self.world.take().expect("initial province"));
-            self.avatar = province::avatar(&mut gpu, &self.ground, &self.body, &self.cam, &self.tune.value);
+            gpu.upload(&self.game.world.take().expect("initial province"));
+            self.game.avatar = province::avatar(&mut gpu, &self.game.ground, &self.game.body, &self.game.cam, &self.game.tune.value);
         } else {
-            let w = self.world.take().expect("initial exterior");
-            gpu.set_chunk(self.initial.centre, uploader.prepare(&w));
-            if self.visits.as_ref().is_some_and(|v| v.unopposed(v.save.place)) {
-                self.avatar = self.indoor_avatar(&mut gpu);
+            let w = self.game.world.take().expect("initial exterior");
+            gpu.set_chunk(self.game.initial.centre, uploader.prepare(&w));
+            if self.game.visits.as_ref().is_some_and(|v| v.unopposed(v.save.place)) {
+                self.game.avatar = self.game.indoor_avatar(&mut gpu);
             }
         }
         if self.static_bench {
             let files = files.expect("Skyrim replay needs exterior files");
-            let replay = self.replay.as_ref().expect("preloaded replay");
-            let mut loaded = vec![self.initial.centre];
-            for tile in self.initial.along(replay.path(), stream::spawn_velocity(self.cam.yaw)) {
+            let replay = self.game.replay.as_ref().expect("preloaded replay");
+            let mut loaded = vec![self.game.initial.centre];
+            for tile in self.game.initial.along(replay.path(), stream::spawn_velocity(self.game.cam.yaw)) {
                 let (x, y) = tile.centre;
                 if let Some((scene, collision)) = files.load_chunk(x, y, tile.radius).expect("load reference") {
                     gpu.set_chunk(tile.centre, uploader.prepare(&scene));
-                    self.ground.add_chunk(tile.centre, collision);
+                    self.game.ground.add_chunk(tile.centre, collision);
                     loaded.push(tile.centre);
                 }
             }
             assert!(loaded.contains(&replay.incoming_tile()), "preloaded route is missing its destination tile");
             println!("kiln: preloaded route tiles {loaded:?}");
-        } else if let Some(files) = files.filter(|_| !self.body.interior) {
-            let mut stream = stream::Stream::new(files, uploader, self.initial);
+        } else if let Some(files) = files.filter(|_| !self.game.body.interior) {
+            let mut stream = stream::Stream::new(files, uploader, self.game.initial);
             // Let the first neighbouring tile prepare while characters and the first frame upload.
-            let p = self.body.cur;
-            if let Err(e) = stream.prefetch(glam::Vec2::new(p.x, p.z), stream::spawn_velocity(self.cam.yaw)) {
-                self.failure = Some(e);
+            let p = self.game.body.cur;
+            if let Err(e) = stream.prefetch(glam::Vec2::new(p.x, p.z), stream::spawn_velocity(self.game.cam.yaw)) {
+                self.game.failure = Some(e);
                 el.exit();
                 return;
             }
-            self.stream = Some(stream);
+            self.game.stream = Some(stream);
         }
-        if let Some(r) = &self.replay {
-            if let Err(e) = r.check_start(&self.ground, &self.body.cur) { self.failure = Some(e); el.exit(); return; }
+        if let Some(r) = &self.game.replay {
+            if let Err(e) = r.check_start(&self.game.ground, &self.game.body.cur) { self.game.failure = Some(e); el.exit(); return; }
             println!("kiln: road timing on {}, {}x{}, {:?}, full scene preloaded: {}",
                 adapter.get_info().name, config.width, config.height, config.present_mode, self.static_bench);
         }
-        if let Some(b) = &mut self.bandit { b.upload(&mut gpu); }
-        if let Some(r) = &mut self.resident { r.upload(&mut gpu); }
+        if let Some(b) = &mut self.game.bandit { b.upload(&mut gpu); }
+        if let Some(r) = &mut self.game.resident { r.upload(&mut gpu); }
         let depth = gpu.depth_view(config.width, config.height);
         self.state = Some(State { window, surface, config, gpu, depth });
         if let Some(phase) = self.trip {
-            self.failure = self.trip_run(phase).err().map(|e| e.to_string());
+            self.game.failure = self.trip_run(phase).err().map(|e| e.to_string());
             el.exit();
         }
         self.last = std::time::Instant::now();
@@ -788,14 +735,14 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => {
-                if self.replay.is_some() { self.failure = Some("road benchmark closed before completion".into()); }
+                if self.game.replay.is_some() { self.game.failure = Some("road benchmark closed before completion".into()); }
                 el.exit();
             }
             WindowEvent::Focused(false) => { self.keys.clear(); self.grab(false); }
-            WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } if self.replay.is_some() => {}
+            WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } if self.game.replay.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 if !self.grabbed && state == ElementState::Pressed { self.grab(true); }
-                if self.grabbed && !self.body.fly {
+                if self.grabbed && !self.game.body.fly {
                     self.hand_button(button, state);
                 }
             }
@@ -815,31 +762,31 @@ impl ApplicationHandler for App {
                             match c {
                                 KeyCode::Escape => self.grab(false),
                                 KeyCode::KeyF => {
-                                    if let Some(m) = &mut self.magic { m.cast.queue(casting::Edge::Cancel); }
+                                    if let Some(m) = &mut self.game.magic { m.cast.queue(casting::Edge::Cancel); }
                                     self.slash_gesture = Default::default();
-                                    self.body.fly = !self.body.fly;
-                                    if !self.body.fly {
-                                        if let Some(m) = &mut self.magic { m.cast.blade_in_right_guard(); }
+                                    self.game.body.fly = !self.game.body.fly;
+                                    if !self.game.body.fly {
+                                        if let Some(m) = &mut self.game.magic { m.cast.blade_in_right_guard(); }
                                         // Debug flight can cross solid scenery while weapon physics is paused.
-                                        self.swing = kiln_core::swing::Swing::new();
-                                        self.swing.tune = self.tune.value.swing;
-                                        self.cut_aim = Default::default();
-                                        self.last_pose = kiln_core::swing::guard();
-                                        if let Some(a) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
-                                            a.enter(&self.ground, &self.body, &self.cam);
+                                        self.game.swing = kiln_core::swing::Swing::new();
+                                        self.game.swing.tune = self.game.tune.value.swing;
+                                        self.game.cut_aim = Default::default();
+                                        self.game.last_pose = kiln_core::swing::guard();
+                                        if let Some(a) = self.game.avatar.as_mut().filter(|_| self.game.bandit.is_none()) {
+                                            a.enter(&self.game.ground, &self.game.body, &self.game.cam);
                                         }
-                                        if let Some(b) = &mut self.bandit {
+                                        if let Some(b) = &mut self.game.bandit {
                                             b.carry = Default::default();
-                                            let eye = to_local(b.rd.origin, self.body.eye(1.0));
-                                            let basis = sword::view_basis(self.cam.yaw, self.cam.pitch);
-                                            b.sword.teleport(&mut b.rd, sword::place(eye, basis, self.last_pose));
+                                            let eye = to_local(b.rd.origin, self.game.body.eye(1.0));
+                                            let basis = sword::view_basis(self.game.cam.yaw, self.game.cam.pitch);
+                                            b.sword.teleport(&mut b.rd, sword::place(eye, basis, self.game.last_pose));
                                         }
                                     }
                                 }
-                                KeyCode::KeyV => self.body.third = !self.body.third,
-                                KeyCode::Space => self.jump_queued = true,
+                                KeyCode::KeyV => self.game.body.third = !self.game.body.third,
+                                KeyCode::Space => self.game.jump_queued = true,
                                 KeyCode::KeyE | KeyCode::KeyI | KeyCode::F5 | KeyCode::F9 => self.visit_key(c),
-                                KeyCode::KeyR => self.reset_queued = true,
+                                KeyCode::KeyR => self.game.reset_queued = true,
                                 _ => {}
                             }
                             self.keys.insert(c);
@@ -851,26 +798,26 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = std::time::Instant::now();
-                let timing = self.replay.is_some();
+                let timing = self.game.replay.is_some();
                 let stamp = || timing.then(std::time::Instant::now);
                 let dt = (now - self.last).as_secs_f32().min(0.1);
                 self.last = now;
                 if self.frames > 0 {
-                    if let (Some(stream), Some(s)) = (&mut self.stream, &mut self.state) {
-                        let p = self.body.cur;
+                    if let (Some(stream), Some(s)) = (&mut self.game.stream, &mut self.state) {
+                        let p = self.game.body.cur;
                         let pos = glam::Vec2::new(p.x,p.z);
-                        match stream.update(&mut s.gpu, &mut self.ground, pos, glam::Vec2::new(p.vx,p.vz)) {
-                            Ok(Some(event)) => if let Some(r) = &mut self.replay {
+                        match stream.update(&mut s.gpu, &mut self.game.ground, pos, glam::Vec2::new(p.vx,p.vz)) {
+                            Ok(Some(event)) => if let Some(r) = &mut self.game.replay {
                                 r.integration(event.tile.centre, event.prepare, event.publish, event.upload);
                             },
                             Ok(None) => {}
-                            Err(e) => { self.failure = Some(e); el.exit(); return; }
+                            Err(e) => { self.game.failure = Some(e); el.exit(); return; }
                         }
                     }
                 }
                 self.update(dt);
                 if let Some(hud) = &mut self.hud { hud.advance(dt); }
-                if self.failure.is_some() { el.exit(); return; }
+                if self.game.failure.is_some() { el.exit(); return; }
                 let Some(s) = &self.state else { return };
                 let acquire = stamp();
                 let frame = match s.surface.get_current_texture() {
@@ -879,44 +826,44 @@ impl ApplicationHandler for App {
                 };
                 let acquired = stamp();
                 let view = frame.texture.create_view(&Default::default());
-                if let Some(b) = &self.bandit {
-                    let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
+                if let Some(b) = &self.game.bandit {
+                    let alpha = if self.game.body.fly { 1.0 } else { self.game.body.acc / DT };
                     if let Some(f) = &b.fight { f.draw(&b.rd, &s.gpu, &b.sword_mesh, alpha); }
                     let pose = b.rd.bone_world(&b.ch, alpha);
                     let model = b.rd.model();
                     for (pi, id) in b.ids.iter().enumerate() {
                         s.gpu.update_dynamic(*id, &b.ch.skin(pi, &pose), model);
                     }
-                    let drawn = fight::you_drawn(b, &self.body, &self.cut_aim, self.cam.yaw, self.cam.pitch, alpha, !self.body.fly);
+                    let drawn = fight::you_drawn(b, &self.game.body, &self.game.cut_aim, self.game.cam.yaw, self.game.cam.pitch, alpha, !self.game.body.fly);
                     let (g, q) = drawn.as_ref().map_or_else(|| b.sword.pose(&b.rd, alpha), |d| d.sword);
                     let sm = sword::mesh_model(model, g, q);
-                    if let Some(m) = &self.magic { live_magic::present(&s.gpu, &m.cast, b, drawn.as_ref(), alpha); }
+                    if let Some(m) = &self.game.magic { live_magic::present(&s.gpu, &m.cast, b, drawn.as_ref(), alpha); }
                     for (k, id) in b.sword_ids.iter().enumerate() {
-                        s.gpu.set_dynamic_visible(*id, self.magic.as_ref().is_none_or(|m| m.cast.has_sword()));
+                        s.gpu.set_dynamic_visible(*id, self.game.magic.as_ref().is_none_or(|m| m.cast.has_sword()));
                         s.gpu.update_dynamic(*id, &b.sword_mesh.parts[k].0, sm);
                     }
                     if let (Some(player), Some(fight::YouDrawn { pose, feet, yaw, .. })) = (&b.player, drawn) {
-                        if !self.body.third && !self.body.fly && fight::you_fell(b).is_none() {
-                            self.cam.pos = player.clear_collar(self.cam.pos, self.cam.yaw, &pose, feet, yaw);
+                        if !self.game.body.third && !self.game.body.fly && fight::you_fell(b).is_none() {
+                            self.game.cam.pos = player.clear_collar(self.game.cam.pos, self.game.cam.yaw, &pose, feet, yaw);
                         }
-                        player.draw(&s.gpu, &pose, feet, yaw, !self.body.third, self.body.fly);
+                        player.draw(&s.gpu, &pose, feet, yaw, !self.game.body.third, self.game.body.fly);
                     }
                 }
-                if let Some(avatar) = self.avatar.as_mut().filter(|_| self.bandit.is_none()) {
-                    let alpha = if self.body.fly { 1.0 } else { self.body.acc / DT };
-                    avatar.draw_with_cast(&s.gpu, &self.ground, &self.body, &mut self.cam, &self.cut_aim, alpha, self.magic.as_ref().map(|m| &m.cast));
+                if let Some(avatar) = self.game.avatar.as_mut().filter(|_| self.game.bandit.is_none()) {
+                    let alpha = if self.game.body.fly { 1.0 } else { self.game.body.acc / DT };
+                    avatar.draw_with_cast(&s.gpu, &self.game.ground, &self.game.body, &mut self.game.cam, &self.game.cut_aim, alpha, self.game.magic.as_ref().map(|m| &m.cast));
                 }
-                if let Some(r) = &self.resident {
-                    r.draw(&s.gpu, self.body.acc / DT);
+                if let Some(r) = &self.game.resident {
+                    r.draw(&s.gpu, self.game.body.acc / DT);
                     if let Some((time, hud)) = r.clock().zip(self.hud.as_mut()) { hud.clock(time); }
                 }
                 // Grass bends around your feet, his feet and his body (render space, metres).
                 {
                     let mut push = Vec::with_capacity(4);
-                    if !self.body.fly {
-                        push.push(self.body.feet(if self.body.fly { 1.0 } else { self.body.acc / DT }).extend(0.4));
+                    if !self.game.body.fly {
+                        push.push(self.game.body.feet(if self.game.body.fly { 1.0 } else { self.game.body.acc / DT }).extend(0.4));
                     }
-                    if let Some(b) = &self.bandit {
+                    if let Some(b) = &self.game.bandit {
                         let o = b.rd.origin;
                         let at = |l: kiln_core::m::V3| o + Vec3::new(l.x, l.z, -l.y);
                         for (i, n) in b.rd.names.iter().enumerate() {
@@ -933,37 +880,37 @@ impl ApplicationHandler for App {
                     push.truncate(4);
                     s.gpu.set_pushers(&push);
                 }
-                let cam = Camera { pos: self.cam.pos, yaw: self.cam.yaw + self.kick.0, pitch: self.cam.pitch + self.kick.1, fov_y: self.cam.fov_y };
+                let cam = Camera { pos: self.game.cam.pos, yaw: self.game.cam.yaw + self.game.kick.0, pitch: self.game.cam.pitch + self.game.kick.1, fov_y: self.game.cam.fov_y };
                 s.gpu.render(&view, &s.depth, &cam, s.config.width as f32 / s.config.height as f32);
-                if let (Some(hud), Some(f)) = (&mut self.hud, self.bandit.as_ref().and_then(|b| b.fight.as_ref())) {
-                    let (you, him) = (self.body.feet(1.0), f.foe.walker.feet(1.0));
+                if let (Some(hud), Some(f)) = (&mut self.hud, self.game.bandit.as_ref().and_then(|b| b.fight.as_ref())) {
+                    let (you, him) = (self.game.body.feet(1.0), f.foe.walker.feet(1.0));
                     let engaged = (you - him).with_y(0.0).length() < 6.0 || f.over.is_some();
                     hud.bars.update(f.you.fraction(), f.foe.health.fraction(), engaged, dt);
                 }
                 if let Some(hud) = &mut self.hud {
-                    hud.panel = self.magic.as_ref().map(|m| m.book.rects(s.config.width as f32, s.config.height as f32)).unwrap_or_default();
+                    hud.panel = self.game.magic.as_ref().map(|m| m.book.rects(s.config.width as f32, s.config.height as f32)).unwrap_or_default();
                     hud.draw(&s.gpu.device, &s.gpu.queue, &view, s.config.width, s.config.height);
                 }
                 let rendered = stamp();
                 frame.present();
                 let end = stamp();
-                if self.frames == 0 && self.replay.is_some() {
+                if self.frames == 0 && self.game.replay.is_some() {
                     println!("kiln: first present in {:.3} s", self.started.elapsed().as_secs_f64());
                     s.gpu.begin_travel_profile();
                 }
-                if let Some(r) = &mut self.replay {
+                if let Some(r) = &mut self.game.replay {
                     let times = road_crossing::PresentTimes {
                         redraw: now, acquire: acquire.unwrap(), acquired: acquired.unwrap(),
                         rendered: rendered.unwrap(), end: end.unwrap(),
-                        tiles: self.stream.as_ref().map_or(0, |st| st.resident().len()),
+                        tiles: self.game.stream.as_ref().map_or(0, |st| st.resident().len()),
                     };
                     if r.presented(times, s.gpu.resident_bytes()) {
-                        self.failure = r.report().err();
+                        self.game.failure = r.report().err();
                         s.gpu.finish_travel_profile();
                         println!("kiln: resident scene resources {:.1} MiB", s.gpu.resident_bytes() as f64 / 1048576.0);
                         if let Some(path) = &self.shot_path {
                             if let Err(e) = s.gpu.screenshot(&r.capture_view(), s.config.width, s.config.height, std::path::Path::new(path)) {
-                                self.failure = Some(e.to_string());
+                                self.game.failure = Some(e.to_string());
                             }
                         }
                         el.exit();
@@ -973,17 +920,17 @@ impl ApplicationHandler for App {
                 self.fps_frames += 1;
                 self.fps_t += dt;
                 if self.fps_t > 0.5 {
-                    let p = self.body.cur;
-                    let mode = if self.body.fly { "fly" } else if self.body.third { "walk, 3rd person" } else { "walk" };
-                    let hands = if self.magic.is_some() { "RMB: guard / left spell  1: sword  2: left spell  3: dual spells  M: spellmaker" } else { "RMB: hold to block" };
-                    let interactions = if self.files.is_some() { "  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit" } else { "" };
+                    let p = self.game.body.cur;
+                    let mode = if self.game.body.fly { "fly" } else if self.game.body.third { "walk, 3rd person" } else { "walk" };
+                    let hands = if self.game.magic.is_some() { "RMB: guard / left spell  1: sword  2: left spell  3: dual spells  M: spellmaker" } else { "RMB: hold to block" };
+                    let interactions = if self.game.files.is_some() { "  E: activate/shove  I: inventory  Shift+E: hit  F5/F9: save/load  R: reset bandit" } else { "" };
                     s.window.set_title(&format!("Kiln | {:.0} fps | {mode} | {:.1} {:.1} {:.1} | stamina {:.0} | LMB: flick left/right/down to slash, jump + tap to slash down, strafe to cut, advance to thrust, hold for overhead  MMB: jab  {hands}  WASD  Shift: sprint  Space: jump  V: camera  F: fly{interactions}  Esc: free mouse", self.fps_frames as f32 / self.fps_t, p.x, p.y, p.z, p.stamina));
                     self.fps_frames = 0;
                     self.fps_t = 0.0;
                 }
                 if self.max_frames.is_some_and(|n| self.frames >= n) {
-                    if self.replay.is_some() {
-                        self.failure = Some("frame limit truncated the road benchmark".into());
+                    if self.game.replay.is_some() {
+                        self.game.failure = Some("frame limit truncated the road benchmark".into());
                     } else if let Some(path) = &self.shot_path {
                         let (w, h) = (s.config.width, s.config.height);
                         let bars = self.hud.as_ref().map(|hud| hud.rects(w as f32, h as f32)).unwrap_or_default();
@@ -995,11 +942,11 @@ impl ApplicationHandler for App {
                         };
                         match written {
                             Ok(()) => println!("kiln: playable view written to {path}"),
-                            Err(e) => self.failure = Some(e.to_string()),
+                            Err(e) => self.game.failure = Some(e.to_string()),
                         }
                     }
-                    if let Some(f) = self.bandit.as_ref().and_then(|b| b.fight.as_ref()) {
-                        let (you, him) = (self.body.feet(1.0), f.foe.walker.feet(1.0));
+                    if let Some(f) = self.game.bandit.as_ref().and_then(|b| b.fight.as_ref()) {
+                        let (you, him) = (self.game.body.feet(1.0), f.foe.walker.feet(1.0));
                         println!("kiln: the bandit is {:.2} m away ({:?}), health you {:.0}, him {:.0}", (you - him).with_y(0.0).length(), f.foe.brain.plan, f.you.hp, f.foe.health.hp);
                     }
                     println!("kiln: window ran {} frames, exiting", self.frames);
@@ -1011,18 +958,18 @@ impl ApplicationHandler for App {
     }
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: winit::event::DeviceId, ev: DeviceEvent) {
-        if self.replay.is_some() { return; }
+        if self.game.replay.is_some() { return; }
         if let DeviceEvent::MouseMotion { delta } = ev {
-            if self.grabbed && !self.magic.as_ref().is_some_and(|m| m.book.open) {
-                if !self.body.fly {
+            if self.grabbed && !self.game.magic.as_ref().is_some_and(|m| m.book.open) {
+                if !self.game.body.fly {
                     let ms = self.input_epoch.elapsed().as_millis() as u64;
                     if let Some(side) = self.slash_gesture.motion(ms, delta.0 as f32, delta.1 as f32) {
-                        if let Some(m) = &mut self.magic { m.cast.queue(casting::Edge::Flick(side)); }
-                        else { self.swing.primary_flick(side, self.last_pose); }
+                        if let Some(m) = &mut self.game.magic { m.cast.queue(casting::Edge::Flick(side)); }
+                        else { self.game.swing.primary_flick(side, self.game.last_pose); }
                     }
                 }
-                self.cam.yaw -= delta.0 as f32 * 0.0022;
-                self.cam.pitch = (self.cam.pitch - delta.1 as f32 * 0.0022).clamp(-1.5, 1.5);
+                self.game.cam.yaw -= delta.0 as f32 * 0.0022;
+                self.game.cam.pitch = (self.game.cam.pitch - delta.1 as f32 * 0.0022).clamp(-1.5, 1.5);
             }
         }
     }
