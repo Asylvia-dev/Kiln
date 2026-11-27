@@ -32,6 +32,7 @@ pub struct Record<T> {
     /// Old Creation Kit compiled script blocks and fields xEdit identifies as opaque.
     pub legacy: Vec<(Tag, Vec<u8>)>,
     pub unlisted: Vec<(Tag, Vec<u8>)>,
+    pub issues: Vec<String>,
 }
 impl<T> Deref for Record<T> {
     type Target = T;
@@ -287,9 +288,18 @@ struct Source<'a> {
     record: &'a MergedRecord,
     clamped: Vec<(u32, u32)>,
     unlisted: Vec<(Tag, Vec<u8>)>,
+    seen: BTreeSet<(Tag, &'static str, usize, usize)>,
+    issues: Vec<String>,
 }
 
 impl Source<'_> {
+    fn scalar(&mut self, tag: Tag, scope: &'static str, group: usize, child: usize) {
+        if !self.seen.insert((tag, scope, group, child)) {
+            self.issues
+                .push(format!("repeated {} in {scope} {group}/{child}", latin1(&tag)));
+        }
+    }
+
     fn link(&mut self, raw: u32) -> R<Link> {
         let link = self.index.resolve(self.record, raw)?.map(|f| f.global);
         if let Some(global) = link {
@@ -359,10 +369,28 @@ impl<'a> QuestReader<'a> {
             record: rec,
             clamped: Vec::new(),
             unlisted: Vec::new(),
+            seen: BTreeSet::new(),
+            issues: Vec::new(),
         };
         let mut i = 0;
         while i < fields.len() {
             let (tag, b) = fields[i];
+            let scalar = match &rec.header.tag {
+                b"DIAL" => matches!(
+                    &tag,
+                    b"FULL" | b"PNAM" | b"BNAM" | b"QNAM" | b"DATA" | b"SNAM" | b"TIFC"
+                ),
+                b"DLBR" => matches!(&tag, b"QNAM" | b"TNAM" | b"DNAM" | b"SNAM"),
+                b"QUST" => matches!(&tag, b"FULL" | b"DNAM" | b"ENAM" | b"FLTR" | b"ANAM"),
+                b"INFO" => matches!(
+                    &tag,
+                    b"TPIC" | b"PNAM" | b"DNAM" | b"TWAT" | b"ANAM" | b"ONAM" | b"ENAM" | b"CNAM" | b"RNAM" | b"DATA"
+                ),
+                _ => false,
+            };
+            if scalar || matches!(&tag, b"EDID" | b"VMAD") {
+                source.scalar(tag, "record", 0, 0);
+            }
             match &tag {
                 b"EDID" => result.editor_id = latin1(b),
                 b"VMAD" => result.scripts = Some(self.index.vmad(rec, b)?),
@@ -384,6 +412,7 @@ impl<'a> QuestReader<'a> {
             }
             i += 1;
         }
+        result.issues = source.issues;
         result.unlisted = source.unlisted;
         result.clamped_links = source.clamped;
         Ok(result)
@@ -425,6 +454,9 @@ impl<'a> QuestReader<'a> {
 
     pub fn info(&self, id: u32) -> R<Record<Info>> {
         let mut info = self.record(id, b"INFO", |source, t: &mut Info, f| {
+            if matches!(&f.tag, b"NAM1" | b"NAM2" | b"NAM3" | b"SNAM" | b"LNAM") {
+                source.scalar(f.tag, "response", t.responses.len(), 0);
+            }
             let mut link = || source.link(f.number()?);
             match &f.tag {
                 b"TPIC" => t.explicit_topic = link()?,
@@ -522,6 +554,38 @@ impl<'a> QuestReader<'a> {
         let mut scope = Scope::Dialogue;
         let result = self.record(id, b"QUST", |source, q: &mut Quest, f| {
             if scope == Scope::Alias {
+                if matches!(
+                    &f.tag,
+                    b"ALID"
+                        | b"FNAM"
+                        | b"ALFR"
+                        | b"ALUA"
+                        | b"ALFL"
+                        | b"ALEQ"
+                        | b"ALCO"
+                        | b"ALRT"
+                        | b"KNAM"
+                        | b"VTCK"
+                        | b"ALDN"
+                        | b"SPOR"
+                        | b"OCOR"
+                        | b"GWOR"
+                        | b"ECOR"
+                        | b"ALFI"
+                        | b"ALFA"
+                        | b"ALEA"
+                        | b"ALNA"
+                        | b"ALCA"
+                        | b"ALCL"
+                        | b"ALNT"
+                        | b"ALFE"
+                        | b"ALFD"
+                        | b"COCT"
+                        | b"KSIZ"
+                        | b"KWDA"
+                ) {
+                    source.scalar(f.tag, "alias", q.aliases.len(), 0);
+                }
                 let alias = q.aliases.last_mut().ok_or("missing alias")?;
                 match &f.tag {
                     b"ALED" => {
@@ -532,6 +596,11 @@ impl<'a> QuestReader<'a> {
                     _ => alias.fields.extend(self.alias_field(source, f)?),
                 }
                 return Ok(());
+            }
+            if scope == Scope::Objective && matches!(&f.tag, b"FNAM" | b"NNAM") {
+                source.scalar(f.tag, "objective", q.objectives.len(), 0);
+            } else if f.tag == *b"NNAM" {
+                source.scalar(f.tag, "record", 0, 0);
             }
             match &f.tag {
                 b"FULL" => q.name = self.text(source.record, Table::Strings, f.b)?,
@@ -563,6 +632,12 @@ impl<'a> QuestReader<'a> {
                     ..Default::default()
                 }),
                 b"CNAM" | b"NAM0" if scope == Scope::Stage => {
+                    source.scalar(
+                        f.tag,
+                        "log",
+                        q.stages.len(),
+                        q.stages.last().map_or(0, |s| s.logs.len()),
+                    );
                     let log = q
                         .stages
                         .last_mut()
@@ -740,6 +815,9 @@ impl<'a> QuestReader<'a> {
                     completion = false;
                 }
             } else if in_phase {
+                if matches!(&f.tag, b"NAM0" | b"WNAM") {
+                    source.scalar(f.tag, "phase", s.phases.len(), 0);
+                }
                 let p = s.phases.last_mut().unwrap();
                 match &f.tag {
                     b"NAM0" => p.name = Some(latin1(f.b)),
@@ -784,6 +862,25 @@ impl<'a> QuestReader<'a> {
                     in_action = true;
                 }
             } else if in_action {
+                if matches!(
+                    &f.tag,
+                    b"NAM0"
+                        | b"ALID"
+                        | b"LNAM"
+                        | b"INAM"
+                        | b"FNAM"
+                        | b"SNAM"
+                        | b"ENAM"
+                        | b"DATA"
+                        | b"HTID"
+                        | b"DMAX"
+                        | b"DMIN"
+                        | b"DEMO"
+                        | b"DEVA"
+                ) {
+                    let timer = f.tag == *b"SNAM" && s.actions.last().unwrap().end.is_some();
+                    source.scalar(f.tag, "action", s.actions.len(), usize::from(timer));
+                }
                 let a = s.actions.last_mut().unwrap();
                 match &f.tag {
                     b"NAM0" => a.name = Some(latin1(f.b)),
@@ -805,6 +902,11 @@ impl<'a> QuestReader<'a> {
                     _ => source.unlisted.push((f.tag, f.b.to_vec())),
                 }
             } else {
+                if matches!(&f.tag, b"FNAM" | b"PNAM" | b"INAM") {
+                    source.scalar(f.tag, "record", 0, 0);
+                } else if matches!(&f.tag, b"LNAM" | b"DNAM") {
+                    source.scalar(f.tag, "actor", s.actors.len(), 0);
+                }
                 match &f.tag {
                     b"FNAM" => s.flags = f.number()?,
                     b"ALID" => s.actors.push(Actor {

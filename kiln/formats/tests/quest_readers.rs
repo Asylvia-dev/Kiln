@@ -335,3 +335,36 @@ fn action_timer_uses_snam_after_end_phase_even_without_start_phase() {
         }
     });
 }
+
+#[test]
+fn repeated_scalars_are_reported_without_merging_distinct_scopes() {
+    use profile::field;
+    let mut fields = Vec::new();
+    for n in 0..2 {
+        for (tag, bytes) in [
+            (b"EDID", &[b'Q', 0][..]),
+            (b"FULL", b"Quest"),
+            (b"DNAM", &[0; 12]),
+            (b"VMAD", &[5, 0, 2, 0, 0, 0]),
+        ] {
+            fields.extend(field(tag, bytes));
+        }
+        fields.extend(field(b"INDX", &[n, 0, 0, 0]));
+        fields.extend(field(b"QSDT", &[0]));
+        fields.extend(field(b"CNAM", b"log"));
+    }
+    with_reader(b"QUST", &fields, |r| {
+        let q = r.quest(0x800).unwrap();
+        for tag in ["EDID", "FULL", "DNAM", "VMAD"] {
+            assert!(q.issues.iter().any(|s| s.contains(tag)));
+        }
+        assert!(!q.issues.iter().any(|s| s.contains("CNAM")));
+    });
+    let mut fields = field(b"DATA", &[1, 0, 0, 0]);
+    fields.extend(field(b"DATA", &[2, 0, 0, 0]));
+    with_reader(b"DIAL", &fields, |r| {
+        let t = r.topic(0x800).unwrap();
+        assert_eq!(t.flags, 2);
+        assert!(t.issues.iter().any(|s| s.contains("DATA")));
+    });
+}

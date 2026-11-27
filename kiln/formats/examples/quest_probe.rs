@@ -45,6 +45,9 @@ impl Links {
         println!("ISSUE {:08X} {reason}", self.source);
     }
     fn record<T>(&mut self, record: &Record<T>) {
+        for issue in &record.issues {
+            self.issue(issue);
+        }
         for (tag, b) in &record.unlisted {
             self.issue(format_args!("unlisted {} ({} bytes)", latin1(tag), b.len()));
         }
