@@ -1,4 +1,4 @@
-//! Bounded, headless collision audit over the installed the active load order Tamriel LAND records.
+//! Bounded, headless collision audit over the winning Tamriel LAND records.
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::Path;
@@ -71,7 +71,7 @@ fn sample(files: &WorldFiles, ground: &Collision, (x, y): Cell) -> Result<CellSa
         let expected = units * UNIT_M;
         if !expected.is_finite() || (actual - expected).abs() > SEAM_LIMIT {
             return Err(format!(
-                "vertex {i}: collision {actual:.5} m, the active load order {expected:.5} m"
+                "vertex {i}: collision {actual:.5} m, source LAND {expected:.5} m"
             ));
         }
     }
@@ -226,7 +226,7 @@ pub(crate) fn run(data: &Path, selected: Option<Cell>) -> Result<(), Box<dyn Err
                 }
                 region_seams += 1;
                 if gap > SEAM_LIMIT {
-                    // Both cells passed the independent comparison with every the active load order vertex.
+                    // Both cells passed the independent comparison with every vertex in the winning LAND.
                     authored_gaps
                         .push(format!("LAND seam {cell:?} -> {neighbor:?} gap {gap:.5} m"));
                 }
@@ -242,7 +242,7 @@ pub(crate) fn run(data: &Path, selected: Option<Cell>) -> Result<(), Box<dyn Err
             cells.len(), authored_gaps.len(), problems.len());
         if selected.is_some() {
             for detail in authored_gaps {
-                println!("  the active load order {detail}");
+                println!("  source {detail}");
             }
         }
         for problem in problems

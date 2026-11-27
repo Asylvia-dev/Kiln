@@ -2007,7 +2007,7 @@ fn distant(ld: &mut Loader, active: &WorldFiles, centre: (i32, i32), cutout: Opt
         }
         by += 4;
     }
-    let mut stands = tree::Stands::new(&tree_refs);
+    let mut stands = tree::Stands::new(&tree_refs, ix);
     let (landmarks, scenery, districts) = settlement_landmarks(ld, files, &mut stands, loaded)?;
     let matched_trees = stands.upload(ld, files);
     let mut districts = districts;
