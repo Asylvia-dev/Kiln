@@ -76,6 +76,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trips_identify_each_missing_feature() {
+        let p = Profile::new();
+        let game = walking_game(&p);
+        assert!(game.trip_magic().err().unwrap().contains("spellcasting"));
+        assert!(game.trip_resident().err().unwrap().contains("Riverwood resident"));
+    }
+
     fn walk(game: &mut crate::Game) {
         let start = game.body.feet(1.);
         for _ in 0..8 {
