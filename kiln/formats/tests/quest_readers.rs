@@ -605,3 +605,36 @@ fn alias_fill_and_runtime_attachments_are_scoped_to_the_quest_and_alias() {
         assert!(item.ownership.is_some());
     });
 }
+
+#[test]
+fn skyrim_condition_target_and_parameter_selectors_are_independent() {
+    use kiln_formats::esm::condition::{flags, Argument, Condition, RunOn};
+    let (_p, ix) = override_index(b"INFO");
+    let rec = ix.get(0x800).unwrap();
+    let mut bytes = [0; 32];
+    bytes[8..10].copy_from_slice(&161u16.to_le_bytes()); // GetIsCurrentPackage
+    bytes[12..16].copy_from_slice(&0x01000802u32.to_le_bytes());
+    bytes[24..28].copy_from_slice(&0x01000801u32.to_le_bytes());
+    bytes[28..32].copy_from_slice(&0x34u32.to_le_bytes());
+    for (code, expected) in [
+        (2, RunOn::Reference(Some(0x02000801))),
+        (4, RunOn::LinkedReference),
+        (5, RunOn::QuestAlias(0x34)),
+        (6, RunOn::PackageData(0x34)),
+        (7, RunOn::EventData(0x34)),
+    ] {
+        bytes[20] = code;
+        for (flag, arg) in [
+            (0, Argument::Form(Some(0x02000802))),
+            (flags::USE_ALIASES, Argument::Alias(0x01000802)),
+        ] {
+            bytes[0] = flag;
+            let (Condition::Known(c), _) = ix.condition(rec, &[(*b"CTDA", &bytes)]).unwrap() else {
+                panic!("known Skyrim CTDA")
+            };
+            assert_eq!(c.raw_reference, 0x01000801);
+            assert_eq!(c.run_on, expected);
+            assert_eq!(c.parameters[0].value, arg);
+        }
+    }
+}

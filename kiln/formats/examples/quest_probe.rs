@@ -86,7 +86,7 @@ impl Links {
         if let Comparison::Global(link) = c.comparison {
             self.raw(c.raw_comparison, link);
         }
-        if let RunOn::Reference(link) | RunOn::LinkedReference(link) = c.run_on {
+        if let RunOn::Reference(link) = c.run_on {
             self.raw(c.raw_reference, link);
         }
         for p in &c.parameters {

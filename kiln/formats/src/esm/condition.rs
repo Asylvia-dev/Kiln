@@ -123,7 +123,7 @@ pub enum RunOn {
     Target,
     Reference(Option<u32>),
     CombatTarget,
-    LinkedReference(Option<u32>),
+    LinkedReference,
     QuestAlias(i32),
     PackageData(i32),
     EventData(i32),
@@ -630,6 +630,11 @@ impl MergedIndex {
             signature(function).ok_or_else(|| ReaderError(format!("unknown CTDA function {function}")))?;
         let parameter = |mut kind, raw| -> Result<Parameter, ReaderError> {
             if matches!(kind, Kind::ObjectReference | Kind::Actor | Kind::Package) {
+                // TES5 uses the ordinary alias override even for GetIsCurrentPackage.
+                // The [INFO:00020D3C] exception is in the FO4 definitions. In Skyrim.esm
+                // 00020D3C is a RoadChunkS04 REFR and contains no CTDA.
+                // https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbDefinitionsTES5.pas#L701-L722
+                // https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbDefinitionsFO4.pas#L833-L845
                 if flags & flags::USE_ALIASES != 0 {
                     kind = Kind::Alias;
                 } else if flags & flags::USE_PACKAGE_DATA != 0 {
@@ -700,12 +705,18 @@ impl MergedIndex {
         let run_on_code = word(20);
         let raw_reference = word(24);
         let argument3 = word(28) as i32;
+        // The reference union is a FormID only for run-on 2. Run-ons 5..7
+        // select their index or event member with the following word. E.g.,
+        // Skyrim.esm MQ203 uses arg3 0x34 (Esbern); PACK 00108E85 uses input
+        // 0x11 (Player); INFO 000358AE uses event member 0x3152 (Actor 1).
+        // https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbDefinitionsCommon.pas#L6083-L6100
+        // https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbDefinitionsTES5.pas#L3997-L4023
         let run_on = match run_on_code {
             0 => RunOn::Subject,
             1 => RunOn::Target,
             2 => RunOn::Reference(link(raw_reference)?),
             3 => RunOn::CombatTarget,
-            4 => RunOn::LinkedReference(link(raw_reference)?),
+            4 => RunOn::LinkedReference,
             5 => RunOn::QuestAlias(argument3),
             6 => RunOn::PackageData(argument3),
             7 => RunOn::EventData(argument3),
