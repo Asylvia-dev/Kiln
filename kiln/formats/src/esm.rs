@@ -2,6 +2,7 @@
 //! Plus an index of what the engine needs: base-object models, worldspaces, exterior cells,
 //! references, terrain.
 
+pub mod actor;
 pub mod condition;
 pub mod interior;
 pub mod lights;

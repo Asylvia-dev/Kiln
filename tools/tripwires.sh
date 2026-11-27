@@ -35,13 +35,20 @@ extra=$(deps kiln/core/Cargo.toml | grep -vxF libm)
 hits=$(grep -rnE '\.(sin|cos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|exp|exp2|ln|log|log2|log10|powf|powi|sqrt|cbrt|hypot|sin_cos)\(|Instant|SystemTime|thread_rng|getrandom' kiln/core/src --include='*.rs' | grep -vE '^[^:]+:[0-9]+:\s*//')
 [ -n "$hits" ] && trip "kiln/core uses std float maths, a clock or OS randomness (use libm and the seeded rng): $hits"
 
-# 7. Layers point inward: formats knows nothing of the sim or the app; core knows nothing of either.
-bad=$(deps kiln/formats/Cargo.toml | grep -E '^(kiln-core|kiln-app|wgpu|winit)$')
+# 7. Layers point inward: formats knows nothing of the sim, the scripts or the app; core knows nothing of
+# any of them; script knows only formats.
+bad=$(deps kiln/formats/Cargo.toml | grep -E '^(kiln-core|kiln-script|kiln-app|wgpu|winit)$')
 [ -n "$bad" ] && trip "kiln/formats depends on $bad"
+extra=$(deps kiln/script/Cargo.toml | grep -vxF kiln-formats)
+[ -n "$extra" ] && trip "kiln/script depends on more than kiln-formats: $extra"
+# Scripts decide what happens in the world, so they stay as repeatable as the sim: no clocks, no OS
+# randomness, no std float maths, and no hashed collections, whose order differs from run to run.
+hits=$(grep -rnE '\.(sin|cos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|exp|exp2|ln|log|log2|log10|powf|powi|sqrt|cbrt|hypot|sin_cos)\(|Instant|SystemTime|thread_rng|getrandom|HashMap|HashSet' kiln/script/src --include='*.rs' | grep -vE '^[^:]+:[0-9]+:\s*//')
+[ -n "$hits" ] && trip "kiln/script uses a clock, OS randomness, std float maths or a hashed collection (use BTreeMap): $hits"
 
 # 8. Every dependency is a choice on record. Adding one means a docs/DECISIONS.md entry and a line here.
-ALLOWED="libm lz4_flex miniz_oxide bytemuck glam png pollster wgpu winit kiln-core kiln-formats"
-for f in kiln/core/Cargo.toml kiln/formats/Cargo.toml kiln/app/Cargo.toml kiln/tools/*/Cargo.toml; do
+ALLOWED="libm lz4_flex miniz_oxide bytemuck glam png pollster wgpu winit kiln-core kiln-formats kiln-script"
+for f in kiln/core/Cargo.toml kiln/formats/Cargo.toml kiln/script/Cargo.toml kiln/app/Cargo.toml kiln/tools/*/Cargo.toml; do
   [ -f "$f" ] || continue
   for d in $(deps "$f"); do
     case " $ALLOWED " in *" $d "*) ;; *) trip "$f adds $d: record why in docs/DECISIONS.md, then allow it in tools/tripwires.sh" ;; esac

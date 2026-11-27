@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — The script interpreter is its own crate, between the readers and the game
+
+`kiln-script` depends on `kiln-formats` and nothing else. It can't live in `core`, which may not know the install's file formats, and it shouldn't live in `app`, where every test would wait on the renderer's build. Engine functions reach a script through a host trait, so the interpreter is tested against a recording host and the game supplies the real one later. Scripts decide what happens in the world, so the crate is held to the sim's rule by a tripwire: no clocks, no OS randomness, no std float maths and no hashed collections.
+
 ## 2026-11-27 — Name a reference by its records, never by when it loaded
 
 One `RefId` names a character, container, door or marker for a session. A placed reference takes the session FormID the load order gives it. One made while playing takes a serial from a counter that is saved simulation state and advances only on a tick. Sorting, tie-breaks and each reference's random seed follow the id, so the order cells stream in can't change a result, and two machines agree when they run the same load order. A save writes the source game, owning plugin and local number, as it already does for places and items. The id covers every reference because quests name doors and markers and create items: of the Golden Claw's seventeen aliases ten are forced references, three are unique actors, two are made inside Arvel's inventory, one is found by type in a location and one is the location. The installed order has no record for reference 000014, the player, so the actor store adds the player itself. Not chosen: a slot handed out as actors load, which would tie results to load timing, and a hash of plugin name and number, where a collision would be a failure built into the design.

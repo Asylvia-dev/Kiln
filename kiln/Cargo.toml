@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "formats", "app"]
+members = ["core", "formats", "script", "app"]
 
 [profile.release]
 opt-level = 3

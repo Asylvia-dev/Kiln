@@ -13,6 +13,7 @@ kiln/
     dds.rs     texture headers; BC1-7 data goes to the GPU untouched
     examples/  probe (format checks vs the install), nifinfo, water
   core/      shared simulation at one TICK_HZ (60): movement (generic over any Ground), physics, combat, AI, magic, schedules
+  script/    the Papyrus interpreter for the install's compiled scripts; depends on formats only (a skeleton until the vm lane lands)
   app/       the game: world loading, collision, renderer (wgpu), window (winit), controller
              main.rs holds startup and the window App, game.rs the playable session,
              args.rs the flags, modes.rs the modes that finish before the world loads,

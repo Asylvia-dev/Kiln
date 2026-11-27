@@ -1,0 +1,9 @@
+[package]
+name = "kiln-script"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Runs the compiled Papyrus scripts of the user's own installed game. Deterministic: the engine functions a script calls come from the host."
+
+[dependencies]
+kiln-formats = { version = "0.1.0", path = "../formats" }
