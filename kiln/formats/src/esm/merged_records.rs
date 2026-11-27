@@ -5,6 +5,7 @@ use super::{
 use crate::loadorder::{Form, Header, LoadOrder};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Bounds a single record allocation, independently of how many records a plugin contains.
 const MAX_RECORD: usize = 256 * 1024 * 1024;
@@ -62,7 +63,7 @@ pub(super) fn checked_subrecords(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, E
 /// ```
 pub struct MergedIndex {
     pub(super) order: LoadOrder,
-    files: Vec<Plugin>,
+    files: Vec<Arc<Plugin>>,
     winners: HashMap<u32, MergedRecord>,
     children: HashMap<u32, Vec<u32>>,
     world_cells: HashMap<u32, Vec<u32>>,
@@ -92,7 +93,7 @@ impl MergedIndex {
                 return Err(EsmError(format!("{name}: header changed since discovery")));
             }
             merged.survey(i, &plugin);
-            files.push(plugin);
+            files.push(Arc::new(plugin));
         }
 
         // Apply winners in file order. This also makes EDID conflicts and child enumeration
@@ -230,6 +231,12 @@ impl MergedIndex {
 
     pub fn order(&self) -> &LoadOrder {
         &self.order
+    }
+
+    /// Share an active plugin's retained bytes with a single-file reader, by filename.
+    pub fn plugin(&self, name: &str) -> Option<Arc<Plugin>> {
+        let key = name.to_lowercase();
+        self.files.iter().find(|file| file.name.to_lowercase() == key).cloned()
     }
 
     /// Includes deletion tombstones and the provenance of winners whose payload failed to decode.

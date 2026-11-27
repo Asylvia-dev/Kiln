@@ -209,6 +209,22 @@ fn embry_follows_each_winning_record_and_uses_the_active_seat_asset() {
 }
 
 #[test]
+fn caller_shares_the_retained_game_master_without_reopening_it() {
+    let profile = Profile::new();
+    let original = field(b"EDID", b"original");
+    profile.plugin("Skyrim.esm", 1, &[], &record(b"GLOB", 0, 0x801, &original));
+    let index = MergedIndex::build(&profile.order("")).unwrap();
+    drop(profile);
+
+    let master = index.plugin("SKYRIM.ESM").unwrap();
+    let rec = index.get(0x801).unwrap();
+    let data = master.record_data(&rec.header).unwrap();
+    assert_eq!(data.as_ref(), original);
+    assert_eq!(data.as_ptr(), index.data(rec).unwrap().as_ptr());
+    assert!(index.plugin("Inactive.esp").is_none());
+}
+
+#[test]
 fn retained_payload_is_bounded_and_survives_replacing_the_source() {
     let profile = Profile::new();
     let original = field(b"EDID", b"original");

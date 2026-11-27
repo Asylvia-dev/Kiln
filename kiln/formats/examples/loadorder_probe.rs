@@ -371,11 +371,11 @@ fn navmesh_parity(merged: &MergedIndex, file: &kiln_formats::esm::Plugin, contri
 
 fn readers(merged: &MergedIndex) -> Result<()> {
     use kiln_formats::bsa::Archives;
-    use kiln_formats::esm::{resident, Index, Plugin};
+    use kiln_formats::esm::{resident, Index};
     let order = merged.order();
     let magic = kiln_formats::magic::MagicRecords::read_merged(merged)?;
     for (i, plugin) in order.plugins().iter().enumerate() {
-        let file = Plugin::open(&order.data_dir().join(&plugin.header.name))?;
+        let file = merged.plugin(&plugin.header.name).expect("active plugin");
         magic_parity(merged, &magic, &file, i)?;
         let meshes = navmesh_parity(merged, &file, i)?;
         if i == 0 {
@@ -423,8 +423,8 @@ fn cell_time(cells: &[BenchCell], threads: usize, read: &(dyn Fn(BenchCell) + Sy
 }
 
 fn bench_cells(merged: &MergedIndex) -> Result<()> {
-    use kiln_formats::esm::{Index, Plugin};
-    let file = Plugin::open(&merged.order().data_dir().join(GAME))?;
+    use kiln_formats::esm::Index;
+    let file = merged.plugin(GAME).ok_or("missing game master")?;
     let old = Index::build(&file)?;
     let mut candidates: Vec<_> = old.cells.iter().filter_map(|(&(world, x, y), c)| {
         (world == TAMRIEL && merged.cell_at(world, x, y)?.form == c.form).then_some(BenchCell {
