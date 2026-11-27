@@ -42,7 +42,7 @@ One file per lane, under 60 lines. `lane-rules.md` already covers how to work, s
 3. **Land:** `bash tools/swarm.sh land <lane> "<merge message>"` merges that stamped tree into `master` and proves `master` is now exactly it. The gate already ran on those bytes, so it isn't run again. The message says what the lane gives the game and ends with your co-author line.
 4. **Tell the other lanes `master` moved** only if their files are affected.
 
-Merging into `master` needs the owner's OK: either for that merge, or a standing "merge when green" for the wave.
+Merging into `master` needs the owner's OK: either for that merge, or a standing rule for the wave. When the owner's rule is "after review from a Fable agent", the pre-merge reviewer runs on Fable (`model: fable`), or the Fable coordinator reads a small diff itself; an Opus review alone doesn't satisfy it. `notes/swarm/wave.md` records the rule in force, in the owner's words.
 
 ## 5. Rules that came from what went wrong
 
