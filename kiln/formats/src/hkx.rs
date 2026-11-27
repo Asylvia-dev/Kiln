@@ -82,7 +82,7 @@ impl<'a> Pack<'a> {
         for header in table.chunks_exact(48) {
             let start = word(header, 20)?;
             let end = word(header, 44)?;
-            let section = Cur::at(bytes, start).bytes(end)?;
+            let section = Cur::at(bytes, start).entries(end, 1)?;
             let cuts = [24, 28, 32, 36, 40, 44]
                 .map(|at| u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) as usize);
             if cuts.windows(2).any(|pair| pair[0] > pair[1]) {
