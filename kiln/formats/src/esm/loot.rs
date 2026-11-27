@@ -86,6 +86,10 @@ pub enum LootKind {
         template_flags: TemplateFlags,
         /// TPLT points to NPC_ or LVLN.
         template: Link,
+        /// INAM points to a death-item LVLI. DOFT and SOFT point to OTFT.
+        death_item: Link,
+        default_outfit: Link,
+        sleep_outfit: Link,
         inventory: Vec<InventoryEntry>,
         factions: Vec<Membership>,
     },
@@ -96,7 +100,11 @@ pub enum LootKind {
     Faction(Faction),
     Global(Global),
     Placed(Placed),
-    Cell(Ownership),
+    Cell {
+        ownership: Ownership,
+        /// XEZN points to ECZN.
+        encounter_zone: Link,
+    },
     Item(Item),
 }
 
@@ -276,6 +284,9 @@ impl Fields<'_> {
             b"NPC_" => LootKind::Actor {
                 template_flags: self.template_flags()?,
                 template: self.form(b"TPLT")?,
+                death_item: self.form(b"INAM")?,
+                default_outfit: self.form(b"DOFT")?,
+                sleep_outfit: self.form(b"SOFT")?,
                 inventory: self.inventory()?,
                 factions: self.memberships()?,
             },
@@ -285,7 +296,10 @@ impl Fields<'_> {
             },
             b"FACT" => LootKind::Faction(self.faction()?),
             b"GLOB" => LootKind::Global(self.global()?),
-            b"CELL" => LootKind::Cell(self.ownership()?),
+            b"CELL" => LootKind::Cell {
+                ownership: self.ownership()?,
+                encounter_zone: self.form(b"XEZN")?,
+            },
             b"REFR" | b"ACHR" => LootKind::Placed(self.placed()?),
             b"KEYM" | b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"INGR" | b"BOOK"
             | b"SCRL" | b"SLGM" => LootKind::Item(self.item()?),

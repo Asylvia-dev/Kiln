@@ -208,6 +208,67 @@ fn groupings_keep_forms_separate_from_numbers_and_text_ids() {
     );
 }
 #[test]
+fn actor_placement_and_cell_loot_fields_use_the_winning_contributor() {
+    let link = |tag, raw: u32| field(tag, &raw.to_le_bytes());
+    let actor = [
+        link(b"INAM", RAW),
+        link(b"DOFT", RAW + 1),
+        link(b"SOFT", RAW + 2),
+    ]
+    .concat();
+    let ix = index(b"NPC_", &actor, &[]);
+    assert!(matches!(read(&ix, 0x900).unwrap().kind,
+        LootKind::Actor { death_item, default_outfit, sleep_outfit, .. }
+        if [death_item, default_outfit, sleep_outfit] == [GLOBAL, GLOBAL+1, GLOBAL+2].map(Some)));
+
+    let zone = link(b"XEZN", RAW + 1);
+    for (placed, base) in [(b"ACHR", b"NPC_"), (b"REFR", b"WEAP")] {
+        let fields = [
+            link(b"NAME", RAW),
+            zone.clone(),
+            field(b"XCNT", &(-3i32).to_le_bytes()),
+            field(b"XLCM", &2i32.to_le_bytes()),
+        ]
+        .concat();
+        let ix = index(placed, &fields, &record(base, 0, RAW, &[]));
+        let LootKind::Placed(p) = read(&ix, 0x900).unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(
+            p.base,
+            Some(PlacedBase {
+                id: GLOBAL,
+                tag: Some(*base)
+            })
+        );
+        assert_eq!(
+            (p.encounter_zone, p.stack_count, p.level_modifier),
+            (Some(GLOBAL + 1), Some(-3), Some(2))
+        );
+    }
+    let ix = index(b"REFR", &link(b"NAME", RAW), &[]);
+    assert!(matches!(read(&ix, 0x900).unwrap().kind, LootKind::Placed(p)
+        if p.base == Some(PlacedBase { id: GLOBAL, tag: None }) && p.stack_count.is_none()));
+    let ix = index(b"CELL", &zone, &[]);
+    assert!(
+        matches!(read(&ix, 0x900).unwrap().kind, LootKind::Cell { encounter_zone, .. } if encounter_zone == Some(GLOBAL+1))
+    );
+
+    let fields = [field(b"DATA", &[0; 10]), link(b"VNAM", 2)].concat();
+    let ix = index(b"WEAP", &fields, &[]);
+    assert!(matches!(
+        read(&ix, 0x900).unwrap().kind,
+        LootKind::Item(Item {
+            details: ItemDetails::Weapon {
+                detection_sound_level: Some(2),
+                ..
+            },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn locks_keep_absence_distinct_from_a_keyless_lock() {
     for width in [9, 12, 20] {
         let mut b = vec![0; width];

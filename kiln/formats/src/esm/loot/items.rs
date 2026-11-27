@@ -41,6 +41,7 @@ pub enum ItemDetails {
     Misc,
     Weapon {
         handling: Option<WeaponHandling>,
+        detection_sound_level: Option<u32>,
         damage: u16,
         enchantment_capacity: Option<u16>,
         critical: Option<Critical>,
@@ -237,6 +238,7 @@ impl Fields<'_> {
                     Some(float(b, 4)),
                     ItemDetails::Weapon {
                         handling: self.get(b"DNAM").map(|b| WeaponHandling { raw: b.into() }),
+                        detection_sound_level: self.integer(b"VNAM")?,
                         damage: word(b, 8),
                         enchantment_capacity: capacity,
                         critical: self.critical()?,

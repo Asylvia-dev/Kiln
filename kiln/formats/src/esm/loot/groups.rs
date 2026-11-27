@@ -139,9 +139,22 @@ pub struct Ownership {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct PlacedBase {
+    pub id: u32,
+    /// Tag of the live winning base. An unresolved target keeps its translated ID.
+    pub tag: Option<[u8; 4]>,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Placed {
     /// Enclosing winning placement's CELL, from its contributor's group labels.
     pub cell: Link,
+    /// NAME on the winning REFR or ACHR.
+    pub base: Option<PlacedBase>,
+    pub stack_count: Option<i32>,
+    pub level_modifier: Option<i32>,
+    /// XEZN points to ECZN.
+    pub encounter_zone: Link,
     pub lock: Option<Lock>,
     /// Direct XOWN (NPC_ or FACT).
     pub owner: Link,
@@ -251,6 +264,17 @@ impl Fields<'_> {
         } = self.ownership()?;
         Ok(Placed {
             cell: self.rec.cell,
+            base: self.form(b"NAME")?.map(|id| PlacedBase {
+                id,
+                tag: self
+                    .ix
+                    .get(id)
+                    .filter(|r| r.header.flags & REC_DELETED == 0)
+                    .map(|r| r.header.tag),
+            }),
+            stack_count: self.integer(b"XCNT")?.map(|v| v as i32),
+            level_modifier: self.integer(b"XLCM")?.map(|v| v as i32),
+            encounter_zone: self.form(b"XEZN")?,
             lock,
             owner,
             faction_rank,
