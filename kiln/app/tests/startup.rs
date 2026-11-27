@@ -50,6 +50,17 @@ fn bad_install_exits_with_repair_instructions_in_early_and_static_modes() {
 }
 
 #[test]
+fn region_check_failure_names_the_check_and_its_finding() {
+    let install = Profile::new();
+    let world = record(b"WRLD", 0, 0x3c, &support::field(b"EDID", b"Tamriel\0"));
+    install.plugin("Skyrim.esm", 1, &[], &group(u32::from_le_bytes(*b"WRLD"), 0, &world));
+    let (status, error) = launch(&install, "", &["--region-check", "0", "0"]);
+    assert_eq!(status, Some(1), "{error}");
+    assert!(error.lines().any(|line| line.starts_with("FAIL exterior region check: no authored Tamriel LAND")), "{error}");
+    assert!(!error.contains("repair"), "{error}");
+}
+
+#[test]
 fn startup_warns_once_for_a_missing_active_plugin() {
     let install = Profile::new();
     install.plugin("Skyrim.esm", 1, &[], &[]);

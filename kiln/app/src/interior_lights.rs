@@ -9,7 +9,7 @@ use kiln_core::player::Ground;
 use std::path::Path;
 
 pub(super) fn run(data: &Path, shot: Option<&str>, size: (u32, u32)) -> Result<()> {
-    let files = WorldFiles::open(data)?;
+    let files = crate::modes::open_check_world(data);
     let mut gpu = offscreen_gpu()?;
     let bench = std::env::var("KILN_BENCH").ok().and_then(|n| n.parse::<u32>().ok()).filter(|&n| n > 0);
     // Independent Skyrim.esm REFR survey, including the two placed hearth lights.

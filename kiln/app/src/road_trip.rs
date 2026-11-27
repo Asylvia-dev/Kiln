@@ -424,8 +424,7 @@ pub(crate) struct Replayer {
 }
 
 impl Replayer {
-    pub(crate) fn new(data: &Path) -> Result<Self, String> {
-        let files = world::WorldFiles::open(data).map_err(|e| e.to_string())?;
+    pub(crate) fn new(files: world::WorldFiles) -> Result<Self, String> {
         let (lo, hi) = route_cells();
         let direct = files.load_collision_rect(lo, hi).map_err(|e| e.to_string())?;
         for i in 0..ROUTE.len() {
@@ -583,7 +582,7 @@ fn difference_image(direct: &[u8], mask: &[bool], w: u32, h: u32) -> Vec<u8> {
 /// photograph the same cameras after a fresh launch at each place. Writes one image: rows
 /// are the views; columns are walked, fresh launch and the blocks that differ.
 pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), Box<dyn std::error::Error>> {
-    let mut r = Replayer::new(data)?;
+    let mut r = Replayer::new(crate::modes::open_check_world(data))?;
     let first_out = r.rec.leg_ends[0];
     let pass = |r: &Replayer, wp: u16, range: std::ops::RangeInclusive<usize>| {
         range.clone().find(|&t| r.rec.trace[t].waypoint == Some(wp)).ok_or(format!("waypoint {wp} not passed in ticks {range:?}"))
@@ -621,7 +620,7 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
     let mut frames = Vec::new();
     for (k, cam) in cams.iter().enumerate() {
         let launch = world::terrain_cell(cam.pos.x, cam.pos.z);
-        let files = world::WorldFiles::open(data)?;
+        let files = crate::modes::open_check_world(data);
         let mut gpu = offscreen_gpu()?;
         let mut uploader = gpu.stream_uploader();
         let scene = files.load_start(launch.0, launch.1, START.radius)?;
@@ -755,7 +754,7 @@ mod tests {
     fn replay_whole_road() {
         let run = Instant::now();
         let data = world::find_data_dir(None).expect("Skyrim SE Data directory");
-        let mut r = Replayer::new(&data).unwrap_or_else(|e| panic!("{e}"));
+        let mut r = Replayer::new(world::WorldFiles::open(&data).unwrap()).unwrap_or_else(|e| panic!("{e}"));
 
         // Negative control: withhold the meadery's rows from a direct load. The same inputs
         // must be held on exactly the first step onto the missing LAND.

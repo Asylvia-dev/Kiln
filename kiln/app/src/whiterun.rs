@@ -202,7 +202,7 @@ fn offscreen_gpu() -> Result<Gpu, Box<dyn Error>> {
 
 /// Full-resolution visual controls use the game's normal prefetch, residency and renderer.
 pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), Box<dyn Error>> {
-    let files = WorldFiles::open(data)?;
+    let files = crate::modes::open_check_world(data);
     let mut gpu = offscreen_gpu()?;
     let mut uploader = gpu.stream_uploader();
     let initial = Tile { centre: START_CELL, radius: 1 };
@@ -256,7 +256,7 @@ pub(crate) fn views(data: &Path, out: &Path, (w, h): (u32, u32)) -> Result<(), B
 }
 
 pub(crate) fn run(data: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
-    let files = WorldFiles::open(data)?;
+    let files = crate::modes::open_check_world(data);
     let mut gpu = offscreen_gpu()?;
     let mut uploader = gpu.stream_uploader();
     let initial = files.load_start(6, -9, 1)?;

@@ -149,7 +149,7 @@ fn check_region(files: &WorldFiles, cells: &[Cell]) -> Vec<(Cell, Result<CellSam
 
 pub(crate) fn run(data: &Path, selected: Option<Cell>) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
-    let files = WorldFiles::open(data)?;
+    let files = crate::modes::open_check_world(data);
     let authored: BTreeSet<_> = files.land_cells().into_iter().collect();
     let mut regions = BTreeMap::<Cell, Vec<Cell>>::new();
     let mut needed = BTreeSet::new();
