@@ -72,3 +72,29 @@ fn vmad_resolves_object_arrays_in_supplier_and_checks_fragment_boundary() {
     vm.push(0);
     assert!(ix.vmad(rec,&vm).is_err());
 }
+
+#[test]
+fn conditions_resolve_global_and_both_parameter_kinds_and_keep_string_scope() {
+    use kiln_formats::esm::condition::{Argument, Comparison, Operator, RunOn};
+    let (_p,ix) = override_index(b"INFO");
+    let rec = ix.get(0x800).unwrap();
+    let mut bytes = [0u8;32];
+    bytes[0] = 0x64;
+    bytes[4..8].copy_from_slice(&0x01000801u32.to_le_bytes());
+    bytes[8..10].copy_from_slice(&629u16.to_le_bytes()); // GetVMQuestVariable
+    bytes[12..16].copy_from_slice(&0x01000802u32.to_le_bytes());
+    bytes[20] = 5;
+    bytes[28] = 3;
+    let (c,n) = ix.condition(rec,&[(*b"CTDA",&bytes),(*b"CIS2",b"phase\0"),(*b"NEXT",&[])]).unwrap();
+    assert_eq!(n,2);
+    assert_eq!(c.operator,Operator::GreaterEqual);
+    assert_eq!(c.comparison,Comparison::Global(Some(0x02000801)));
+    assert_eq!(c.parameters[0].value,Argument::Form(Some(0x02000802)));
+    assert_eq!(c.parameters[1].value,Argument::Variable);
+    assert_eq!(c.parameters[1].string.as_deref(),Some("phase"));
+    assert_eq!(c.run_on,RunOn::QuestAlias(3));
+    bytes[0] = 2;
+    bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+    let (aliased,_) = ix.condition(rec,&[(*b"CTDA",&bytes)]).unwrap();
+    assert_eq!(aliased.parameters[0].value,Argument::Alias(0x01000802));
+}
