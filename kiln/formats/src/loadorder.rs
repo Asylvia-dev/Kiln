@@ -54,6 +54,34 @@ pub struct Form<'a> {
     pub global: u32,
 }
 
+/// A Skyrim SE identity suitable for retaining across load orders. Plugin filenames
+/// use the same case folding as discovery. A slot number is never part of this key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FormId {
+    plugin: String,
+    pub local: u32,
+}
+
+impl FormId {
+    pub fn new(plugin: &str, local: u32) -> Self {
+        Self { plugin: plugin.to_lowercase(), local }
+    }
+
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    pub fn global(&self, order: &LoadOrder) -> Result<u32, EsmError> {
+        Ok(order.form(&self.plugin, self.local)?.global)
+    }
+}
+
+impl Form<'_> {
+    pub fn identity(self) -> FormId {
+        FormId::new(self.plugin, self.local)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Header {
     pub name: String,
@@ -71,7 +99,7 @@ impl Header {
         self.flags & 0x200 != 0 || extension(&self.name) == "esl"
     }
 
-    fn parse(p: &Plugin) -> Result<Self, EsmError> {
+    pub(crate) fn parse(p: &Plugin) -> Result<Self, EsmError> {
         let invalid = || EsmError(format!("{}: invalid TES4 header", p.name));
         let Item::Record(h) = p.item_at(0)? else {
             return Err(invalid());
@@ -341,6 +369,10 @@ impl LoadOrder {
 
     pub fn plugins(&self) -> &[Entry] {
         &self.plugins
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data
     }
 
     pub fn form(&self, plugin: &str, local: u32) -> Result<Form<'_>, EsmError> {
