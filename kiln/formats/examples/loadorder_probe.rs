@@ -256,6 +256,154 @@ fn counts(merged: &MergedIndex) {
     }
 }
 
+fn magic_parity(merged: &MergedIndex, magic: &kiln_formats::magic::MagicRecords, file: &kiln_formats::esm::Plugin,
+    contributor: usize,
+) -> Result<()> {
+    use kiln_formats::magic::MagicRecords;
+    let order = merged.order();
+    let mut single = MagicRecords::read(file)?;
+    let link = |raw| -> Result<u32> { Ok(order.resolve(contributor, raw)?.map_or(0, |f| f.global)) };
+    for spell in single.spells.values_mut() {
+        for e in &mut spell.effects { e.effect = link(e.effect)?; }
+    }
+    for e in single.effects.values_mut() {
+        for id in [&mut e.projectile, &mut e.explosion, &mut e.casting_art, &mut e.hit_art] { *id = link(*id)?; }
+    }
+    macro_rules! compare {
+        ($map:ident) => {{
+            let mut winners = 0;
+            for (raw, record) in single.$map {
+                let id = link(raw)?;
+                let rec = merged.get(id).ok_or("missing magic winner")?;
+                let actual = magic.$map.get(&id);
+                if rec.contributor == contributor {
+                    assert_eq!(actual, Some(&record), "{} {:08X}", file.name, id);
+                    winners += 1;
+                } else if contributor == 0 && actual != Some(&record) {
+                    println!("  {} {:08X} {} changed by {}", stringify!($map), id, record.editor_id,
+                        order.plugins()[rec.contributor].header.name);
+                }
+            }
+            winners
+        }};
+    }
+    let counts = (compare!(spells), compare!(effects), compare!(projectiles));
+    let mut art = Vec::new();
+    file.walk(0, file.data.len(), &mut |it| {
+        use kiln_formats::esm::{Item, G_TOP, REC_IGNORED};
+        match it {
+            Item::Group { kind: G_TOP, label, .. } => matches!(label, b"ARTO" | b"EXPL"),
+            Item::Record(h) if matches!(&h.tag, b"ARTO" | b"EXPL") && h.flags & REC_IGNORED == 0 => {
+                art.push(*h);
+                false
+            }
+            _ => false,
+        }
+    })?;
+    for h in art {
+        let id = link(h.form)?;
+        let rec = merged.get(id).ok_or("missing art winner")?;
+        let data = file.record_data(&h)?;
+        let fields = subrecords(&data);
+        let field = |tag| fields.iter().find(|(t, _)| t == tag).map(|(_, b)| latin1(b));
+        let model = if h.flags & REC_DELETED == 0 { field(b"MODL") } else { None };
+        let actual = merged.art_model(id)?;
+        if rec.contributor == contributor {
+            assert_eq!(model, actual, "art model {id:08X}");
+        } else if contributor == 0 && model != actual {
+            println!("  {} {id:08X} {} changed by {}", latin1(&h.tag), field(b"EDID").unwrap_or_default(),
+                order.plugins()[rec.contributor].header.name);
+        }
+    }
+    println!("{} matching magic winners: {} spells, {} effects, {} projectiles", file.name, counts.0, counts.1, counts.2);
+    Ok(())
+}
+
+fn navmesh_parity(merged: &MergedIndex, file: &kiln_formats::esm::Plugin, contributor: usize) -> Result<usize> {
+    use kiln_formats::esm::{Item, G_CELL_CHILDREN};
+    use kiln_formats::navmesh::{Navmesh, Parent};
+    let link = |raw| -> Result<u32> { Ok(merged.order().resolve(contributor, raw)?.map_or(0, |f| f.global)) };
+    let mut groups = Vec::new();
+    file.walk(0, file.data.len(), &mut |it| {
+        if let Item::Group { kind: G_CELL_CHILDREN, label, start, end } = *it {
+            groups.push((u32::from_le_bytes(label), (start - 24, end)));
+            return false;
+        }
+        true
+    })?;
+    let mut total = 0;
+    let mut matching = 0;
+    for (cell, range) in groups {
+        let single = Navmesh::in_cell(file, range)?;
+        if single.is_empty() { continue; }
+        let cell = link(cell)?;
+        let current = Navmesh::in_merged_cell(merged, cell)?;
+        for mut mesh in single {
+            total += 1;
+            mesh.form = link(mesh.form)?;
+            let parent = match &mut mesh.parent { Parent::Cell(cell) => cell, Parent::Grid { world, .. } => world };
+            *parent = link(*parent)?;
+            for l in &mut mesh.links { l.mesh = link(l.mesh)?; }
+            for d in &mut mesh.doors { d.door = link(d.door)?; }
+            let rec = merged.get(mesh.form).ok_or("missing NAVM winner")?;
+            let actual = current.iter().find(|m| m.form == mesh.form);
+            if rec.contributor == contributor {
+                if actual != Some(&mesh) { return Err(format!("NAVM {:08X} differs in {}", mesh.form, file.name).into()); }
+                matching += 1;
+            } else if contributor == 0 && actual != Some(&mesh) {
+                let cell_record = merged.get(cell).ok_or("missing NAVM cell")?;
+                let data = merged.data(cell_record)?;
+                let place = subrecords(&data).into_iter().find(|(t, _)| t == b"EDID").map(|(_, b)| latin1(b))
+                    .unwrap_or_else(|| match mesh.parent {
+                        Parent::Grid { world, x, y } => {
+                            let name = merged.world_by_edid().iter().find(|(_, id)| **id == world).map(|(name, _)| name.as_str());
+                            format!("{} ({x},{y})", name.unwrap_or("unnamed world"))
+                        }
+                        Parent::Cell(_) => format!("CELL {cell:08X}"),
+                    });
+                println!("  NAVM {:08X} in {place} changed by {}", mesh.form, merged.order().plugins()[rec.contributor].header.name);
+            }
+        }
+    }
+    println!("{}: {total} source navmeshes, {matching} matching winners", file.name);
+    Ok(total)
+}
+
+fn readers(merged: &MergedIndex) -> Result<()> {
+    use kiln_formats::bsa::Archives;
+    use kiln_formats::esm::{resident, Index, Plugin};
+    let order = merged.order();
+    let magic = kiln_formats::magic::MagicRecords::read_merged(merged)?;
+    for (i, plugin) in order.plugins().iter().enumerate() {
+        let file = Plugin::open(&order.data_dir().join(&plugin.header.name))?;
+        magic_parity(merged, &magic, &file, i)?;
+        let meshes = navmesh_parity(merged, &file, i)?;
+        if i == 0 {
+            // Independent whole-file tally also catches NAVMs omitted by cell enumeration.
+            let mut live = 0;
+            file.walk(0, file.data.len(), &mut |it| {
+                if let kiln_formats::esm::Item::Record(h) = it {
+                    if &h.tag == b"NAVM" && h.flags & (REC_DELETED | kiln_formats::esm::REC_IGNORED) == 0 { live += 1; }
+                }
+                true
+            })?;
+            assert_eq!(meshes, live);
+            let index = Index::build(&file)?;
+            let old = resident::embry(&file, &index)?;
+            let new = resident::embry_merged(merged)?;
+            assert_eq!(old, new, "Embry's records");
+            let archives = Archives::open_data_dir(order.data_dir())?;
+            let assets = Archives::from_load_order(order)?;
+            for (a, b) in old.packages.iter().zip(&new.packages) {
+                assert_eq!(a.seat(&archives, &index)?, b.seat_merged(&assets, merged)?, "{}", a.editor_id);
+                assert_eq!(a.seat_approach(&archives, &index, 28.)?, b.seat_approach_merged(&assets, merged, 28.)?, "{}", a.editor_id);
+            }
+            println!("Embry: matching actor, race, skeleton, outfit, {} packages, interactions, seats and approaches", old.packages.len());
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let usage = "usage: loadorder_probe <Skyrim Data> [--measure]";
@@ -272,6 +420,7 @@ fn main() -> Result<()> {
     print_order(&order);
     counts(&merged);
     survey(&order, &merged)?;
+    readers(&merged)?;
     parity::compare(&order, &merged)
 }
 

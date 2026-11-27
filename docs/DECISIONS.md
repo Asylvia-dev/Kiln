@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-26 — Share a load-order snapshot with streaming
+
+The merged index owns the small plugin naming and master tables. Keeping them with the winning headers lets a worker resolve links after discovery returns and lets saves recover the owning plugin from a full or light slot.
+
 ## 2026-11-26 — First spine wave: four changes a player can't see
 
 Each lane had to leave every result line of the gate unchanged, so the wave could land before anyone played the work under it.

@@ -302,6 +302,10 @@ impl MergedIndex {
         self.order.resolve(rec.contributor, raw)
     }
 
+    pub(crate) fn link(&self, rec: &MergedRecord, raw: u32) -> Result<u32, EsmError> {
+        Ok(self.resolve(rec, raw)?.map_or(0, |f| f.global))
+    }
+
     pub fn data(&self, rec: &MergedRecord) -> Result<Cow<'_, [u8]>, EsmError> {
         let h = &rec.header;
         let file = self

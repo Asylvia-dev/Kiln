@@ -2,11 +2,11 @@
 //! Core/wbDefinitionsTES5.pas (PACK, OTFT, ARMA, FURN and IDLM).
 
 use super::{
-    err, f32_of, sub, subrecords, u32_of, EsmError, Index, Item, Plugin, RecHeader, G_TOP, REC_DELETED, REC_DISABLED,
+    err, f32_of, sub, subrecords, u32_of, EsmError, Index, Item, MergedIndex, Plugin, RecHeader, G_TOP, REC_DELETED, REC_DISABLED,
     REC_IGNORED,
 };
 use crate::bin::latin1;
-use crate::{bsa::Archives, nif};
+use crate::{bsa::{Archives, Assets}, nif};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -15,7 +15,7 @@ use std::{
 const EMBRY_REF: u32 = 0x3550c;
 type Fields<'a> = [([u8; 4], &'a [u8])];
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Marker {
     pub form: u32,
     pub base: u32,
@@ -28,7 +28,7 @@ pub struct Marker {
     pub scale: f32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Package {
     pub form: u32,
     pub editor_id: String,
@@ -50,7 +50,7 @@ pub struct Package {
 impl Package {
     /// The enabled SIT slot nearest the package anchor, at the seat's model height.
     pub fn seat(&self, archives: &Archives, index: &Index) -> Result<Option<Marker>, EsmError> {
-        self.seat_position(archives, index, None)
+        self.seat_position(&index.models, |p| archives.read(p), None)
     }
 
     /// A standing capsule tangent to the furniture's outermost vertex on the allowed entry
@@ -59,21 +59,32 @@ impl Package {
         if !radius.is_finite() || radius < 0. {
             return err("resident: invalid approach radius".into());
         }
-        self.seat_position(archives, index, Some(radius))
+        self.seat_position(&index.models, |p| archives.read(p), Some(radius))
+    }
+
+    /// Resolve the winning furniture model through the active loose-file and archive view.
+    pub fn seat_merged(&self, assets: &Assets, index: &MergedIndex) -> Result<Option<Marker>, EsmError> {
+        self.seat_position(index.models(), |p| assets.read(p), None)
+    }
+
+    pub fn seat_approach_merged(&self, assets: &Assets, index: &MergedIndex, radius: f32) -> Result<Option<Marker>, EsmError> {
+        if !radius.is_finite() || radius < 0. {
+            return err("resident: invalid approach radius".into());
+        }
+        self.seat_position(index.models(), |p| assets.read(p), Some(radius))
     }
 
     fn seat_position(
         &self,
-        archives: &Archives,
-        index: &Index,
+        models: &HashMap<u32, String>,
+        read: impl FnOnce(&str) -> std::io::Result<Option<Vec<u8>>>,
         radius: Option<f32>,
     ) -> Result<Option<Marker>, EsmError> {
         let Some(marker) = self.interaction.filter(|_| self.seat_mask != 0) else {
             return Ok(None);
         };
-        let model = index.models.get(&marker.base).ok_or_else(|| EsmError("resident: missing seat model".into()))?;
-        let bytes = archives
-            .read(&format!(r"Meshes\{model}"))
+        let model = models.get(&marker.base).ok_or_else(|| EsmError("resident: missing seat model".into()))?;
+        let bytes = read(&format!(r"Meshes\{model}"))
             .map_err(|e| EsmError(e.to_string()))?
             .ok_or_else(|| EsmError(format!("resident: missing {model}")))?;
         let slots = nif::furniture_slots(&bytes).map_err(|e| EsmError(format!("{model}: {e}")))?;
@@ -135,7 +146,7 @@ fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.into_iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Resident {
     pub form: u32,
     pub editor_id: String,
@@ -265,9 +276,9 @@ fn name(s: &Fields) -> Result<String, EsmError> {
     Ok(latin1(required(s, b"EDID")?))
 }
 
-struct Records<'a> {
-    p: &'a Plugin,
-    heads: HashMap<u32, RecHeader>,
+enum Records<'a> {
+    Single { p: &'a Plugin, heads: HashMap<u32, RecHeader> },
+    Merged(&'a MergedIndex),
 }
 
 impl<'a> Records<'a> {
@@ -286,16 +297,30 @@ impl<'a> Records<'a> {
             }
             _ => false,
         })?;
-        Ok(Self { p, heads })
+        Ok(Self::Single { p, heads })
     }
 
-    fn data(&self, form: u32, tag: &[u8; 4]) -> Result<Cow<'a, [u8]>, EsmError> {
-        let h = self
-            .heads
-            .get(&form)
-            .filter(|h| &h.tag == tag)
-            .ok_or_else(|| EsmError(format!("resident: missing {} {form:08x}", latin1(tag))))?;
-        self.p.record_data(h)
+    fn tag(&self, form: u32) -> Option<[u8; 4]> {
+        match self {
+            Self::Single { heads, .. } => heads.get(&form).map(|h| h.tag),
+            Self::Merged(index) => index.get(form).filter(|r| r.header.flags & REC_DELETED == 0).map(|r| r.header.tag),
+        }
+    }
+
+    fn data(&self, form: u32, tag: &[u8; 4]) -> Result<Cow<'_, [u8]>, EsmError> {
+        let missing = || EsmError(format!("resident: missing {} {form:08x}", latin1(tag)));
+        match self {
+            Self::Single { p, heads } => p.record_data(heads.get(&form).filter(|h| &h.tag == tag).ok_or_else(missing)?),
+            Self::Merged(index) => index.data(index.get(form)
+                .filter(|r| &r.header.tag == tag && r.header.flags & REC_DELETED == 0).ok_or_else(missing)?),
+        }
+    }
+
+    fn link(&self, supplier: u32, raw: u32) -> Result<u32, EsmError> {
+        match self {
+            Self::Single { .. } => Ok(raw),
+            Self::Merged(index) => index.link(index.get(supplier).ok_or_else(|| EsmError(format!("missing record {supplier:08x}")))?, raw),
+        }
     }
 
     fn outfit(&self, outfit: u32, race: u32, female: bool) -> Result<Vec<String>, EsmError> {
@@ -307,14 +332,19 @@ impl<'a> Records<'a> {
         }
         let mut models = Vec::new();
         for item in items.chunks_exact(4) {
-            let data = self.data(word(item)?, b"ARMO")?;
+            let armor_id = self.link(outfit, word(item)?)?;
+            let data = self.data(armor_id, b"ARMO")?;
             let armor = subrecords(&data);
             let before = models.len();
             for (_, addon) in armor.iter().filter(|(t, _)| t == b"MODL") {
-                let data = self.data(word(addon)?, b"ARMA")?;
+                let addon_id = self.link(armor_id, word(addon)?)?;
+                let data = self.data(addon_id, b"ARMA")?;
                 let a = subrecords(&data);
-                if a.iter().any(|(t, v)| matches!(t, b"RNAM" | b"MODL") && u32_of(v) == Some(race)) {
-                    models.push(latin1(required(&a, if female { b"MOD3" } else { b"MOD2" })?));
+                for raw in a.iter().filter(|(t, _)| matches!(t, b"RNAM" | b"MODL")).filter_map(|(_, v)| u32_of(v)) {
+                    if self.link(addon_id, raw)? == race {
+                        models.push(latin1(required(&a, if female { b"MOD3" } else { b"MOD2" })?));
+                        break;
+                    }
                 }
             }
             if models.len() == before {
@@ -346,36 +376,52 @@ fn placements(p: &Plugin, group: (usize, usize), world: Option<u32>, out: &mut V
             {
                 result = (|| {
                     let bytes = p.record_data(h)?;
-                    let s = subrecords(&bytes);
-                    // This slice does not evaluate conditional enable parents or ownership globals.
-                    if sub(&s, b"XESP").is_some() || sub(&s, b"XGLB").is_some() {
-                        return Ok(());
-                    }
-                    let d = required(&s, b"DATA")?;
-                    if d.len() != 24 {
-                        return err(format!("resident: invalid reference pose {:08x}", h.form));
-                    }
-                    let marker = Marker {
-                        form: h.form,
-                        base: id(&s, b"NAME")?,
-                        cell,
-                        world,
-                        scale: sub(&s, b"XSCL").map_or(1., |v| f32_of(v, 0)),
-                        pos: [f32_of(d, 0), f32_of(d, 1), f32_of(d, 2)],
-                        rot: [f32_of(d, 3), f32_of(d, 4), f32_of(d, 5)],
-                    };
-                    out.push(Placement {
-                        marker,
-                        owner: sub(&s, b"XOWN").and_then(u32_of).unwrap_or(0),
-                        rank: sub(&s, b"XRNK").and_then(u32_of).unwrap_or(0) as i32,
-                    });
-                    Ok(())
+                    push_placement(h.form, cell, world, &bytes, Ok, out)
                 })();
             }
         }
         true
     })?;
     result
+}
+
+fn merged_placements(index: &MergedIndex, cell: u32, out: &mut Vec<Placement>) -> Result<(), EsmError> {
+    for &id in index.children(cell) {
+        let rec = index.get(id).expect("indexed child");
+        if matches!(&rec.header.tag, b"REFR" | b"ACHR") && rec.header.flags & REC_DISABLED == 0 {
+            push_placement(id, cell, rec.world, &index.data(rec)?, |raw| index.link(rec, raw), out)?;
+        }
+    }
+    Ok(())
+}
+
+fn push_placement(form: u32, cell: u32, world: Option<u32>, bytes: &[u8],
+    link: impl Fn(u32) -> Result<u32, EsmError>, out: &mut Vec<Placement>,
+) -> Result<(), EsmError> {
+    let s = subrecords(bytes);
+    // This slice does not evaluate conditional enable parents or ownership globals.
+    if sub(&s, b"XESP").is_some() || sub(&s, b"XGLB").is_some() {
+        return Ok(());
+    }
+    let d = required(&s, b"DATA")?;
+    if d.len() != 24 {
+        return err(format!("resident: invalid reference pose {:08x}", form));
+    }
+    let marker = Marker {
+        form,
+        base: link(id(&s, b"NAME")?)?,
+        cell,
+        world,
+        scale: sub(&s, b"XSCL").map_or(1., |v| f32_of(v, 0)),
+        pos: [f32_of(d, 0), f32_of(d, 1), f32_of(d, 2)],
+        rot: [f32_of(d, 3), f32_of(d, 4), f32_of(d, 5)],
+    };
+    out.push(Placement {
+        marker,
+        owner: link(sub(&s, b"XOWN").and_then(u32_of).unwrap_or(0))?,
+        rank: sub(&s, b"XRNK").and_then(u32_of).unwrap_or(0) as i32,
+    });
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -400,7 +446,7 @@ fn package(db: &Records, form: u32, home: Marker, placed: &[Placement]) -> Resul
             _ => err("resident: invalid package time".into()),
         }
     };
-    let template_form = word(required(&s, b"PKCU")?.get(4..).unwrap_or_default())?;
+    let template_form = db.link(form, word(required(&s, b"PKCU")?.get(4..).unwrap_or_default())?)?;
     let template_data = db.data(template_form, b"PACK")?;
     let tree = subrecords(&template_data);
     let template = name(&tree)?;
@@ -452,7 +498,7 @@ fn package(db: &Records, form: u32, home: Marker, placed: &[Placement]) -> Resul
     let anchor = match word(loc)? {
         3 if sub(&s, b"PLDT").is_some() => home,
         0 => {
-            let target = word(&loc[4..])?;
+            let target = db.link(form, word(&loc[4..])?)?;
             placed
                 .iter()
                 .find(|p| p.marker.form == target)
@@ -503,12 +549,12 @@ fn find_interaction(
         if !(d2 <= (pkg.radius as f32).powi(2)) {
             continue;
         }
-        let Some(h) = db.heads.get(&marker.base) else { continue };
-        let priority = match (&h.tag, search) {
+        let Some(tag) = db.tag(marker.base) else { continue };
+        let priority = match (&tag, search) {
             (b"IDLM", Search::Sandbox { idle: true, .. }) => 0,
             (b"FURN", Search::Chair | Search::Bed | Search::Sandbox { sit: true, .. }) => {
                 let desired = if matches!(search, Search::Bed) { 2u16 } else { 1u16 };
-                let data = db.p.record_data(h)?;
+                let data = db.data(marker.base, b"FURN")?;
                 if !subrecords(&data).iter().any(|(t, v)| t == b"FNPR" && v.starts_with(&desired.to_le_bytes())) {
                     continue;
                 }
@@ -524,11 +570,11 @@ fn find_interaction(
     }
     if let Some((_, marker)) = best {
         pkg.interaction = Some(marker);
-        if db.heads[&marker.base].tag == *b"FURN" && !matches!(search, Search::Bed) {
+        if db.tag(marker.base) == Some(*b"FURN") && !matches!(search, Search::Bed) {
             let data = db.data(marker.base, b"FURN")?;
             pkg.seat_mask = id(&subrecords(&data), b"MNAM")? & 0x00ff_ffff;
         }
-        if db.heads[&marker.base].tag == *b"IDLM" {
+        if db.tag(marker.base) == Some(*b"IDLM") {
             let data = db.data(marker.base, b"IDLM")?;
             let s = subrecords(&data);
             let list = required(&s, b"IDLA")?;
@@ -536,7 +582,7 @@ fn find_interaction(
                 return err("resident: partial idle form".into());
             }
             for idle in list.chunks_exact(4) {
-                let data = db.data(word(idle)?, b"IDLE")?;
+                let data = db.data(db.link(marker.base, word(idle)?)?, b"IDLE")?;
                 pkg.idle_events.push(latin1(required(&subrecords(&data), b"ENAM")?));
             }
         }
@@ -545,30 +591,42 @@ fn find_interaction(
 }
 
 pub fn embry(p: &Plugin, index: &Index) -> Result<Resident, EsmError> {
-    let db = Records::read(p)?;
+    read_embry(Records::read(p)?, index)
+}
+
+/// Read Embry's placements, equipment and packages from live winners.
+pub fn embry_merged(index: &MergedIndex) -> Result<Resident, EsmError> {
+    read_embry(Records::Merged(index), &index.index)
+}
+
+fn read_embry(db: Records, index: &Index) -> Result<Resident, EsmError> {
     let inn = index
         .interior_by_edid
         .get("RiverwoodSleepingGiantInn")
         .and_then(|i| index.interiors.get(i))
-        .and_then(|c| c.children)
         .ok_or_else(|| EsmError("resident: missing Sleeping Giant Inn".into()))?;
     let world = *index.world_by_edid.get("Tamriel").ok_or_else(|| EsmError("resident: missing Tamriel".into()))?;
-    let persistent =
-        *index.persistent.get(&world).ok_or_else(|| EsmError("resident: missing Tamriel persistent cell".into()))?;
     let mut placed = Vec::new();
-    placements(p, inn, None, &mut placed)?;
+    match &db {
+        Records::Single { p, .. } => placements(p, inn.children.ok_or_else(|| EsmError("resident: missing Sleeping Giant Inn".into()))?, None, &mut placed)?,
+        Records::Merged(index) => merged_placements(index, inn.form, &mut placed)?,
+    }
     let home = placed
         .iter()
         .find(|p| p.marker.form == EMBRY_REF)
         .map(|p| p.marker)
         .ok_or_else(|| EsmError("resident: missing Embry's placed actor".into()))?;
-    placements(p, persistent, Some(world), &mut placed)?;
+    let missing = || EsmError("resident: missing Tamriel persistent cell".into());
+    match &db {
+        Records::Single { p, .. } => placements(p, *index.persistent.get(&world).ok_or_else(missing)?, Some(world), &mut placed)?,
+        Records::Merged(index) => merged_placements(index, *index.persistent_cells.get(&world).ok_or_else(missing)?, &mut placed)?,
+    }
     let data = db.data(home.base, b"NPC_")?;
     let s = subrecords(&data);
     let female = id(&s, b"ACBS")? & 1 != 0;
     let weight = f32::from_bits(id(&s, b"NAM7")?);
-    let race = id(&s, b"RNAM")?;
-    let outfit = id(&s, b"DOFT")?;
+    let race = db.link(home.base, id(&s, b"RNAM")?)?;
+    let outfit = db.link(home.base, id(&s, b"DOFT")?)?;
     let race_data = db.data(race, b"RACE")?;
     let race_fields = subrecords(&race_data);
     let skeleton = race_fields
@@ -579,12 +637,12 @@ pub fn embry(p: &Plugin, index: &Index) -> Result<Resident, EsmError> {
     let mut factions = HashMap::new();
     for (_, v) in s.iter().filter(|(t, _)| t == b"SNAM") {
         factions
-            .insert(word(v)?, *v.get(4).ok_or_else(|| EsmError("resident: missing faction rank".into()))? as i8 as i32);
+            .insert(db.link(home.base, word(v)?)?, *v.get(4).ok_or_else(|| EsmError("resident: missing faction rank".into()))? as i8 as i32);
     }
     let mut packages = Vec::new();
     let mut visited = HashSet::new();
     for (_, v) in s.iter().filter(|(t, _)| t == b"PKID") {
-        let (mut pkg, search) = package(&db, word(v)?, home, &placed)?;
+        let (mut pkg, search) = package(&db, db.link(home.base, word(v)?)?, home, &placed)?;
         if let Some(world) = pkg.anchor.world {
             let radius = pkg.radius as f32;
             let cells =
@@ -592,8 +650,11 @@ pub fn embry(p: &Plugin, index: &Index) -> Result<Resident, EsmError> {
             let (xs, ys) = (cells(pkg.anchor.pos[0]), cells(pkg.anchor.pos[1]));
             for (&key, cell) in &index.cells {
                 if key.0 == world && xs.contains(&key.1) && ys.contains(&key.2) && visited.insert(key) {
-                    if let Some(group) = cell.children {
-                        placements(p, group, Some(world), &mut placed)?;
+                    match &db {
+                        Records::Single { p, .. } => if let Some(group) = cell.children {
+                            placements(p, group, Some(world), &mut placed)?;
+                        },
+                        Records::Merged(index) => merged_placements(index, cell.form, &mut placed)?,
                     }
                 }
             }
