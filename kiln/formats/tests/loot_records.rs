@@ -111,7 +111,7 @@ fn container_and_actor_share_signed_inventory_with_npc_owner() {
                 assert_eq!((c.flags, c.weight), (2, 1.25));
                 c.inventory
             }
-            LootKind::ActorInventory(entries) => entries,
+            LootKind::Actor { inventory, .. } => inventory,
             _ => panic!(),
         };
         assert_eq!(
@@ -127,6 +127,84 @@ fn container_and_actor_share_signed_inventory_with_npc_owner() {
             }]
         );
     }
+}
+#[test]
+fn groupings_keep_forms_separate_from_numbers_and_text_ids() {
+    let link = RAW.to_le_bytes();
+    let read_one = |tag: &[u8; 4], fields: Vec<u8>| read(&index(tag, &fields, &[]), 0x900).unwrap();
+    let r = read_one(
+        b"FLST",
+        [
+            field(b"LNAM", &link),
+            field(b"LNAM", &[0; 4]),
+            field(b"KSIZ", &1u32.to_le_bytes()),
+            field(b"KWDA", &link),
+        ]
+        .concat(),
+    );
+    assert_eq!(r.keywords, [Some(GLOBAL)]);
+    assert!(matches!(r.kind,LootKind::FormList(ids) if ids==[Some(GLOBAL),None]));
+    assert!(matches!(
+        read_one(b"KYWD", field(b"CNAM", &[5, 6, 7, 8])).kind,
+        LootKind::Keyword {
+            color: Some([5, 6, 7, 8])
+        }
+    ));
+    assert!(
+        matches!(read_one(b"GLOB",[field(b"FNAM",b"s"),field(b"FLTV",&3.5f32.to_le_bytes())].concat()).kind,LootKind::Global(g) if g.value==3.5 && g.value_type==b's')
+    );
+    for tag in [b"REFR", b"ACHR"] {
+        assert!(
+            matches!(read_one(tag,[field(b"XOWN",&link),field(b"XRNK",&(-1i32).to_le_bytes())].concat()).kind,
+            LootKind::Placed(p) if p.owner==Some(GLOBAL) && p.faction_rank==Some(-1))
+        );
+    }
+    let r = read_one(b"NPC_", field(b"SNAM", &[link, [255, 0, 0, 0]].concat()));
+    assert!(
+        matches!(r.kind,LootKind::Actor{factions,..} if factions==[Membership{faction:Some(GLOBAL),rank:-1}])
+    );
+    let fields = [
+        field(b"RNAM", &2u32.to_le_bytes()),
+        field(b"MNAM", &link),
+        field(
+            b"XNAM",
+            &[link, (-3i32).to_le_bytes(), 2u32.to_le_bytes()].concat(),
+        ),
+        field(b"VENC", &link),
+        field(b"VENV", &[8, 0, 16, 0, 30, 0, 0, 0, 1, 0, 0, 0]),
+        field(
+            b"PLVD",
+            &[6u32.to_le_bytes(), link, 40u32.to_le_bytes()].concat(),
+        ),
+        field(b"CTDA", &[1, 2, 3]),
+    ]
+    .concat();
+    let r = read_one(b"FACT", fields);
+    assert_eq!(r.raw[0].bytes, [1, 2, 3]);
+    let LootKind::Faction(f) = r.kind else {
+        panic!()
+    };
+    assert_eq!(
+        f.relations,
+        [Relation {
+            faction_or_race: Some(GLOBAL),
+            modifier: -3,
+            reaction: 2
+        }]
+    );
+    assert_eq!(
+        f.ranks[0].male_title,
+        Some(Text::Localized {
+            contributor: 1,
+            id: RAW
+        })
+    );
+    assert_eq!(f.merchant_container, Some(GLOBAL));
+    assert!(f.vendor_hours.unwrap().only_buys_stolen);
+    assert_eq!(
+        f.vendor_location.unwrap().value,
+        LocationValue::Form(Some(GLOBAL))
+    );
 }
 #[test]
 fn short_fields_inconsistent_counts_and_partial_tails_fail() {

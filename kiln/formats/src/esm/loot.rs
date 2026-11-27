@@ -1,6 +1,8 @@
 //! Loot fields from winning Skyrim records. Form links are session-global IDs, with
 //! on-disk zero represented by None. The supplying record owns its localized strings.
 //! Layouts: [xEdit Skyrim definitions](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsTES5.pas).
+mod groups;
+pub use groups::*;
 mod lists;
 pub use lists::*;
 
@@ -30,6 +32,7 @@ pub struct RawField {
 pub struct LootRecord {
     pub editor_id: Option<String>,
     pub name: Option<Text>,
+    pub keywords: Vec<Link>,
     /// In file order, so the quest readers can recover script and condition groups.
     pub raw: Vec<RawField>,
     pub kind: LootKind,
@@ -39,11 +42,33 @@ pub struct LootRecord {
 pub enum LootKind {
     Leveled(LeveledList),
     Container(Container),
-    ActorInventory(Vec<InventoryEntry>),
+    Actor {
+        inventory: Vec<InventoryEntry>,
+        factions: Vec<Membership>,
+    },
+    FormList(Vec<Link>),
+    Keyword {
+        color: Option<[u8; 4]>,
+    },
+    Faction(Faction),
+    Global(Global),
+    Placed(Placed),
 }
 
 pub fn supports(tag: &[u8; 4]) -> bool {
-    matches!(tag, b"LVLI" | b"LVLN" | b"CONT" | b"NPC_")
+    matches!(
+        tag,
+        b"LVLI"
+            | b"LVLN"
+            | b"CONT"
+            | b"NPC_"
+            | b"FLST"
+            | b"KYWD"
+            | b"FACT"
+            | b"GLOB"
+            | b"REFR"
+            | b"ACHR"
+    )
 }
 
 struct Fields<'a> {
@@ -141,7 +166,17 @@ pub fn read(ix: &MergedIndex, id: u32) -> R<LootRecord> {
     let kind = match &rec.header.tag {
         b"LVLI" | b"LVLN" => LootKind::Leveled(f.leveled()?),
         b"CONT" => LootKind::Container(f.container()?),
-        b"NPC_" => LootKind::ActorInventory(f.inventory()?),
+        b"NPC_" => LootKind::Actor {
+            inventory: f.inventory()?,
+            factions: f.memberships()?,
+        },
+        b"FLST" => LootKind::FormList(f.forms(b"LNAM")?),
+        b"KYWD" => LootKind::Keyword {
+            color: f.get(b"CNAM").map(|b| exact(b"CNAM", b)).transpose()?,
+        },
+        b"FACT" => LootKind::Faction(f.faction()?),
+        b"GLOB" => LootKind::Global(f.global()?),
+        b"REFR" | b"ACHR" => LootKind::Placed(f.placed()?),
         tag => return Err(EsmError(format!("unsupported loot record {}", latin1(tag)))),
     };
     let raw = all
@@ -156,6 +191,7 @@ pub fn read(ix: &MergedIndex, id: u32) -> R<LootRecord> {
         .collect();
     Ok(LootRecord {
         editor_id: f.get(b"EDID").map(latin1),
+        keywords: f.keywords()?,
         name: f.get(b"FULL").map(|b| f.text(b"FULL", b)).transpose()?,
         raw,
         kind,
