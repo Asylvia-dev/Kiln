@@ -686,6 +686,7 @@ impl Physics {
         b.w += dw;
     }
 
+    /// FNV-1a over body positions, orientations and linear velocities, in body order.
     pub fn hash(&self) -> u32 {
         let mut h: u32 = 0x811c_9dc5;
         let mut mix = |v: f32| {
@@ -712,6 +713,7 @@ impl Default for Physics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DT, TICK_HZ};
 
     /// A flat or tilted plane through the origin, as two big triangles.
     struct Plane {
@@ -728,8 +730,8 @@ mod tests {
     }
 
     fn sim(p: &mut Physics, secs: f32, world: &dyn StaticWorld, mut each: impl FnMut(&Physics)) {
-        for _ in 0..(secs * 60.0) as usize {
-            p.step(1.0 / 60.0, world);
+        for _ in 0..(secs * TICK_HZ as f32) as usize {
+            p.step(DT, world);
             each(p);
         }
     }
@@ -764,10 +766,10 @@ mod tests {
         let mut prev_x = p.bodies[1].x.x;
         let mut t = 0.0f32;
         sim(&mut p, 12.0, &Empty, |p| {
-            t += 1.0 / 60.0;
+            t += DT;
             let x = p.bodies[1].x.x;
             if prev_x > 0.0 && x <= 0.0 {
-                crossings.push(t - (x / (x - prev_x)) / 60.0);
+                crossings.push(t - (x / (x - prev_x)) / TICK_HZ as f32);
             }
             prev_x = x;
         });
@@ -803,7 +805,7 @@ mod tests {
         let mut worst_cone = 0f32;
         let mut t = 0.0f32;
         sim(&mut p, 4.0, &Empty, |p| {
-            t += 1.0 / 60.0;
+            t += DT;
             for j in &p.joints {
                 let (a, b) = (&p.bodies[j.a], &p.bodies[j.b]);
                 let gap = (a.world_point(j.pa) - b.world_point(j.pb)).len();
@@ -920,7 +922,7 @@ mod tests {
         let mut p = Physics::new();
         held_blade(&mut p, V3::ZERO, 50.0);
         p.bodies[0].x = v3(1.0, 0.0, 0.0);
-        p.step(1.0 / 60.0, &Empty);
+        p.step(DT, &Empty);
         // 50 N on 1.2 kg for 1/60 s: at most 0.69 m/s.
         let v = p.bodies[1].v.x;
         assert!(v > 0.3 && v < 0.7, "speed after one capped step {v:.3} m/s");
@@ -939,7 +941,7 @@ mod tests {
             p.bodies[0].v = v3(6.0, 0.0, 0.0);
             let (mut total, mut worst) = (V3::ZERO, 0f32);
             for _ in 0..12 {
-                p.step(1.0 / 60.0, &Empty);
+                p.step(DT, &Empty);
                 total += p.pair_impulse[0];
                 worst = worst.max(p.self_penetration());
             }

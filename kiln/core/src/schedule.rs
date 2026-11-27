@@ -2,9 +2,10 @@
 //! the resident's real walking speed. Only linked doors change coordinate spaces.
 
 use crate::m::V3;
+use crate::TICK_HZ;
 
 // Skyrim.esm GLOB 0000003A (TimeScale) is 20. Three 60 Hz ticks make one game second.
-pub const MINUTE_TICKS: u64 = 180;
+pub const MINUTE_TICKS: u64 = TICK_HZ as u64 * 60 / 20;
 pub const DAILY_TICKS: u64 = 1440 * MINUTE_TICKS;
 
 pub fn tick_at(hour: u8, minute: u8) -> Option<u64> {
@@ -101,7 +102,7 @@ impl Schedule {
         if stops.is_empty() || !speed_mps.is_finite() || speed_mps <= 0.0 {
             return Err("schedule needs an activity and a finite positive walk speed".into());
         }
-        let metres_per_tick = f64::from(speed_mps) / 60.0;
+        let metres_per_tick = f64::from(speed_mps) / f64::from(TICK_HZ);
         let mut previous = stops.last().unwrap().route.last().copied();
         let first_minute = stops[0].minute;
         let mut activities = Vec::with_capacity(stops.len());
