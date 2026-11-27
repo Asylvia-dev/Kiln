@@ -2,6 +2,14 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Quests run as authored by default, and named questlines are reimagined on the same framework
+
+The owner confirmed the vision: their own Skyrim install in a new engine, the world as Bethesda authored it, the body replaced, feel over polish. They added that some questlines should be reimagined: the Companions, the College of Winterhold and the Civil War, with "the framework for those ... roughly the same".
+
+So the quest, dialogue, condition and script runtime is built to run the installed quests as they are. That is the default, and a quest playing as it does in Skyrim is the proof the runtime is right. The same runtime must let Kiln's own content replace or extend a quest, because the reimagined lines are written in it. Running the installed scripts in an interpreter fits both: a faithful quest needs no rewrite, and a reimagined one is new content in the same form.
+
+The owner plays a clean install: five official masters, the four Creation Club add-ons bundled with Special Edition and the resource pack, no mods. Readers keep tolerating unusual data because it is cheap and a wrong assumption fails loudly, but mod support is not a goal to spend a lane on.
+
 ## 2026-11-27 — An INFO override can inherit its place in a topic
 
 Kiln keeps a same-topic override in its inherited slot when the plugin omits PNAM. A new INFO without PNAM appends, and an explicit link places the INFO after its predecessor. xEdit appends on absent PNAM without distinguishing overrides. The installed plugins supply PNAM on every override, so the inherited-slot rule remains a Kiln choice pending a vanilla SE comparison. [xEdit’s insertion routine](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbImplementation.pas#L26795-L26820)
