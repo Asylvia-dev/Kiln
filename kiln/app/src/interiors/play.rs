@@ -32,11 +32,11 @@ impl App {
             KeyCode::F5 => {
                 let save = self.game.snapshot();
                 validate_feet(&self.game.ground, &save)?;
-                save.write(slot)?;
+                save.write(slot, self.game.save_order())?;
                 self.notice("Game saved");
             }
             KeyCode::F9 => {
-                self.restore(Save::read(slot)?)?;
+                self.restore(Save::read(slot, self.game.save_order())?)?;
                 self.notice("Game loaded");
             }
             _ => return Err("expected a save or load action".into()),
@@ -206,6 +206,10 @@ impl App {
 }
 
 impl Game {
+    pub(crate) fn save_order(&self) -> &kiln_formats::loadorder::LoadOrder {
+        self.files.as_ref().expect("playable Skyrim install").index().order()
+    }
+
     pub(crate) fn snapshot(&self) -> Save {
         let mut save = self.visits.as_ref().expect("playable visits").save.clone();
         save.position = self.body.feet(1.0).into();

@@ -93,7 +93,7 @@ impl Visits {
                 return Ok((&t.reference, &back.reference));
             }
         }
-        Err(format!("no reciprocal passage from {outside} to {inside}").into())
+        Err(format!("no reciprocal passage from {outside:?} to {inside:?}").into())
     }
 
     pub fn files_for(&self, place: Place) -> &Arc<WorldFiles> {
@@ -108,8 +108,8 @@ impl Visits {
     pub fn inventory_line(&mut self) -> String {
         let mut stacks = BTreeMap::new();
         for item in self.save.inventory.values() {
-            let name = &self.names[&item.base.local];
-            *stacks.entry((name, item.base.local)).or_insert(0u64) += u64::from(item.count);
+            let name = &self.names[&item.base];
+            *stacks.entry((name, item.base)).or_insert(0u64) += u64::from(item.count);
         }
         let count = stacks.len();
         if count == 0 { return "Inventory is empty".into(); }
@@ -123,9 +123,9 @@ impl Visits {
         if !self.objects.contains_key(&save.place) { return Err("unknown saved place".into()); }
         for (id, item) in &save.inventory {
             let valid = self.objects.get(&id.place).is_some_and(|targets| targets.iter().any(|t|
-                t.destination.is_none() && t.reference.form == id.local() &&
-                t.reference.base == item.base.local && t.reference.count == item.count));
-            if !valid { return Err(format!("saved placement {:06X} no longer matches the install", id.local()).into()); }
+                t.destination.is_none() && t.reference.form == id.global &&
+                t.reference.base == item.base && t.reference.count == item.count));
+            if !valid { return Err(format!("saved placement {:06X} no longer matches the install", id.global).into()); }
         }
         Ok(())
     }
@@ -167,8 +167,8 @@ fn reciprocal(files: &WorldFiles, source: u32, link: esm::interior::Teleport) ->
 
 pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32, streaming: bool) -> Result<WorldData> {
     if save.place.is_interior() {
-        let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).map(|id| id.local()).collect();
-        let world = files.load_interior(save.place.local(), &taken)?;
+        let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).map(|id| id.global).collect();
+        let world = files.load_interior(save.place.global, &taken)?;
         if world.placed.iter().any(|r| taken.contains(&r.form)) { return Err("taken reference still in interior geometry".into()); }
         Ok(world)
     } else {

@@ -4,6 +4,7 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-26
 
+- Saves remember which plugin owns a place or item, so a carried stack survives changes to plugin slot numbers.
 - Skyrim updates, expansions, Creation Club and active mods now supply terrain, objects, item names, spells and navigation in their installed order. Fishing gear appears at the Riverwood waterfront when Fishing is installed.
 - Parts of a heavily instanced modded mesh stay visible when they share a name with an earlier part.
 - Modded objects can keep their geometry and textures when an exporter leaves an incorrect size or an incomplete texture list.

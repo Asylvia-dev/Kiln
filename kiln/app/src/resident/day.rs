@@ -154,7 +154,7 @@ impl App {
         let tick = saved.resident.unwrap().tick;
         let expected = rebuilt.schedule.sample(tick);
         check(expected.travelling && !self.game.resident.as_ref().unwrap().active, "resident should be walking off-screen")?;
-        let slot = saved.write_trip()?;
+        let slot = saved.write_trip(self.game.save_order())?;
         let result = (|| -> Result<()> {
             self.game.npc_wait(13, 0);
             self.visit_slot(crate::KeyCode::F9, &slot)?;
