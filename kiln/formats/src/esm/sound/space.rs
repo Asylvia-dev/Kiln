@@ -114,3 +114,23 @@ impl RegionAudio {
         Ok(())
     }
 }
+
+/// Audio projection of xEdit wbDefinitionsTES5.pas, CELL (XCAS, XCMO and XCLR).
+#[derive(Debug, Default)]
+pub struct CellAudio {
+    pub acoustic_space: Option<u32>,
+    pub music: Option<u32>,
+    pub regions: Vec<u32>,
+}
+
+impl CellAudio {
+    pub(super) fn field(&mut self, f: &Field<'_>) -> Result<()> {
+        match &f.tag {
+            b"XCAS" => self.acoustic_space = Some(f.link()?),
+            b"XCMO" => self.music = Some(f.link()?),
+            b"XCLR" => f.links(&mut self.regions)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}

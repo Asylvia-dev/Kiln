@@ -31,6 +31,9 @@ pub enum SoundData {
     Space(AcousticSpace),
     Reverb(Reverb),
     Region(RegionAudio),
+    Cell(CellAudio),
+    /// Worldspace music from ZNAM (xEdit wbDefinitionsTES5.pas, WRLD).
+    World { music: Option<u32> },
 }
 
 #[derive(Debug)]
@@ -45,6 +48,8 @@ impl SoundRecord {
         let record = index.get(id).filter(|r| r.header.flags & REC_DELETED == 0)
             .ok_or_else(|| EsmError(format!("missing live sound record {id:08X}")))?;
         let mut data = match &record.header.tag {
+            b"CELL" => SoundData::Cell(CellAudio::default()),
+            b"WRLD" => SoundData::World { music: None },
             b"ASPC" => SoundData::Space(AcousticSpace::default()),
             b"REVB" => SoundData::Reverb(Reverb::default()),
             b"REGN" => SoundData::Region(RegionAudio::default()),
@@ -66,6 +71,11 @@ impl SoundRecord {
                 continue;
             }
             let result = match &mut data {
+                SoundData::Cell(v) => v.field(&f),
+                SoundData::World { music } => {
+                    if &tag == b"ZNAM" { *music = Some(f.link()?); }
+                    Ok(())
+                }
                 SoundData::Space(v) => v.field(&f),
                 SoundData::Reverb(v) => v.field(&f),
                 SoundData::Region(v) => v.field(&f, &mut in_sound_entry),

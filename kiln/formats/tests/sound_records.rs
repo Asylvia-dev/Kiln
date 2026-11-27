@@ -136,3 +136,24 @@ fn acoustic_space_links_reverb_and_ordered_region_sound_groups() {
     assert_eq!((p.decay_ms,p.hf_reference_hz,p.room_filter,p.reverb_amplitude,p.density_percent), (513,1027,-1,-4,9));
     assert!(SoundRecord::read(&ix,0x823).is_err());
 }
+
+#[test]
+fn world_music_and_cell_region_links_use_the_winning_contributor() {
+    let p = Profile::new();
+    p.plugin("Skyrim.esm",1,&[], &[]);
+    let regions = [0x0100_0901u32,0,0x0100_0902].map(u32::to_le_bytes).concat();
+    let music = 0x0100_0910u32.to_le_bytes();
+    p.plugin("Small.esl",0x201,&["Skyrim.esm"], &[
+        record(b"WRLD",0,0x812,&field(b"ZNAM",&music)),
+        record(b"CELL",0,0x811,&[field(b"XCLR",&regions),field(b"XCAS",&0u32.to_le_bytes()),field(b"XCMO",&music)].concat()),
+        record(b"CELL",0,0x810,&field(b"XCLR",&[0;5])),
+    ].concat());
+    let ix = MergedIndex::build(&p.order("*Small.esl")).unwrap();
+    let SoundData::World {music} = sound(&ix,0x812) else { panic!() };
+    let SoundData::Cell(c) = sound(&ix,0x811) else { panic!() };
+    assert_eq!(music,Some(0xfe00_0910));
+    assert_eq!(c.music,music);
+    assert_eq!(c.acoustic_space,Some(0));
+    assert_eq!(c.regions,[0xfe00_0901,0,0xfe00_0902]);
+    assert!(SoundRecord::read(&ix,0x810).is_err());
+}
