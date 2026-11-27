@@ -557,8 +557,9 @@ pub struct Info {
 }
 impl Info {
     /// Reset interval in game hours, decoded from INFO ENAM.
+    /// <https://github.com/TES5Edit/TES5Edit/blob/5d23c1ace5de760080c281e0fbc900a7c170452a/Core/wbDefinitionsTES5.pas#L7777>
     pub fn reset_hours(&self) -> f32 {
-        f32::from(self.reset_hours_raw) / 2730.0
+        f32::from(self.reset_hours_raw) / 2730.625
     }
 }
 

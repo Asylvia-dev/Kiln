@@ -23,13 +23,15 @@ fn named_flags_reset_interval_and_empty_property_array_follow_the_disk_fields() 
     let p = Profile::new();
     let quest = record(b"QUST", 0, 0x800, &field(b"INDX", &[10, 0, 0x8e, 0]));
     let mut topic = record(b"DIAL", 0, 0x801, &[]);
-    let mut payload = field(b"ENAM", &[0x05, 0, 0x55, 0x05]); // 1,365 units = half an hour.
-                                                              // One script, one empty Object[] property.
+    let mut payload = field(b"ENAM", &[0x05, 0, 0x55, 0x05]);
+    // One script, one empty Object[] property.
     payload.extend(field(
         b"VMAD",
         &[5, 0, 2, 0, 1, 0, 1, 0, b'S', 0, 1, 0, 1, 0, b'P', 11, 1, 0, 0, 0, 0],
     ));
-    topic.extend(group(0x801, 7, &record(b"INFO", 0, 0x802, &payload)));
+    let mut infos = record(b"INFO", 0, 0x802, &payload);
+    infos.extend(record(b"INFO", 0, 0x803, &field(b"ENAM", &[0, 0, 0xff, 0xff])));
+    topic.extend(group(0x801, 7, &infos));
     let mut records = group(u32::from_le_bytes(*b"DIAL"), 0, &topic);
     records.extend(quest);
     p.plugin("Skyrim.esm", 1, &[], &records);
@@ -44,7 +46,10 @@ fn named_flags_reset_interval_and_empty_property_array_follow_the_disk_fields() 
     let info = reader.info(0x802).unwrap();
     assert_eq!(info.flags, flags::info::GOODBYE | flags::info::SAY_ONCE);
     assert_eq!(info.reset_hours_raw, 1365);
-    assert_eq!(info.reset_hours(), 0.5);
+    assert_eq!(info.reset_hours(), 24.0 * 1365.0 / f32::from(u16::MAX));
+    let full_day = reader.info(0x803).unwrap();
+    assert_eq!(full_day.reset_hours_raw, u16::MAX);
+    assert_eq!(full_day.reset_hours(), 24.0);
     let property = &info.scripts.as_ref().unwrap().scripts[0].properties[0];
     assert_eq!(property.kind, PropertyType::ObjectArray);
     assert!(property.values.is_empty());
