@@ -10,7 +10,18 @@ fn name(b: &Bsa) -> &str {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let data = PathBuf::from(std::env::args_os().nth(1).ok_or("pass the Skyrim SE Data directory")?);
+    let mut data = None;
+    let mut show_paths = false;
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--paths" {
+            show_paths = true;
+        } else if data.is_some() || arg.as_encoded_bytes().starts_with(b"-") {
+            return Err("usage: asset_probe [--paths] <Skyrim SE Data directory>".into());
+        } else {
+            data = Some(PathBuf::from(arg));
+        }
+    }
+    let data = data.ok_or("usage: asset_probe [--paths] <Skyrim SE Data directory>")?;
     let old = Archives::open_data_dir(&data)?;
     let assets = Archives::from_load_order(&LoadOrder::open(&data)?)?;
     if !assets.issues.is_empty() {
@@ -62,12 +73,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         let before = winners.get(path).copied();
         let after = assets.source(path)?;
         let from = before.map_or("(absent)", name);
-        let to = match &after {
-            Some(AssetSource::Archive(b)) => name(b).to_owned(),
-            Some(AssetSource::Loose(_)) => format!("loose Data\\{path}"),
-            None => "(absent)".into(),
+        let to = match after {
+            Some(AssetSource::Archive(b)) => name(b),
+            Some(AssetSource::Loose(_)) => "loose Data",
+            None => "(absent)",
         };
-        if from.eq_ignore_ascii_case(&to) { continue }
+        if from.eq_ignore_ascii_case(to) { continue }
         if let (Some(b), Some(_)) = (before, after) {
             if b.read(path)?.ok_or("legacy winner disappeared")? ==
                 assets.read(path)?.ok_or("profile winner disappeared")? {
@@ -78,7 +89,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("NOTE different bytes | {path} | {from} | {to}");
         } else {
             availability += 1;
-            println!("NOTE availability | {path} | {from} | {to}");
+            if show_paths {
+                println!("NOTE availability | {path} | {from} | {to}");
+            }
         }
     }
     for ((from, to), count) in identical {
