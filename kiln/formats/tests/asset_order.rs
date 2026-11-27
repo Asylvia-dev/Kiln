@@ -185,6 +185,30 @@ fn unreadable_active_archives_report_issues_without_hiding_valid_archives() {
     assert_eq!(assets.read(KEY).unwrap().unwrap(), b"later");
 }
 
+#[cfg(windows)]
+#[test]
+fn locked_loose_folder_is_reported_and_other_sources_stay_readable() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let f = Fixture::new();
+    f.plugin("Skyrim.esm");
+    fs::write(f.data().join("Skyrim - Misc.bsa"), archive(105, 3, b"archive")).unwrap();
+    let locked = f.data().join("meshes");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("test.nif"), b"unavailable").unwrap();
+    let sibling = f.data().join("textures");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("other.dds"), b"loose").unwrap();
+    // FILE_FLAG_BACKUP_SEMANTICS opens the directory itself. Deny sharing until the test ends.
+    let _lock = fs::OpenOptions::new().read(true).share_mode(0).custom_flags(0x02000000).open(&locked).unwrap();
+    assert!(fs::read_dir(&locked).is_err());
+
+    let assets = f.assets("");
+    assert!(assets.issues.iter().any(|issue| issue.contains("meshes: ")), "{:?}", assets.issues);
+    assert_eq!(assets.read(KEY).unwrap().unwrap(), b"archive");
+    assert_eq!(assets.read("textures/other.dds").unwrap().unwrap(), b"loose");
+}
+
 #[test]
 fn invalid_index_counts_offsets_and_sizes_are_rejected_before_payload_reads() {
     let f = Fixture::new();

@@ -44,7 +44,7 @@ pub struct Assets {
     loose: HashSet<String>,
     blocked_dirs: Vec<String>,
     pub archives: Archives,
-    /// Archive candidates that could not be read, with the name and underlying error.
+    /// Archives and loose entries that could not be indexed, with the path and underlying error.
     pub issues: Vec<String>,
 }
 
@@ -76,14 +76,13 @@ impl Archives {
             add(&format!("{stem}.bsa"));
             add(&format!("{stem} - Textures.bsa"));
         }
-        let mut loose = HashSet::new();
-        let mut blocked_dirs = Vec::new();
-        index_directory(&data, &data, &mut vec![data.clone()], &mut loose, &mut blocked_dirs)?;
-        Ok(Assets {
-            data, loose, blocked_dirs,
+        let mut assets = Assets {
+            data: data.clone(), loose: HashSet::new(), blocked_dirs: Vec::new(),
             archives: Archives { list },
             issues,
-        })
+        };
+        assets.index_directory(&data, &mut vec![data.clone()])?;
+        Ok(assets)
     }
 }
 
@@ -160,30 +159,42 @@ fn data_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     Ok(fs::metadata(&path)?.is_file().then_some(path))
 }
 
-// Follow links inside Data, but never enumerate outside it or recurse into a cycle.
-fn index_directory(root: &Path, dir: &Path, ancestors: &mut Vec<PathBuf>,
-    loose: &mut HashSet<String>, blocked_dirs: &mut Vec<String>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let key = path.strip_prefix(root).unwrap().to_string_lossy().replace('/', "\\").to_lowercase();
-        if path.is_dir() {
-            let real = path.canonicalize()?;
-            if !real.starts_with(root) || ancestors.contains(&real) {
-                blocked_dirs.push(format!("{key}\\"));
-                continue;
-            }
-            ancestors.push(real);
-            index_directory(root, &path, ancestors, loose, blocked_dirs)?;
-            ancestors.pop();
-        } else {
-            loose.insert(key);
-        }
-    }
-    Ok(())
-}
-
 impl Assets {
+    fn index_directory(&mut self, dir: &Path, ancestors: &mut Vec<PathBuf>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            match entry {
+                Ok(entry) => {
+                    let path = entry.path();
+                    if let Err(e) = self.index_entry(&path, &entry, ancestors) {
+                        self.issues.push(format!("{}: {e}", path.display()));
+                    }
+                }
+                Err(e) => self.issues.push(format!("{}: {e}", dir.display())),
+            }
+        }
+        Ok(())
+    }
+
+    fn index_entry(&mut self, path: &Path, entry: &fs::DirEntry, ancestors: &mut Vec<PathBuf>) -> io::Result<()> {
+        let kind = entry.file_type()?;
+        let key = path.strip_prefix(&self.data).unwrap().to_string_lossy().replace('/', "\\").to_lowercase();
+        let is_dir = if kind.is_symlink() { fs::metadata(path)?.is_dir() } else { kind.is_dir() };
+        if !is_dir {
+            self.loose.insert(key);
+            return Ok(());
+        }
+        // Check containment and cycles before descending, including through junctions.
+        let real = path.canonicalize()?;
+        if !real.starts_with(&self.data) || ancestors.contains(&real) {
+            self.blocked_dirs.push(format!("{key}\\"));
+            return Ok(());
+        }
+        ancestors.push(real);
+        let result = self.index_directory(path, ancestors);
+        ancestors.pop();
+        result
+    }
+
     pub fn loose_names(&self) -> impl Iterator<Item = &String> {
         self.loose.iter()
     }
