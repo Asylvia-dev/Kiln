@@ -215,6 +215,34 @@ fn errors_on_local_id_out_of_range_incomplete_field_or_trailing_byte() {
 }
 
 #[test]
+fn cnam_hashes_identify_known_sound_kinds_and_preserve_extensions() {
+    use kiln_formats::esm::sound::{DescriptorKind, TrackKind};
+    let extension = 0xdead_beefu32;
+    for (hash, expected) in [
+        (0x1eef_540a, DescriptorKind::Standard),
+        (extension, DescriptorKind::Unknown(extension)),
+    ] {
+        let ix = index(&record(b"SNDR", 0, 0x820, &field(b"CNAM", &hash.to_le_bytes())));
+        let SoundData::Descriptor(d) = sound(&ix, 0x820) else {
+            panic!()
+        };
+        assert_eq!(d.kind, Some(expected));
+    }
+    for (hash, expected) in [
+        (0x23f6_78c3, TrackKind::Palette),
+        (0x6ed7_e048, TrackKind::Single),
+        (0xa1a9_c4d5, TrackKind::Silent),
+        (extension, TrackKind::Unknown(extension)),
+    ] {
+        let ix = index(&record(b"MUST", 0, 0x820, &field(b"CNAM", &hash.to_le_bytes())));
+        let SoundData::Track(t) = sound(&ix, 0x820) else {
+            panic!()
+        };
+        assert_eq!(t.kind, Some(expected));
+    }
+}
+
+#[test]
 fn music_keeps_palette_repetitions_cues_loop_and_condition_bytes() {
     let tracks = [0x850u32, 0, 0x850].map(u32::to_le_bytes).concat();
     let loop_data = [1.5f32.to_le_bytes(), 8.25f32.to_le_bytes(), 3u32.to_le_bytes()].concat();
@@ -278,7 +306,7 @@ fn music_keeps_palette_repetitions_cues_loop_and_condition_bytes() {
 
 #[test]
 fn acoustic_space_links_reverb_and_ordered_region_sound_groups() {
-    let sound_entry = [0x820u32.to_le_bytes(), 10u32.to_le_bytes(), 35.25f32.to_le_bytes()].concat();
+    let sound_entry = [0x820u32.to_le_bytes(), 10u32.to_le_bytes(), 0.3525f32.to_le_bytes()].concat();
     let header = field(b"RDAT", &[7, 0, 0, 0, 1, 12, 0, 0]);
     let region = [
         header.clone(),
@@ -323,7 +351,7 @@ fn acoustic_space_links_reverb_and_ordered_region_sound_groups() {
     let e = &r.entries[0];
     assert_eq!((e.flags, e.priority, e.music), (1, 12, None));
     let a = &e.sounds[0];
-    assert_eq!((Some(a.sound), a.flags, a.chance), (s.ambient, 10, 35.25));
+    assert_eq!((Some(a.sound), a.flags, a.chance), (s.ambient, 10, 0.3525));
     assert_eq!(r.entries[1].music, Some(0));
     let SoundData::Reverb(r) = sound(&ix, s.reverb.unwrap()) else {
         panic!()

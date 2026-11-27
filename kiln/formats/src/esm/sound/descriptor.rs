@@ -3,7 +3,7 @@ use super::{Field, RawField, Result};
 /// xEdit wbDefinitionsTES5.pas, SNDR. Attenuation is stored in hundredths of a dB.
 #[derive(Debug, Default)]
 pub struct Descriptor {
-    pub kind: Option<u32>,
+    pub kind: Option<DescriptorKind>,
     pub category: Option<u32>,
     pub alternate_for: Option<u32>,
     pub output_model: Option<u32>,
@@ -12,6 +12,22 @@ pub struct Descriptor {
     pub levels: Option<Levels>,
     pub conditions: Vec<RawField>,
     pub localized_string: Option<Vec<u8>>,
+}
+
+/// SNDR.CNAM hashes in xEdit's TES5 definitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptorKind {
+    Standard,
+    Unknown(u32),
+}
+
+impl From<u32> for DescriptorKind {
+    fn from(hash: u32) -> Self {
+        match hash {
+            0x1EEF_540A => Self::Standard,
+            other => Self::Unknown(other),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -34,7 +50,7 @@ pub struct Levels {
 impl Descriptor {
     pub(super) fn field(&mut self, f: &mut Field<'_>) -> Result<()> {
         match &f.tag {
-            b"CNAM" => f.set(&mut self.kind, Field::uint)?,
+            b"CNAM" => f.set(&mut self.kind, |f| f.uint().map(DescriptorKind::from))?,
             b"GNAM" => f.set(&mut self.category, Field::link)?,
             b"SNAM" => f.set(&mut self.alternate_for, Field::link)?,
             b"ONAM" => f.set(&mut self.output_model, Field::link)?,
@@ -96,13 +112,17 @@ impl Marker {
     }
 }
 
-/// xEdit wbDefinitionsTES5.pas, SOPM. Each input channel routes to L/R/C/LFE/RL/RR/BL/BR.
+/// xEdit wbDefinitionsTES5.pas, SOPM.
 #[derive(Debug, Default)]
 pub struct OutputModel {
     pub flags: Option<u8>,
     pub unknown_nam1: Option<[u8; 2]>,
     pub reverb_send_percent: Option<u8>,
     pub kind: Option<u32>,
+    /// ONAM rows in file order, each routing to L/R/C/LFE/RL/RR/BL/BR.
+    /// Skyrim.esm's SOMStereo sends the first row to both front speakers, the second to
+    /// left speakers and the third to right speakers. Mono, stereo-left and stereo-right
+    /// inputs are inferred. [xEdit labels the rows by index and questions the third.](https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.x/Core/wbDefinitionsTES5.pas#L10332-L10347)
     pub routing: Option<[[u8; 8]; 3]>,
     pub attenuation: Option<Attenuation>,
     pub legacy_data: Vec<RawField>,

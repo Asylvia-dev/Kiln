@@ -92,6 +92,7 @@ pub struct RegionSound {
     pub sound: u32,
     /// Low four bits select pleasant, cloudy, rainy and snowy weather.
     pub flags: u32,
+    /// Playback chance as an authored fraction from 0.0 to 1.0.
     pub chance: f32,
 }
 
