@@ -2,7 +2,7 @@
 use crate::{casting::{Casting, Edge}, fight, gpu::{Gpu, SpellFrame}, spellmaker::Spellmaker, to_local, App, Bandit, Camera, DT};
 use glam::Vec3;
 use kiln_core::{m::V3, magic::{Equipped, Input}, swing::Footwork};
-use kiln_formats::{bsa::Archives, esm::Plugin, magic::MagicRecords};
+use kiln_formats::{bsa::Archives, esm::MergedIndex, magic::MagicRecords};
 use winit::{event::{ElementState, MouseButton}, keyboard::KeyCode};
 
 pub struct LiveMagic {
@@ -12,10 +12,10 @@ pub struct LiveMagic {
     pub previous_shoulder: f32,
 }
 
-pub fn load_art(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, records: &MagicRecords, cast: &Casting)
+pub fn load_art(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, records: &MagicRecords, cast: &Casting)
     -> Result<(), Box<dyn std::error::Error>> {
     for c in &cast.catalog {
-        gpu.load_spell_art(plugin, archives, records, &[c.ingredient.effect], c.ingredient.missile.form)?;
+        gpu.load_spell_art(index, archives, records, &[c.ingredient.effect], c.ingredient.missile.form)?;
     }
     Ok(())
 }
@@ -39,12 +39,39 @@ impl LiveMagic {
         events
     }
 
-    pub fn load(gpu: &mut Gpu, plugin: &Plugin, archives: &Archives, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
-        let records = MagicRecords::read(plugin)?;
+    pub fn load(gpu: &mut Gpu, index: &MergedIndex, archives: &Archives, origin: Vec3) -> Result<Self, Box<dyn std::error::Error>> {
+        let records = MagicRecords::read_merged(index)?;
         let cast = Casting::load(&records, origin)?;
-        load_art(gpu, plugin, archives, &records, &cast)?;
+        load_art(gpu, index, archives, &records, &cast)?;
         let book = Spellmaker::new(&cast)?;
         Ok(Self { cast, book, shoulder: 0., previous_shoulder: 0. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{optional_feature, test_install::{group, record, Profile}};
+    use kiln_formats::{esm, navmesh::Navmesh};
+
+    #[test]
+    fn rejected_mod_records_leave_other_features_available() {
+        let install = Profile::new();
+        let cell = 0x801;
+        let nav = group(cell, esm::G_CELL_CHILDREN, &record(b"NAVM", 0, 0x01000802, &[]));
+        install.plugin("Skyrim.esm", 1, &[], &record(b"KYWD", 0, 0x800, &[]));
+        for tag in [b"SPEL", b"MGEF", b"PROJ"] {
+            let records = [record(tag, 0, 0x01000803, &[]), nav.clone()].concat();
+            install.plugin("Broken.esp", 0, &["Skyrim.esm"], &records);
+            let index = MergedIndex::build(&install.order("*Broken.esp")).unwrap();
+            let magic = MagicRecords::read_merged(&index);
+            assert!(magic.as_ref().err().unwrap().to_string().contains("Broken.esp"));
+            assert!(optional_feature("spellcasting", magic).is_none());
+            let mesh = Navmesh::in_merged_cell(&index, cell);
+            assert!(mesh.as_ref().err().unwrap().to_string().contains("NAVM"));
+            assert!(optional_feature("Riverwood resident", mesh).is_none());
+            assert!(index.get(0x800).is_some());
+        }
     }
 }
 

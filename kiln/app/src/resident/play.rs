@@ -62,7 +62,7 @@ impl ResidentPlay {
     fn update_actor(&mut self, place: Place, viewer: Vec3, near: Option<(&Collision, &Tuning)>) {
         let s = self.life.schedule.sample(self.tick);
         let feet = nav::from_nav(s.waypoint.pos);
-        if s.waypoint.place != place.local() || feet.distance_squared(viewer) > 48.0 * 48.0 {
+        if s.waypoint.place != place.global || feet.distance_squared(viewer) > 48.0 * 48.0 {
             self.active = false;
             return;
         }

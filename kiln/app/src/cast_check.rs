@@ -1,10 +1,10 @@
 //! Replay the game-window commands against the actual Riverwood fight. A matched no-release
 //! run isolates the bolt's impulse and displacement from the bandit's own walking and animation.
 use crate::{casting::{Casting, Edge}, collision::Collision, fight, fight_check, start_yaw,
-    to_local, tuning::Tuning, world::WorldData, Body};
+    to_local, tuning::Tuning, world::{WorldData, WorldFiles}, Body};
 use glam::Vec3;
 use kiln_core::{health::Zone, m::V3, magic::Equipped, player::Ground, swing::{self, CutAim, Footwork, Swing}};
-use kiln_formats::{bsa::Archives, esm::Plugin, magic::MagicRecords};
+use kiln_formats::{bsa::Archives, esm::MergedIndex, magic::MagicRecords};
 use std::{error::Error, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +23,7 @@ struct Trace {
 
 struct Scene<'a> {
     data: &'a Path,
+    index: &'a MergedIndex,
     world: &'a WorldData,
     ground: &'a Collision,
     feet: Vec3,
@@ -106,7 +107,7 @@ impl Scene<'_> {
         body.streaming = true;
         let mut casting = Casting::load(&self.records, self.feet)?;
         let mut recorder = match shots {
-            Some((path, size)) => Some(crate::cast_shots::Recorder::new(self.data, self.world, &mut b, &casting, path, size)?),
+            Some((path, size)) => Some(crate::cast_shots::Recorder::new(self.data, self.index, &self.records, self.world, &mut b, &casting, path, size)?),
             None => None,
         };
         let (mut swing, mut cut_aim, mut last, mut landed) = (Swing::new(), CutAim::default(), swing::guard(), false);
@@ -421,8 +422,9 @@ fn check_catalog(mut records: MagicRecords) -> Result<(), Box<dyn Error>> {
 
 pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3, shots: Option<(&Path, (u32,u32))>) -> Result<(), Box<dyn Error>> {
     let yaw = fight_check::clear_heading(ground, feet, start_yaw(world, feet), 7.0);
-    let scene = Scene { data, world, ground, feet, yaw, arch: Archives::open_data_dir(data)?,
-        records: MagicRecords::read(&Plugin::open(&data.join("Skyrim.esm"))?)? };
+    let index = WorldFiles::records(data)?;
+    let scene = Scene { data, index: &index, world, ground, feet, yaw, arch: Archives::open_data_dir(data)?,
+        records: MagicRecords::read_merged(&index)? };
     let first = scene.trace(Trial::Cast, shots)?;
     let second = scene.trace(Trial::Cast, None)?;
     let control = scene.trace(Trial::Hold, None)?;

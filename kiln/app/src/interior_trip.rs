@@ -118,7 +118,7 @@ impl App {
         self.walk_and_use(RETURN_DOOR, false)?;
         self.game.check_marker(Place::world(TAMRIEL), EXIT)?;
         self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
-        let path = self.game.snapshot().write_trip()?;
+        let path = self.game.snapshot().write_trip(self.game.save_order())?;
         println!("PASS returned to the authored exterior marker and saved");
         println!("{SAVE_LINE}{}", path.display());
         Ok(())
@@ -130,7 +130,7 @@ impl App {
         self.game.check_inventory()?;
         // Seed a uniquely owned slot with distinct exterior state. A no-op F5
         // would leave that state behind and fail both following comparisons.
-        let slot = self.game.snapshot().write_trip()?;
+        let slot = self.game.snapshot().write_trip(self.game.save_order())?;
         println!("{SAVE_LINE}{}", slot.display());
         let line = self.game.visits.as_mut().ok_or("missing inventory")?.inventory_line();
         check(line == "Inventory 1/1   Iron Mace ×1", format!("unexpected restored inventory display: {line}"))?;
@@ -150,7 +150,7 @@ impl App {
         check(self.game.body.feet(1.0).distance(arrival) > 0.2, "indoor save pose remained on the marker")?;
         let indoors = self.game.snapshot();
         self.visit_slot(KeyCode::F5, &slot)?;
-        check(Save::read(&slot)? == indoors, "F5 did not write the indoor pose and inventory")?;
+        check(Save::read(&slot, self.game.save_order())? == indoors, "F5 did not write the indoor pose and inventory")?;
         let bits = indoors.position.into_iter().chain([indoors.yaw])
             .map(|v| format!("{:08x}", v.to_bits())).collect::<Vec<_>>().join(" ");
         println!("{POSE_LINE}{bits}");
@@ -300,7 +300,7 @@ impl Game {
     fn check_inventory(&self) -> Result<()> {
         let save = &self.visits.as_ref().ok_or("missing interactions")?.save;
         let id = Place::interior(TRADER).reference(MACE);
-        check(save.inventory.len() == 1 && save.inventory.get(&id).is_some_and(|i| i.base.local == MACE_BASE && i.count == 1),
+        check(save.inventory.len() == 1 && save.inventory.get(&id).is_some_and(|i| i.base == MACE_BASE && i.count == 1),
             format!("unexpected inventory {:#?}", save.inventory))
     }
 

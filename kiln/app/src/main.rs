@@ -77,6 +77,10 @@ mod pursuit;
 mod gpu;
 mod hud;
 mod save;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_install;
 mod interiors;
 mod interior_trip;
 mod interior_lights;
@@ -200,6 +204,10 @@ pub fn char_model(feet_render: Vec3, yaw: f32) -> glam::Mat4 {
     world::game_to_render() * glam::Mat4::from_translation(g) * glam::Mat4::from_rotation_z(yaw)
 }
 
+fn optional_feature<T, E: std::fmt::Display>(name: &str, result: Result<T, E>) -> Option<T> {
+    result.map_err(|e| eprintln!("kiln: {name} unavailable: {e}")).ok()
+}
+
 fn main() {
     let started = std::time::Instant::now();
     let mut a: Args = args();
@@ -210,22 +218,30 @@ fn main() {
         }
     }
     let data = modes::data_dir(&a);
+    // Static scenes can drop WorldFiles before a spell or fight check opens its records.
+    let _session_records = a.world.is_none().then(|| world::WorldFiles::records(&data).unwrap_or_else(|e| {
+        eprintln!("kiln: could not index Skyrim: {e}\nEnable the required masters and load them first, or repair or disable the affected plugin.");
+        std::process::exit(1)
+    }));
     let region_play = matches!(a.region, Some(RegionCommand::Play(_)));
-    let loaded = a.load.as_deref().map(save::Save::read).transpose().unwrap_or_else(|e| {
-        eprintln!("Could not read Kiln save: {e}"); std::process::exit(1)
-    });
     let play_shot = a.trip.is_some() || a.frames.is_some() && (a.whiterun_play || a.road_play || region_play || a.live_shot);
     let live = !(a.body || a.player || a.magic || a.cast || a.walk || (a.shot.is_some() && !a.road_bench && !play_shot));
-    let files = (a.world.is_none() && (live || region_play || loaded.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).expect("index Skyrim")));
-    let visits = if a.world.is_none() && ((live && !a.road_bench) || loaded.is_some()) {
+    let files = (a.world.is_none() && (live || region_play || a.load.is_some())).then(|| Arc::new(world::WorldFiles::open(&data).unwrap_or_else(|e| interiors::start_error("open Skyrim world", e))));
+    let loaded = a.load.as_deref().map(|path| {
+        let f = files.as_ref().expect("Skyrim save needs its load order");
+        save::Save::read(path, f.index().order())
+    }).transpose().unwrap_or_else(|e| interiors::start_error("read Kiln save", e));
+    let restoring = loaded.is_some();
+    let visits = if a.world.is_none() && ((live && !a.road_bench) || restoring) {
         let f = files.as_ref().unwrap();
-        let save = loaded.clone().unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
-        match interiors::Visits::open(f, &data, save) {
+        let save = loaded.unwrap_or_else(|| save::Save::new(save::Place::world(f.world_id()), [0.; 3], 0.));
+        match interiors::Visits::open(f, save) {
             Ok(v) => Some(v),
-            Err(e) if loaded.is_some() || a.trip.is_some() => interiors::start_error("open saved or required place", e),
+            Err(e) if restoring || a.trip.is_some() => interiors::start_error("open saved or required place", e),
             Err(e) => { eprintln!("kiln: Skyrim interactions unavailable: {e}"); None }
         }
     } else { None };
+    let loaded = visits.as_ref().filter(|_| restoring).map(|v| &v.save);
     let files = visits.as_ref().map(|v| v.files_for(v.save.place).clone()).or(files);
     let unopposed = visits.as_ref().is_some_and(|v| v.unopposed(v.save.place));
     let regional_start = if let Some(RegionCommand::Play(region)) = a.region {
@@ -263,7 +279,7 @@ fn main() {
         });
         province_start = Some(start);
         w
-    } else if let Some(saved) = &loaded {
+    } else if let Some(saved) = loaded {
         let w = interiors::scene(files.as_ref().unwrap(), saved, a.radius, live).unwrap_or_else(|e| interiors::start_error("load saved place", e));
         a.cell = w.centre;
         w
@@ -282,7 +298,7 @@ fn main() {
         Some((Vec3::new(wp.at.x, wp.solid, wp.at.y), 0.0))
     } else if a.trip == Some(interior_trip::Phase::CityEnter) { Some(whiterun_trip::player_start(&ground)) }
     else if a.whiterun_play { Some(whiterun::player_start(&ground)) } else { regional_start };
-    let mut body = if let Some(saved) = &loaded {
+    let mut body = if let Some(saved) = loaded {
         interiors::restored_body(&ground, saved).unwrap_or_else(|e| interiors::start_error("restore saved pose", e))
     } else if a.road_play || a.road_bench {
         let at = replay.as_ref().map(|r| r.spawn()).unwrap_or_else(road_crossing::road_spawn);
@@ -326,7 +342,7 @@ fn main() {
     }
 
     let start_yaw = if let Some(start) = &province_start { start.yaw }
-        else if let Some(saved) = &loaded { saved.yaw }
+        else if let Some(saved) = loaded { saved.yaw }
         else if let Some(r) = &replay { r.heading() }
         else if let Some((_, yaw)) = route_start { yaw }
         else if a.road_play { road_crossing::road_yaw() }
@@ -360,7 +376,7 @@ fn main() {
     if let Some(f) = bandit.as_mut().and_then(|b| b.fight.as_mut()) {
         match nav::Nav::load(&data, a.cell, a.radius.max(3)) {
             Ok(n) => {
-                println!("kiln: navigation: {} meshes, {} triangles around the start in {:.1} s", n.kept, n.mesh.tris.len(), n.seconds);
+                println!("kiln: navigation: {} meshes, {} triangles around the start in {:.3} s", n.kept, n.mesh.tris.len(), n.seconds);
                 f.pursuit.nav = Some(Arc::new(n));
             }
             Err(e) => eprintln!("kiln: no navigation meshes, he walks straight at you: {e}"),
@@ -370,9 +386,8 @@ fn main() {
         let (g, q) = b.sword.pose(&b.rd, 1.0);
         sword::unplace(to_local(b.rd.origin, body.eye(1.0)), sword::view_basis(cam.yaw, cam.pitch), g, q)
     });
-    let resident = visits.as_ref().map(|v|
-        resident::ResidentPlay::open(&v.tamriel, v, a.start_hour, a.show_clock, &tune.value)
-    ).transpose().unwrap_or_else(|e| interiors::start_error("load Riverwood resident", e));
+    let resident = visits.as_ref().and_then(|v| optional_feature("Riverwood resident",
+        resident::ResidentPlay::open(&v.tamriel, v, a.start_hour, a.show_clock, &tune.value)));
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
         game: Game {
@@ -672,10 +687,8 @@ impl ApplicationHandler for App {
         surface.configure(&gpu.device, &config);
         let files = self.game.files.clone();
         if let Some(files) = files.as_ref().filter(|_| self.game.replay.is_none()) {
-            match live_magic::LiveMagic::load(&mut gpu, files.plugin(), files.archives(), self.game.body.feet(1.0)) {
-                Ok(magic) => self.game.magic = Some(magic),
-                Err(e) => { self.game.failure = Some(format!("load spell ingredients: {e}")); el.exit(); return; }
-            }
+            self.game.magic = optional_feature("spellcasting", live_magic::LiveMagic::load(
+                &mut gpu, files.index(), files.archives(), self.game.body.feet(1.0)));
         }
         let mut uploader = gpu.stream_uploader();
         if self.game.body.interior {

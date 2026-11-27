@@ -237,7 +237,7 @@ mod tests {
     #[ignore = "installed Skyrim SE"]
     fn installed_embry_body_tracks_his_walk() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim Data")).unwrap();
-        let npc = kiln_formats::esm::resident::embry(files.plugin(), files.index()).unwrap();
+        let npc = kiln_formats::esm::resident::embry_merged(files.index()).unwrap();
         let tune = Tuning::default();
         let start = Vec3::new(5.0, 0.0, -5.0);
         let mut actor = ResidentActor::load(files.archives(), &npc, start, 0.0, Activity::Stand, &tune).unwrap();
@@ -287,9 +287,10 @@ mod tests {
     #[ignore = "installed Skyrim SE"]
     fn installed_embry_occupies_both_furniture_slots() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim Data")).unwrap();
-        let npc = kiln_formats::esm::resident::embry(files.plugin(), files.index()).unwrap();
+        let npc = kiln_formats::esm::resident::embry_merged(files.index()).unwrap();
         let tune = Tuning::default();
         let mut actor = ResidentActor::load(files.archives(), &npc, Vec3::ZERO, 0., Activity::Stand, &tune).unwrap();
+        let furniture = crate::resident::seat_models(&files, &npc);
         let motion = ChairMotion::load(files.archives(), npc.female).unwrap();
         let ground = Collision::from_parts((0,0), &[], Vec::new(), HashMap::new());
         let bones = ["NPC Pelvis [Pelv]","NPC L Foot [Lft ]","NPC R Foot [Rft ]","NPC R Hand [RHnd]"]
@@ -298,8 +299,8 @@ mod tests {
         let render = |[x,y,z]: [f32;3]| Vec3::new(x,z,-y)*UNIT_M;
         for (form, meal) in [(0x8afc5,true),(0x8afc2,false)] {
             let package = npc.packages.iter().find(|p| p.form == form).unwrap();
-            let m = package.seat(files.archives(), files.index()).unwrap().unwrap();
-            let entry = package.seat_approach(files.archives(), files.index(),0.4/UNIT_M).unwrap().unwrap();
+            let m = package.seat(files.archives(), &furniture).unwrap().unwrap();
+            let entry = package.seat_approach(files.archives(), &furniture,0.4/UNIT_M).unwrap().unwrap();
             let (approach, seat) = (render(entry.pos), render(m.pos));
             let mut preceding: Option<[Vec3;4]> = None;
             let mut worst_step = 0.0_f32;

@@ -2,6 +2,14 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Scale the navigation check to the installed order
+
+The owner chose a maximum of one malformed edge per 10,000 internal neighbour entries read. The ten-plugin profile contains 85 from Skyrim, 21 from Dawnguard and 116 from Dragonborn. A rate accommodates authored defects across expansions while exposing systematic misreads.
+
+## 2026-11-26 — Use the installed record order in play and checks
+
+Worlds, spells, navigation and residents share the winning records for the installed profile. Keeping the existing archive precedence lets us attribute changes in the world to specific records. Localized item names use their supplier’s English table. Furniture seats read the winning model from the existing archives.
+
 ## 2026-11-26 — Preserve readable mesh geometry
 
 Use the vertex descriptor, triangle count and block boundary to read geometry when an exporter writes a stale byte count. Each texture slot has its own length, so a short texture list can still supply the diffuse and normal maps. The shipped mesh digest records the resulting geometry and materials before these changes.

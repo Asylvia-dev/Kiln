@@ -1,55 +1,40 @@
-//! Kiln's v1 save. Each inventory stack keeps the placed REFR it came from, so
+//! Kiln's save. Each inventory stack keeps the placed REFR it came from, so
 //! that exact instance stays absent when its cell is loaded again.
+use kiln_formats::loadorder::{FormId, LoadOrder};
 use std::collections::BTreeMap;
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const HEADER: &str = "KILN-SAVE\t1\n";
+const V1: &str = "KILN-SAVE\t1\n";
+const V2: &str = "KILN-SAVE\t2\n";
 const SOURCE: &str = "SkyrimSE";
-const MASTER: &str = "Skyrim.esm";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Form {
-    plugin: &'static str,
-    pub local: u32,
+// Simulation and merged record lookups use session IDs. Only the owning filename
+// and local number cross the disk boundary, even for references injected by an override.
+fn identity(order: &LoadOrder, global: u32) -> io::Result<(&str, u32)> {
+    let id = order.identity(global).ok_or_else(|| invalid(&format!("no plugin owns form {global:08x}")))?;
+    let owner = order.plugins().iter().find(|p| p.header.name.to_lowercase() == id.plugin())
+        .expect("identity comes from an active owner");
+    Ok((&owner.header.name, id.local))
 }
 
-impl Form {
-    fn skyrim(local: u32) -> Self {
-        Self { plugin: MASTER, local }
-    }
-
-    fn validate(self) -> io::Result<()> {
-        if (1..=0xff_ffff).contains(&self.local) {
-            Ok(())
-        } else {
-            Err(invalid("expected a nonzero plugin-local form ID"))
-        }
-    }
-
-    fn parse(plugin: &str, local: &str) -> io::Result<Self> {
-        if !plugin.eq_ignore_ascii_case(MASTER) {
-            return Err(invalid("save uses an unsupported plugin"));
-        }
-        let id = u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))?;
-        let form = Self::skyrim(id);
-        form.validate()?;
-        Ok(form)
-    }
+fn saved_form((name, local): (&str, u32)) -> String {
+    format!("{name}\t{local:06x}")
 }
 
-impl fmt::Display for Form {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}\t{:06x}", self.plugin, self.local)
-    }
+fn read_form(order: &LoadOrder, plugin: &str, local: &str) -> io::Result<u32> {
+    let local = u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))?;
+    let global = FormId::new(plugin, local).global(order).map_err(|e| invalid(&e.to_string()))?;
+    if global == 0 { return Err(invalid("null saved form ID")); }
+    Ok(global)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -60,33 +45,33 @@ enum Kind {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Place {
-    source: &'static str,
     kind: Kind,
-    form: Form,
+    pub global: u32,
 }
 
 impl Place {
     pub fn world(id: u32) -> Self {
-        Self { source: SOURCE, kind: Kind::Worldspace, form: Form::skyrim(id) }
+        Self { kind: Kind::Worldspace, global: id }
     }
 
     pub fn interior(id: u32) -> Self {
-        Self { kind: Kind::Interior, ..Self::world(id) }
+        Self { kind: Kind::Interior, global: id }
     }
 
     pub fn is_interior(self) -> bool {
         self.kind == Kind::Interior
     }
 
-    pub fn local(self) -> u32 {
-        self.form.local
+    pub fn reference(self, global: u32) -> ObjectId {
+        ObjectId { place: self, global }
     }
 
-    pub fn reference(self, local: u32) -> ObjectId {
-        ObjectId { place: self, form: Form::skyrim(local) }
+    fn fields(self, order: &LoadOrder) -> io::Result<String> {
+        let kind = if self.is_interior() { "cell" } else { "world" };
+        Ok(format!("{SOURCE}\t{kind}\t{}", saved_form(identity(order, self.global)?)))
     }
 
-    fn parse(source: &str, kind: &str, plugin: &str, id: &str) -> io::Result<Self> {
+    fn parse(order: &LoadOrder, source: &str, kind: &str, plugin: &str, id: &str) -> io::Result<Self> {
         if source != SOURCE {
             return Err(invalid("save uses an unsupported source game"));
         }
@@ -95,32 +80,19 @@ impl Place {
             "cell" => Kind::Interior,
             _ => return Err(invalid("unknown place kind")),
         };
-        Ok(Self { source: SOURCE, kind, form: Form::parse(plugin, id)? })
-    }
-}
-
-impl fmt::Display for Place {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = if self.is_interior() { "cell" } else { "world" };
-        write!(f, "{}\t{kind}\t{}", self.source, self.form)
+        Ok(Self { kind, global: read_form(order, plugin, id)? })
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ObjectId {
     pub place: Place,
-    form: Form,
-}
-
-impl ObjectId {
-    pub fn local(self) -> u32 {
-        self.form.local
-    }
+    pub global: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Item {
-    pub base: Form,
+    pub base: u32,
     pub count: u32,
 }
 
@@ -155,34 +127,42 @@ impl Save {
             return false;
         }
         if let std::collections::btree_map::Entry::Vacant(slot) = self.inventory.entry(id) {
-            slot.insert(Item { base: Form::skyrim(base), count });
+            slot.insert(Item { base, count });
             true
         } else {
             false
         }
     }
 
-    fn encode(&self) -> io::Result<String> {
-        self.place.form.validate()?;
+    // Skyrim.esm owns full slot zero in every supported profile. V1 allowed only its forms.
+    fn needs_v2(&self) -> bool {
+        let later = |id| id > 0x00ff_ffff;
+        later(self.place.global) || self.resident.is_some_and(|r| later(r.actor) || later(r.package))
+            || self.inventory.iter().any(|(id, item)| later(id.place.global) || later(id.global) || later(item.base))
+    }
+
+    fn encode(&self, order: &LoadOrder) -> io::Result<String> {
         if !self.position.iter().chain([&self.yaw]).all(|v| v.is_finite()) {
             return Err(invalid("player pose is not finite"));
         }
-        let mut text = String::from(HEADER);
+        let mut text = String::from(if self.needs_v2() { V2 } else { V1 });
         let [x, y, z] = self.position;
-        writeln!(text, "player\t{}\t{x}\t{y}\t{z}\t{}", self.place, self.yaw).unwrap();
+        writeln!(text, "player\t{}\t{x}\t{y}\t{z}\t{}", self.place.fields(order)?, self.yaw).unwrap();
         if let Some(r) = self.resident {
-            Form::skyrim(r.actor).validate()?;
-            Form::skyrim(r.package).validate()?;
-            writeln!(text, "resident\t{}\t{:06x}\t{}", Form::skyrim(r.actor), r.package, r.tick).unwrap();
+            let actor = identity(order, r.actor)?;
+            let package = identity(order, r.package)?;
+            write!(text, "resident\t{}\t", saved_form(actor)).unwrap();
+            if actor.0 != package.0 {
+                write!(text, "{}\t", package.0).unwrap();
+            }
+            writeln!(text, "{:06x}\t{}", package.1, r.tick).unwrap();
         }
         for (id, item) in &self.inventory {
-            id.place.form.validate()?;
-            id.form.validate()?;
-            item.base.validate()?;
             if item.count == 0 {
                 return Err(invalid("invalid item count"));
             }
-            writeln!(text, "taken\t{}\t{}\t{}\t{}", id.place, id.form, item.base, item.count).unwrap();
+            writeln!(text, "taken\t{}\t{}\t{}\t{}", id.place.fields(order)?,
+                saved_form(identity(order, id.global)?), saved_form(identity(order, item.base)?), item.count).unwrap();
         }
         let sum = checksum(&text);
         writeln!(text, "end\t{sum:08x}").unwrap();
@@ -192,8 +172,9 @@ impl Save {
         Ok(text)
     }
 
-    fn decode(text: &str) -> io::Result<Self> {
-        if !text.starts_with(HEADER) {
+    fn decode(text: &str, order: &LoadOrder) -> io::Result<Self> {
+        let v2 = text.starts_with(V2);
+        if !v2 && !text.starts_with(V1) {
             return Err(invalid("unrecognized Kiln save or unsupported version"));
         }
         let (body, sum) = text.rsplit_once("\nend\t").ok_or_else(|| invalid("missing save footer"))?;
@@ -208,13 +189,18 @@ impl Save {
             return Err(invalid("missing or malformed player record"));
         };
         let float = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| invalid("invalid player pose"));
-        let mut save = Self::new(Place::parse(source, kind, plugin, local)?, [float(x)?, float(y)?, float(z)?], float(yaw)?);
+        let mut save = Self::new(Place::parse(order, source, kind, plugin, local)?, [float(x)?, float(y)?, float(z)?], float(yaw)?);
         for line in lines {
             let fields: Vec<_> = line.splitn(11, '\t').collect();
-            if let ["resident", plugin, actor, package, tick] = fields.as_slice() {
+            if fields.first() == Some(&"resident") {
+                let (actor_plugin, actor, package_plugin, package, tick) = match fields.as_slice() {
+                    ["resident", owner, actor, package, tick] => (owner, actor, owner, package, tick),
+                    ["resident", owner, actor, other, package, tick] if v2 => (owner, actor, other, package, tick),
+                    _ => return Err(invalid("malformed resident record")),
+                };
                 let state = ResidentState {
-                    actor: Form::parse(plugin, actor)?.local,
-                    package: Form::parse(plugin, package)?.local,
+                    actor: read_form(order, actor_plugin, actor)?,
+                    package: read_form(order, package_plugin, package)?,
                     tick: tick.parse().map_err(|_| invalid("invalid resident tick"))?,
                 };
                 if save.resident.replace(state).is_some() { return Err(invalid("duplicate resident")); }
@@ -223,32 +209,33 @@ impl Save {
             let ["taken", source, kind, plugin, local, ref_plugin, reference, base_plugin, base, count] = fields.as_slice() else {
                 return Err(invalid("malformed taken item record"));
             };
-            let place = Place::parse(source, kind, plugin, local)?;
-            let id = ObjectId { place, form: Form::parse(ref_plugin, reference)? };
-            let base = Form::parse(base_plugin, base)?;
+            let place = Place::parse(order, source, kind, plugin, local)?;
+            let id = place.reference(read_form(order, ref_plugin, reference)?);
+            let base = read_form(order, base_plugin, base)?;
             let count = count.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| invalid("invalid item count"))?;
             if save.inventory.insert(id, Item { base, count }).is_some() {
                 return Err(invalid("duplicate taken reference"));
             }
         }
+        if !v2 && save.needs_v2() { return Err(invalid("v1 save uses an unsupported plugin")); }
         Ok(save)
     }
 
-    pub fn read(path: &Path) -> io::Result<Self> {
+    pub fn read(path: &Path, order: &LoadOrder) -> io::Result<Self> {
         let mut text = String::new();
         File::open(path)?.take(MAX_BYTES + 1).read_to_string(&mut text)?;
         if text.len() as u64 > MAX_BYTES {
             return Err(invalid("save exceeds the v1 size limit"));
         }
-        Self::decode(&text)
+        Self::decode(&text, order)
     }
 
-    pub fn write(&self, path: &Path) -> io::Result<()> {
+    pub fn write(&self, path: &Path, order: &LoadOrder) -> io::Result<()> {
         let dir = save_dir()?;
         if path.parent() != Some(dir.as_path()) {
             return Err(invalid("save destination lies outside the profile saves directory"));
         }
-        let contents = self.encode()?;
+        let contents = self.encode(order)?;
         fs::create_dir_all(&dir)?;
         let (temp, file) = create_unique(&dir, "quicksave", "tmp")?;
         let result = write_file(file, &contents).and_then(|_| fs::rename(&temp, path));
@@ -258,8 +245,8 @@ impl Save {
         result
     }
 
-    pub fn write_trip(&self) -> io::Result<PathBuf> {
-        let contents = self.encode()?;
+    pub fn write_trip(&self, order: &LoadOrder) -> io::Result<PathBuf> {
+        let contents = self.encode(order)?;
         let dir = save_dir()?;
         fs::create_dir_all(&dir)?;
         let (path, file) = create_unique(&dir, "interior-trip", "kiln")?;
@@ -311,25 +298,36 @@ fn write_file(mut file: File, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    use crate::test_install::Profile;
+
+    fn profile() -> Profile {
+        let p = Profile::new();
+        p.plugin("Skyrim.esm", 1, &[], &[]);
+        p
+    }
+
     #[test]
     fn one_placed_stack_stays_taken_after_a_save() {
+        let order = profile().order("");
         let world = Place::world(0x3c);
         let cell = Place::interior(0x3c);
         let item = cell.reference(0x1234);
         let mut save = Save::new(world, [1.5, -0.01, 60.0], -1.332);
         assert!(save.take(item, 0xff, 3));
         assert!(!save.take(item, 0xff, 3));
-        assert!(!save.is_taken(&world.reference(item.local())));
-        let encoded = save.encode().unwrap();
-        assert_eq!(Save::decode(&encoded).unwrap(), save);
-        assert!(Save::decode(&encoded.replace("-1.332", "-1.333")).is_err());
-        assert!(Save::decode(&format!("{encoded}junk")).is_err());
-        assert!(Save::decode(&encoded.replace("KILN-SAVE\t1", "KILN-SAVE\t2")).is_err());
-        assert!(Save::decode(&encoded[..encoded.len() - 4]).is_err());
+        assert!(!save.is_taken(&world.reference(item.global)));
+        let encoded = save.encode(&order).unwrap();
+        assert!(encoded.starts_with(V1) && encoded.contains("Skyrim.esm"));
+        assert_eq!(Save::decode(&encoded, &order).unwrap(), save);
+        assert!(Save::decode(&encoded.replace("-1.332", "-1.333"), &order).is_err());
+        assert!(Save::decode(&format!("{encoded}junk"), &order).is_err());
+        assert!(Save::decode(&encoded.replace("KILN-SAVE\t1", "KILN-SAVE\t2"), &order).is_err());
+        assert!(Save::decode(&encoded[..encoded.len() - 4], &order).is_err());
     }
 
     #[test]
     fn rejects_semantically_invalid_data_with_a_valid_checksum() {
+        let order = profile().order("");
         let player = "player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0";
         let taken = "taken\tSkyrimSE\tcell\tSkyrim.esm\t000042\tSkyrim.esm\t000043\tSkyrim.esm\t000044\t2";
         for records in [
@@ -340,22 +338,82 @@ mod tests {
             format!("{player}\n{taken}\n{taken}"),
             format!("{player}\n{}", taken.replace("000044\t2", "000044\t0")),
         ] {
-            let body = format!("{HEADER}{records}\n");
-            assert!(Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body))).is_err());
+            let body = format!("{V1}{records}\n");
+            assert!(Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body)), &order).is_err());
         }
     }
 
     #[test]
+    fn saved_places_stacks_and_residents_follow_their_owners_after_reordering() {
+        let p = profile();
+        for name in ["Room.esp", "Earlier.esp", "Item.esl", "Earlier.esl"] {
+            p.plugin(name, 0, &["Skyrim.esm"], &[]);
+        }
+        let before = p.order("*Room.esp\n*Item.esl");
+        let after = p.order("*Earlier.esp\n*Room.esp\n*Earlier.esl\n*Item.esl");
+        let state = |order: &LoadOrder| {
+            let id = |plugin, local| FormId::new(plugin, local).global(order).unwrap();
+            let cell = Place::interior(id("Room.esp", 0x900));
+            let mut save = Save::new(cell, [0.; 3], 0.);
+            let placed = cell.reference(id("Item.esl", 0x901));
+            let base = id("Room.esp", 0x901);
+            assert!(save.take(placed, base, 2));
+            save.resident = Some(ResidentState { actor: base, package: id("Item.esl", 0x902), tick: 23 });
+            save
+        };
+        let first = state(&before);
+        let later = state(&after);
+        assert_ne!(first.place, later.place);
+        assert_ne!(first.inventory.keys().next().unwrap().global, later.inventory.keys().next().unwrap().global);
+        let text = first.encode(&before).unwrap();
+        assert!(text.starts_with(V2) && text.contains("Room.esp") && text.contains("Item.esl"));
+        assert_eq!(Save::decode(&text, &after).unwrap(), later);
+        let (body, _) = text.rsplit_once("end\t").unwrap();
+        for (body, valid) in [(body.replace("Room.esp", "rOoM.eSp"), true), (body.replacen(V2, V1, 1), false)] {
+            assert_eq!(Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body)), &after).is_ok(), valid);
+        }
+        assert!(Save::decode(&text, &p.order("*Room.esp")).is_err());
+    }
+
+    #[test]
+    fn each_non_skyrim_owner_requires_v2_even_without_a_split_resident_row() {
+        let p = profile();
+        p.plugin("Room.esp", 0, &["Skyrim.esm"], &[]);
+        let order = p.order("*Room.esp");
+        let later = FormId::new("Room.esp", 0x801).global(&order).unwrap();
+        for (player, place, object, base, actor, package) in [
+            (later, 1, 2, 3, 4, 5), (1, later, 2, 3, 4, 5), (1, 1, later, 3, 4, 5),
+            (1, 1, 2, later, 4, 5), (1, 1, 2, 3, later, 5), (1, 1, 2, 3, 4, later),
+        ] {
+            let mut save = Save::new(Place::world(player), [0.; 3], 0.);
+            save.take(Place::interior(place).reference(object), base, 1);
+            save.resident = Some(ResidentState { actor, package, tick: 9 });
+            let text = save.encode(&order).unwrap();
+            assert!(text.starts_with(V2));
+            assert_eq!(Save::decode(&text, &order).unwrap(), save);
+        }
+    }
+
+    #[test]
+    fn v1_resident_with_a_shared_owner_still_loads() {
+        let order = profile().order("");
+        let body = format!("{V1}player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0\nresident\tSkyrim.esm\t03550c\t08b827\t23\n");
+        let save = Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body)), &order).unwrap();
+        assert_eq!(save.resident, Some(ResidentState { actor: 0x3550c, package: 0x8b827, tick: 23 }));
+    }
+
+    #[test]
     fn replace_a_unique_slot_without_touching_the_quicksave() -> io::Result<()> {
+        let order = profile().order("");
         let mut save = Save::new(Place::interior(42), [0.0; 3], 0.0);
-        let path = save.write_trip()?;
+        let path = save.write_trip(&order)?;
         let result = (|| -> io::Result<()> {
             save.yaw = 2.0;
-            save.write(&path)?;
-            assert_eq!(Save::read(&path)?, save);
+            save.write(&path, &order)?;
+            assert_eq!(Save::read(&path, &order)?, save);
             save.yaw = f32::NAN;
-            assert!(save.write(&path).is_err());
-            assert_eq!(Save::read(&path)?.yaw, 2.0);
+            assert!(save.write(&path, &order).is_err());
+            assert_eq!(Save::read(&path, &order)?.yaw, 2.0);
             Ok(())
         })();
         fs::remove_file(path)?;

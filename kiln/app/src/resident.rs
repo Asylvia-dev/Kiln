@@ -25,6 +25,17 @@ fn native(p: [f32; 3]) -> V3 {
 }
 
 
+// The archive-only furniture reader needs just the model of each package target.
+pub(crate) fn seat_models(files: &WorldFiles, person: &Resident) -> kiln_formats::esm::Index {
+    let mut models = kiln_formats::esm::Index::default();
+    for marker in person.packages.iter().filter_map(|p| p.interaction) {
+        if let Some(path) = files.index().models().get(&marker.base) {
+            models.models.insert(marker.base, path.clone());
+        }
+    }
+    models
+}
+
 struct Life {
     person: Resident,
     schedule: Schedule,
@@ -44,21 +55,20 @@ struct GroundPoint {
 
 impl Life {
     fn read(files: &WorldFiles, visits: &Visits) -> Result<Self> {
-        let person = resident::embry(files.plugin(), files.index())?;
+        let person = resident::embry_merged(files.index())?;
         let inn = person.home.cell;
         let world = files.world_id();
         let (outside_ref, inside_ref) = visits.passage(Place::world(world), Place::interior(inn))?;
         let outer = inside_ref.teleport.ok_or("missing exterior arrival")?.pos;
         let inner = outside_ref.teleport.ok_or("missing interior arrival")?.pos;
-        let group = files.index().interiors[&inn].children.ok_or("inn has no cell children")?;
-        let interior = Navmesh::in_cell(files.plugin(), group)?;
+        let interior = Navmesh::in_merged_cell(files.index(), inn)?;
         let mut exterior = Vec::new();
         // Only the nine cells around this door and the inside of the inn are needed.
         let cell = |v: f32| (v / 4096.0).floor() as i32;
         for y in cell(outer[1])-1..=cell(outer[1])+1 {
             for x in cell(outer[0])-1..=cell(outer[0])+1 {
-                if let Some(group) = files.index().cells.get(&(world,x,y)).and_then(|c| c.children) {
-                    exterior.extend(Navmesh::in_cell(files.plugin(), group)?);
+                if let Some(cell) = files.index().cell_at(world, x, y) {
+                    exterior.extend(Navmesh::in_merged_cell(files.index(), cell.form)?);
                 }
             }
         }
@@ -88,13 +98,14 @@ impl Life {
         let mut destinations = Vec::new();
         let mut markers = BTreeMap::new();
         let mut seats = BTreeMap::new();
+        let furniture = seat_models(files, &person);
         for &(minute, id) in &switches {
             let p = person.packages.iter().find(|p| p.form == id).unwrap();
-            if let Some(seat) = p.seat(files.archives(), files.index())? {
+            if let Some(seat) = p.seat(files.archives(), &furniture)? {
                 seats.insert(id, seat);
             }
             // Stand clear of the furniture on an allowed entry side of its selected slot.
-            let m = p.seat_approach(files.archives(), files.index(), BODY_RADIUS / UNIT_M)?
+            let m = p.seat_approach(files.archives(), &furniture, BODY_RADIUS / UNIT_M)?
                 .or(p.interaction).unwrap_or(p.anchor);
             markers.insert(id, m);
             let goal = project(m.world.unwrap_or(m.cell), m.pos)?;

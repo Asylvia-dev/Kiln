@@ -4,21 +4,26 @@ use super::*;
 use std::error::Error;
 
 impl WorldFiles {
-    pub(crate) fn plugin(&self) -> &esm::Plugin { &self.plugin }
-    pub(crate) fn index(&self) -> &esm::Index { &self.ix }
+    pub(crate) fn index(&self) -> &esm::MergedIndex { &self.ix }
     pub(crate) fn archives(&self) -> &Archives { &self.arch }
     pub(crate) fn world_id(&self) -> u32 { self.world }
+
+    pub(crate) fn item_names(&self) -> Result<HashMap<u32, String>, Box<dyn Error>> {
+        // Localized FULLs already prefer loose STRINGS. Keep their archive fallback
+        // in the same directory order as the rest of the game.
+        let mut strings = Archives::from_load_order(self.ix.order())?;
+        strings.archives = Archives::open_data_dir(self.ix.order().data_dir())?;
+        self.ix.item_names(&strings)
+    }
 
     pub(crate) fn references_at(&self, cell: (i32, i32), radius: i32) -> Result<Vec<esm::Reference>, esm::EsmError> {
         self.references(CellRect::square(cell.0, cell.1, radius))
     }
 
-    /// The caller scopes the taken local IDs to this Skyrim.esm interior.
+    /// The caller scopes the taken session-global reference IDs to this interior.
     pub(crate) fn load_interior(&self, cell: u32, taken: &HashSet<u32>) -> Result<WorldData, Box<dyn Error>> {
-        let group = self.ix.interiors.get(&cell).and_then(|c| c.children)
-            .ok_or_else(|| format!("no interior children for CELL {cell:08X}"))?;
         let mut point_lights = Vec::new();
-        let mut refs = self.ix.references_with_lights(&self.plugin, group, |r, l| {
+        let mut refs = self.ix.placements_with_lights(cell, |r, l| {
             if !taken.contains(&r.form) && self.visible(r) && l.flags & esm::lights::OFF_BY_DEFAULT == 0
                 && l.radius > 0.0 && l.fade > 0.0 {
                 point_lights.push(PlacedLight {
@@ -32,7 +37,7 @@ impl WorldFiles {
         })?;
         point_lights.sort_unstable_by_key(|light| light.form);
         refs.retain(|r| !taken.contains(&r.form));
-        let light = self.ix.interior_lighting(&self.plugin, cell)?;
+        let light = self.ix.interior_lighting(cell)?;
         let mut interior_instances = Vec::new();
         let (mut ld, placed, count, hidden, no_model) = place_references(self, &refs, true, Some(&mut interior_instances));
         let overrides = finish_materials(&mut ld, &mut []);
@@ -57,7 +62,7 @@ impl WorldFiles {
         let mut targets = Vec::new();
         let mut meshes = HashMap::new();
         for r in refs.iter().filter(|r| self.visible(r)) {
-            let Some(model) = self.ix.models.get(&r.base) else { continue };
+            let Some(model) = self.ix.models().get(&r.base) else { continue };
             if !meshes.contains_key(model) {
                 let model_path = kiln_formats::norm_path(model);
                 if hidden_model(&model_path) { continue; }
@@ -235,10 +240,10 @@ mod tests {
     fn both_stops_offer_only_drawn_reference_meshes() {
         let data = find_data_dir(None).expect("installed Skyrim");
         let files = WorldFiles::open(&data).unwrap();
-        let names = files.index().item_names(files.archives(), &data, files.plugin()).unwrap();
+        let names = files.item_names().unwrap();
         for edid in ["RiverwoodRiverwoodTrader", "RiverwoodSleepingGiantInn"] {
-            let cell = files.ix.interior_by_edid[edid];
-            let refs = esm::Index::references(&files.plugin, files.ix.interiors[&cell].children.unwrap()).unwrap();
+            let cell = files.ix.interior_by_edid()[edid];
+            let refs = files.ix.placements(cell).unwrap();
             let eligible: Vec<_> = refs.into_iter().filter(|r| r.teleport.is_some() || names.contains_key(&r.base)).collect();
             let targets = files.activation_meshes(&eligible).unwrap();
             let mut room = files.load_interior(cell, &HashSet::new()).unwrap();
@@ -279,12 +284,12 @@ mod tests {
     fn trader_pickup_preserves_sibling_instances_and_matches_a_fresh_load() {
         let data = find_data_dir(None).expect("installed Skyrim");
         let files = WorldFiles::open(&data).unwrap();
-        let cell = files.ix.interior_by_edid["RiverwoodRiverwoodTrader"];
-        let refs = esm::Index::references(&files.plugin, files.ix.interiors[&cell].children.unwrap()).unwrap();
+        let cell = files.ix.interior_by_edid()["RiverwoodRiverwoodTrader"];
+        let refs = files.ix.placements(cell).unwrap();
         let mut room = files.load_interior(cell, &HashSet::new()).unwrap();
         let mut seen = HashMap::new();
         let (sibling, item) = refs.iter().filter(|r|
-            files.ix.base_tag.get(&r.base).is_some_and(esm::interior::takeable)
+            files.ix.base_tag().get(&r.base).is_some_and(esm::interior::takeable)
             && room.placed.iter().any(|p| p.form == r.form)
         ).find_map(|r| seen.insert(r.base, r.form).map(|first| (first, r.form))).expect("two instances of one item");
         let changed = room.remove_interior_reference(item);

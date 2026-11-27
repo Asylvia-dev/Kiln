@@ -56,6 +56,8 @@ fn whiterun_view(a: Args) {
 
 fn road_trip_views(a: Args) {
     let data = data_dir(&a);
+    // Walked and direct views replace the whole world but belong to the same run.
+    let _session_records = world::WorldFiles::records(&data).expect("index Skyrim");
     let out = std::path::Path::new(a.shot.as_deref().unwrap_or("shots/road-trip-views.png"));
     if let Err(e) = road_trip::views(&data, out, a.size.unwrap_or((1280, 720))) {
         eprintln!("FAIL road trip views: {e}");

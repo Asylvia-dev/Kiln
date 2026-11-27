@@ -192,7 +192,7 @@ mod tests {
         let cam = Camera { pos: body.eye(1.0), yaw: -entry.rot[2], pitch: -0.55, fov_y: 70f32.to_radians() };
         let t = Tuning::default();
         let mut avatar = IndoorAvatar::load(files.archives(), &ground, &body, &cam, &t).unwrap();
-        let records = kiln_formats::magic::MagicRecords::read(files.plugin()).unwrap();
+        let records = kiln_formats::magic::MagicRecords::read_merged(files.index()).unwrap();
         let mut cast = Casting::load(&records, feet).unwrap();
         let spell = cast.recipe([0, 1], 0).unwrap();
         let before = cast.caster.magicka;

@@ -10,8 +10,13 @@ pub(super) struct Stands {
 }
 
 impl Stands {
-    pub(super) fn new(refs: &[lod::TreeRef]) -> Self {
-        Self { cards: refs.iter().map(|r| r.form).collect(), trees: BTreeMap::new(), hidden: HashSet::new() }
+    pub(super) fn new(refs: &[lod::TreeRef], ix: &esm::MergedIndex) -> Self {
+        let cards: HashSet<u32> = refs.iter().map(|r| r.form).collect();
+        // Deleted references never reach observe(), but their archived billboards can survive.
+        let hidden = cards.iter().copied().filter(|&id| ix.get(id).is_some_and(|r|
+            r.header.tag == *b"REFR" && r.header.flags & esm::REC_DELETED != 0
+        )).collect();
+        Self { cards, trees: BTreeMap::new(), hidden }
     }
 
     pub(super) fn observe(&mut self, files: &WorldFiles, r: &esm::Reference) -> bool {
@@ -20,7 +25,7 @@ impl Stands {
         }
         if !files.visible(r) {
             self.hidden.insert(r.form);
-        } else if files.ix.base_tag.get(&r.base) == Some(b"TREE") {
+        } else if files.ix.base_tag().get(&r.base) == Some(b"TREE") {
             self.trees.entry(r.base).or_default().push((r.form, placement(r)));
         }
         true
@@ -29,9 +34,9 @@ impl Stands {
     pub(super) fn upload(&mut self, ld: &mut Loader, files: &WorldFiles) -> HashSet<u32> {
         let mut matched = HashSet::new();
         for (base, trees) in std::mem::take(&mut self.trees) {
-            let Some(model) = files.ix.models.get(&base) else { continue };
-            let snow = files.ix.dir_material.get(&base).and_then(|&(_, material)| {
-                files.ix.materials.get(&material).and_then(|m| Snow::from_mato(&m.data))
+            let Some(model) = files.ix.models().get(&base) else { continue };
+            let snow = files.ix.dir_material().get(&base).and_then(|&(_, material)| {
+                files.ix.materials().get(&material).and_then(|m| Snow::from_mato(&m.data))
             });
             let Some(shapes) = ld.model(model, false, true, true, snow, surf::TREE_STAND) else { continue };
             if shapes.is_empty() || shapes.iter().any(|&i| ld.parts[i].texture == 0) {
@@ -51,6 +56,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_winning_reference_deletion_hides_the_archive_card() {
+        use crate::test_install::{group, record, Profile};
+        let profile = Profile::new();
+        let trees = |flags| group(u32::from_le_bytes(*b"REFR"), esm::G_TOP, &record(b"REFR", flags, 0x900, &[]));
+        profile.plugin("Skyrim.esm", 1, &[], &trees(0));
+        let deleted = [trees(esm::REC_DELETED), record(b"STAT", esm::REC_DELETED, 0x901, &[])].concat();
+        profile.plugin("Cut.esp", 0, &["Skyrim.esm"], &deleted);
+        profile.plugin("Restore.esp", 0, &["Skyrim.esm"], &trees(0));
+        // The BTT also names a non-reference tombstone and a form with no winning record.
+        let cards = [0x900, 0x901, 0x902].map(|form| lod::TreeRef {
+            form, kind: 0, pos: [0.; 3], scale: 1., rot: 0.,
+        });
+        for (active, expected) in [("*Cut.esp", HashSet::from([0x900])), ("*Cut.esp\n*Restore.esp", HashSet::new())] {
+            let ix = esm::MergedIndex::build(&profile.order(active)).unwrap();
+            assert_eq!(Stands::new(&cards, &ix).hidden, expected);
+        }
+    }
+
+    #[test]
     #[ignore = "compares Tamriel tree LOD against the installed Whiterun conifers"]
     fn wall_pines_keep_the_reference_transform_and_an_atlas_fallback() {
         let files = WorldFiles::open(&find_data_dir(None).expect("Skyrim SE Data")).unwrap();
@@ -58,10 +82,30 @@ mod tests {
         let cards = lod::tree_refs(&block).unwrap();
         let refs = files.references(CellRect { lo: (4, -4), hi: (7, -1) }).unwrap();
         let scene = files.load_start(6, -6, 0).unwrap();
+        // Dawnguard deletes trees in this shipped BTT. Compare the rendered card roots
+        // with the winning records, including the surviving trees in the same block.
+        let block = files.arch.read(r"meshes\terrain\tamriel\trees\tamriel.4.44.-16.btt").unwrap().unwrap();
+        let dawnguard_cards = lod::tree_refs(&block).unwrap();
+        let roots: HashSet<_> = scene.parts.iter().filter(|p| p.surface.flags & surf::BILLBOARD != 0)
+            .flat_map(|p| p.vertices.iter().map(|v| v.pos.map(f32::to_bits))).collect();
+        let mut deleted = 0;
+        let mut surviving = 0;
+        for card in dawnguard_cards {
+            let Some(rec) = files.ix.get(card.form) else { continue };
+            let root = game_to_render().transform_point3(Vec3::from(card.pos)).to_array().map(f32::to_bits);
+            if rec.header.tag == *b"REFR" && rec.header.flags & esm::REC_DELETED != 0 {
+                assert!(!roots.contains(&root), "deleted BTT reference {:08X} still has a billboard", card.form);
+                deleted += 1;
+            } else if roots.contains(&root) {
+                surviving += 1;
+            }
+        }
+        assert!(deleted > 0 && surviving > 0, "expected both deleted and surviving tree cards");
+
         let mut verified = 0;
         for card in cards {
             let Some(r) = refs.iter().find(|r| r.form == card.form && files.visible(r)) else { continue };
-            let model = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models[&r.base]));
+            let model = format!(r"meshes\{}", kiln_formats::norm_path(&files.ix.models()[&r.base]));
             let mut shapes = HashSet::new();
             let mut atlas = false;
             let root = game_to_render().transform_point3(Vec3::from(card.pos));

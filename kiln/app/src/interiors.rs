@@ -1,4 +1,4 @@
-//! Resolve the playable doors once against Skyrim.esm. The XTEL on the door being
+//! Resolve the playable doors once against the installed records. The XTEL on the door being
 //! used owns the destination transform, in the other place's coordinate frame.
 mod play;
 mod avatar;
@@ -11,7 +11,6 @@ use glam::Vec3;
 use kiln_formats::esm::{self, Reference};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
-use std::path::Path;
 use std::sync::Arc;
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -38,17 +37,16 @@ pub(super) struct Visits {
 }
 
 impl Visits {
-    pub fn open(files: &Arc<WorldFiles>, data: &Path, save: Save) -> Result<Self> {
+    pub fn open(files: &Arc<WorldFiles>, mut save: Save) -> Result<Self> {
         let ix = files.index();
-        let names = ix.item_names(files.archives(), data, files.plugin())?;
+        let names = files.item_names()?;
         let exterior = Place::world(files.world_id());
         let mut objects = BTreeMap::from([(exterior, Vec::new())]);
         for edid in ["RiverwoodRiverwoodTrader", "RiverwoodSleepingGiantInn"] {
-            let &cell = ix.interior_by_edid.get(edid).ok_or_else(|| format!("missing {edid}"))?;
+            let &cell = ix.interior_by_edid().get(edid).ok_or_else(|| format!("missing {edid}"))?;
             let inside = Place::interior(cell);
-            let group = ix.interiors[&cell].children.ok_or_else(|| format!("no references in {edid}"))?;
             let mut contents = Vec::new();
-            for r in esm::Index::references(files.plugin(), group)?.into_iter().filter(|r| files.visible(r)) {
+            for r in ix.placements(cell)?.into_iter().filter(|r| files.visible(r)) {
                 if let Some(link) = r.teleport {
                     // An interior door can also open into another interior. Only a reciprocal
                     // reference in Tamriel establishes an exterior destination.
@@ -78,8 +76,8 @@ impl Visits {
         }
         if gates.is_empty() { return Err("WhiterunWorld has no reciprocal Tamriel gate".into()); }
         objects.insert(city_place, gates);
+        Self::reconcile(&objects, &mut save)?;
         let mut visits = Self { tamriel: files.clone(), city, objects, names, save, meshes: Default::default(), inventory_cursor: 0 };
-        visits.validate(&visits.save)?;
         visits.meshes = visits.targets(visits.files_for(visits.save.place), &visits.save)?;
         Ok(visits)
     }
@@ -95,7 +93,7 @@ impl Visits {
                 return Ok((&t.reference, &back.reference));
             }
         }
-        Err(format!("no reciprocal passage from {outside} to {inside}").into())
+        Err(format!("no reciprocal passage from {outside:?} to {inside:?}").into())
     }
 
     pub fn files_for(&self, place: Place) -> &Arc<WorldFiles> {
@@ -110,8 +108,8 @@ impl Visits {
     pub fn inventory_line(&mut self) -> String {
         let mut stacks = BTreeMap::new();
         for item in self.save.inventory.values() {
-            let name = &self.names[&item.base.local];
-            *stacks.entry((name, item.base.local)).or_insert(0u64) += u64::from(item.count);
+            let name = &self.names[&item.base];
+            *stacks.entry((name, item.base)).or_insert(0u64) += u64::from(item.count);
         }
         let count = stacks.len();
         if count == 0 { return "Inventory is empty".into(); }
@@ -121,14 +119,15 @@ impl Visits {
         format!("Inventory {}/{}   {name} ×{quantity}", index + 1, count)
     }
 
-    pub fn validate(&self, save: &Save) -> Result<()> {
-        if !self.objects.contains_key(&save.place) { return Err("unknown saved place".into()); }
-        for (id, item) in &save.inventory {
-            let valid = self.objects.get(&id.place).is_some_and(|targets| targets.iter().any(|t|
-                t.destination.is_none() && t.reference.form == id.local() &&
-                t.reference.base == item.base.local && t.reference.count == item.count));
-            if !valid { return Err(format!("saved placement {:06X} no longer matches the install", id.local()).into()); }
-        }
+    fn reconcile(objects: &BTreeMap<Place, Vec<Target>>, save: &mut Save) -> Result<()> {
+        if !objects.contains_key(&save.place) { return Err("unknown saved place".into()); }
+        save.inventory.retain(|id, item| {
+            let valid = objects.get(&id.place).is_some_and(|targets| targets.iter().any(|t|
+                t.destination.is_none() && t.reference.form == id.global &&
+                t.reference.base == item.base && t.reference.count == item.count));
+            if !valid { eprintln!("kiln: skipped saved item {:08X}: placement, base or count no longer matches the install", id.global); }
+            valid
+        });
         Ok(())
     }
 
@@ -161,6 +160,38 @@ impl Visits {
     }
 }
 
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use crate::test_install::{field, group, record, Profile};
+
+    #[test]
+    fn changed_placement_is_skipped_and_the_other_saved_stack_survives() {
+        let p = Profile::new();
+        let place = Place::interior(0x800);
+        let placed = |id, base: u32| record(b"REFR", 0, id, &field(b"NAME", &base.to_le_bytes()));
+        let children = |records: &[u8]| group(place.global, esm::G_CELL_CHILDREN, records);
+        let original = [placed(0x801, 0x901), placed(0x802, 0x902)].concat();
+        p.plugin("Skyrim.esm", 1, &[], &children(&original));
+        let mut save = Save::new(place, [1., 2., 3.], 0.5);
+        let order = p.order("");
+        let ix = esm::MergedIndex::build(&order).unwrap();
+        for r in ix.placements(place.global).unwrap() { save.take(place.reference(r.form), r.base, r.count); }
+        assert_eq!(save.inventory.len(), 2);
+        let path = save.write_trip(&order).unwrap();
+        p.plugin("Replacement.esp", 0, &["Skyrim.esm"], &children(&placed(0x801, 0x903)));
+        let active = p.order("*Replacement.esp");
+        let mut restored = Save::read(&path, &active).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let ix = esm::MergedIndex::build(&active).unwrap();
+        let targets = ix.placements(place.global).unwrap().into_iter()
+            .map(|reference| Target { reference, destination: None }).collect();
+        Visits::reconcile(&BTreeMap::from([(place, targets)]), &mut restored).unwrap();
+        save.inventory.remove(&place.reference(0x801));
+        assert_eq!(restored, save);
+    }
+}
+
 fn reciprocal(files: &WorldFiles, source: u32, link: esm::interior::Teleport) -> Result<Option<Reference>> {
     let at = world::game_to_render().transform_point3(link.pos.into());
     Ok(files.references_at(world::terrain_cell(at.x, at.z), 1)?.into_iter()
@@ -169,8 +200,8 @@ fn reciprocal(files: &WorldFiles, source: u32, link: esm::interior::Teleport) ->
 
 pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32, streaming: bool) -> Result<WorldData> {
     if save.place.is_interior() {
-        let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).map(|id| id.local()).collect();
-        let world = files.load_interior(save.place.local(), &taken)?;
+        let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).map(|id| id.global).collect();
+        let world = files.load_interior(save.place.global, &taken)?;
         if world.placed.iter().any(|r| taken.contains(&r.form)) { return Err("taken reference still in interior geometry".into()); }
         Ok(world)
     } else {
