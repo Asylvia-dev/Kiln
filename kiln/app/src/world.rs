@@ -1185,9 +1185,26 @@ impl WorldFiles {
         (cache.entries.len(), cache.bytes)
     }
 
+    /// A process keeps one immutable record snapshot per Skyrim install, including
+    /// across teardown and simultaneous opens by installed-data tests.
+    pub(crate) fn records(data: &Path) -> Result<Arc<esm::MergedIndex>, Box<dyn std::error::Error>> {
+        static INSTALLS: Mutex<Vec<Arc<esm::MergedIndex>>> = Mutex::new(Vec::new());
+        let data = data.canonicalize()?;
+        let mut installs = INSTALLS.lock().map_err(|_| "record snapshot lock poisoned")?;
+        if let Some(index) = installs.iter().find(|index| index.order().data_dir() == data) {
+            return Ok(Arc::clone(index));
+        }
+        let order = kiln_formats::loadorder::LoadOrder::open(&data)?;
+        let index = Arc::new(esm::MergedIndex::build(&order)?);
+        eprintln!("kiln: indexed {} active plugins", order.plugins().len());
+        installs.push(Arc::clone(&index));
+        Ok(index)
+    }
+
     pub(crate) fn open(data: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let arch = Archives::open_data_dir(data)?;
-        let plugin = esm::Plugin::open(&data.join("Skyrim.esm"))?;
+        let records = Self::records(data)?;
+        let plugin = records.plugin("Skyrim.esm").ok_or("Skyrim.esm missing from active load order")?;
         let ix = esm::Index::build(&plugin)?;
         let world = *ix.world_by_edid.get("Tamriel").ok_or("no Tamriel worldspace")?;
         // Enable parents may be in another cell, including outside the current near area.
@@ -1200,7 +1217,7 @@ impl WorldFiles {
         })?;
         let landscape = space::Landscape::read(&ix, &plugin, world, None)?;
         let mut files = Self {
-            arch: Arc::new(arch), plugin: Arc::new(plugin), ix: Arc::new(ix), world,
+            arch: Arc::new(arch), plugin, ix: Arc::new(ix), world,
             parent: None, landscape, city: Default::default(), persistent: Default::default(),
             persistent_ids: Default::default(), disabled: Arc::new(disabled),
             overrides: Overrides::open().map(Arc::new), texture_cache: Default::default(),
