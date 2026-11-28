@@ -1,53 +1,19 @@
 //! Validate the winning Skyrim scripts and count statically bound native call sites.
 use kiln_formats::{
-    bsa::{Archives, Assets},
+    bsa::Archives,
     loadorder::LoadOrder,
-    norm_path,
     pex::{
-        flags, DebugEvidence, DebugMismatch, Function, FunctionKind, Instruction, Object, Pex,
-        StringId, ValidationError, Value,
+        DebugEvidence, DebugMismatch, Function, FunctionKind, Instruction, Library, Object, Pex,
+        StringId, Value,
     },
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     error::Error,
-    fs,
     path::Path,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-
-fn script_paths(data: &Path, assets: &Assets) -> Result<BTreeSet<String>> {
-    let mut paths = BTreeSet::new();
-    for archive in &assets.archives.list {
-        for name in archive.names() {
-            if name
-                .strip_prefix("scripts\\")
-                .is_some_and(|file| !file.contains('\\') && file.ends_with(".pex"))
-            {
-                paths.insert(name.clone());
-            }
-        }
-    }
-    for entry in fs::read_dir(data)? {
-        let entry = entry?;
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case("Scripts")
-        {
-            continue;
-        }
-        for script in fs::read_dir(entry.path())? {
-            let script = script?;
-            let name = norm_path(&script.file_name().to_string_lossy());
-            if name.ends_with(".pex") && script.path().metadata()?.is_file() {
-                paths.insert(format!("scripts\\{name}"));
-            }
-        }
-    }
-    Ok(paths)
-}
 
 // Used only on indices already checked by the class indexer or by validation.
 fn name(pex: &Pex, id: StringId) -> &str {
@@ -66,11 +32,9 @@ enum Slot {
 struct Class {
     name: String,
     parent: String,
-    types: BTreeMap<String, String>,
     // None shadows parent declarations, including scripted methods and auto properties.
     declarations: BTreeMap<(Slot, String), Option<String>>,
     native_count: usize,
-    audited: bool,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -82,6 +46,9 @@ enum Receiver {
 
 #[derive(Default)]
 struct Census {
+    exit_jumps: usize,
+    conditions: usize,
+    non_bool_conditions: usize,
     opcodes: BTreeMap<&'static str, usize>,
     values: BTreeMap<&'static str, usize>,
     classes: BTreeMap<String, Class>,
@@ -109,36 +76,16 @@ fn receiver(pex: &Pex, obj: &Object, func: &Function, value: Value) -> Option<Re
 }
 
 impl Census {
-    fn index(&mut self, pex: &Pex) -> Result<()> {
-        for obj in &pex.objects {
-            let mut class = Class {
-                name: pex.string(obj.name)?.to_owned(),
-                parent: pex.string(obj.parent)?.to_ascii_lowercase(),
-                ..Class::default()
-            };
-            let variables = obj.variables.iter().map(|v| (v.name, v.ty));
-            let properties = obj.properties.iter().map(|p| (p.name, p.ty));
-            for (name, ty) in variables.chain(properties) {
-                class.types.insert(
-                    pex.string(name)?.to_ascii_lowercase(),
-                    pex.string(ty)?.to_ascii_lowercase(),
-                );
-            }
-            let key = class.name.to_ascii_lowercase();
-            if self.classes.contains_key(&key) {
-                return Err(format!("multiple winning objects named {key}").into());
-            }
-            self.classes.insert(key, class);
-        }
-        Ok(())
-    }
-
-    fn record(&mut self, pex: &Pex, obj: &Object) {
+    fn record(&mut self, lib: &Library, pex: &Pex, obj: &Object) {
+        let owner = name(pex, obj.name);
         let class = self
             .classes
-            .get_mut(&name(pex, obj.name).to_ascii_lowercase())
-            .expect("indexed class");
-        class.audited = true;
+            .entry(owner.to_ascii_lowercase())
+            .or_insert_with(|| Class {
+                name: owner.to_owned(),
+                parent: name(pex, obj.parent).to_ascii_lowercase(),
+                ..Class::default()
+            });
         for var in &obj.variables {
             *self.values.entry(var.default.kind()).or_default() += 1;
         }
@@ -149,14 +96,14 @@ impl Census {
         }
         let mut state_overrides = BTreeSet::new();
         for (key, func) in obj.functions() {
-            let native = func.flags & flags::NATIVE != 0;
+            let native = func.is_native();
             class.native_count += usize::from(native);
             let member = name(pex, key.name);
             let lower = member.to_ascii_lowercase();
             let slot = match key.kind {
                 FunctionKind::Getter => Slot::Get,
                 FunctionKind::Setter => Slot::Set,
-                FunctionKind::Method if func.flags & flags::GLOBAL != 0 => Slot::Global,
+                FunctionKind::Method if func.is_global() => Slot::Global,
                 _ => Slot::Method,
             };
             if key.state.is_some_and(|state| !name(pex, state).is_empty()) {
@@ -170,7 +117,37 @@ impl Census {
                 let declaration = native.then(|| format!("{}.{member}{suffix}", class.name));
                 class.declarations.insert((slot, lower), declaration);
             }
-            for inst in &func.instructions {
+            for (pc, inst) in func.instructions.iter().enumerate() {
+                match inst {
+                    Instruction::Jump { offset }
+                    | Instruction::JumpTrue { offset, .. }
+                    | Instruction::JumpFalse { offset, .. } => {
+                        self.exit_jumps += usize::from(
+                            pc as i64 + i64::from(*offset) == func.instructions.len() as i64,
+                        );
+                    }
+                    _ => {}
+                }
+                if let Instruction::JumpTrue { condition, .. }
+                | Instruction::JumpFalse { condition, .. } = inst
+                {
+                    self.conditions += 1;
+                    let is_bool = match condition {
+                        Value::Bool(_) => true,
+                        Value::Identifier(id) => {
+                            let symbol = name(pex, *id);
+                            func.locals
+                                .iter()
+                                .chain(&func.params)
+                                .find(|v| name(pex, v.name).eq_ignore_ascii_case(symbol))
+                                .map(|v| name(pex, v.ty))
+                                .or_else(|| lib.member_type(owner, symbol))
+                                .is_some_and(|ty| ty.eq_ignore_ascii_case("bool"))
+                        }
+                        _ => false,
+                    };
+                    self.non_bool_conditions += usize::from(!is_bool);
+                }
                 *self.opcodes.entry(inst.mnemonic()).or_default() += 1;
                 inst.visit_operands(|_, v| *self.values.entry(v.kind()).or_default() += 1);
                 let (target, slot, member) = match *inst {
@@ -218,23 +195,12 @@ impl Census {
         }
     }
 
-    fn inherited<'a, T>(
-        &'a self,
-        mut class: &'a str,
-        find: impl Fn(&'a Class) -> Option<T>,
-    ) -> Option<T> {
-        let mut seen = BTreeSet::new();
-        while seen.insert(class) {
-            let info = self.classes.get(class)?;
-            if let Some(found) = find(info) {
-                return Some(found);
-            }
-            class = &info.parent;
-        }
-        None
-    }
-
-    fn report(&self) {
+    fn report(&self, lib: &Library) {
+        println!("NOTE exit jumps {}", self.exit_jumps);
+        println!(
+            "NOTE non-Bool jump conditions {} of {}",
+            self.non_bool_conditions, self.conditions
+        );
         for &op in Instruction::MNEMONICS {
             println!("NOTE opcode {op} {}", self.opcodes.get(op).unwrap_or(&0));
         }
@@ -267,12 +233,18 @@ impl Census {
         let mut property_sites = 0;
         for ((target, slot, member), count) in &self.sites {
             let class = match target {
-                Receiver::Class(name) => Some(name),
-                Receiver::Member { owner, name } => self.inherited(owner, |c| c.types.get(name)),
+                Receiver::Class(name) => Some(name.as_str()),
+                Receiver::Member { owner, name } => lib.member_type(owner, name),
             };
             let key = (*slot, member.clone());
-            let native =
-                class.and_then(|class| self.inherited(class, |c| c.declarations.get(&key)));
+            let native = class.and_then(|class| {
+                lib.hierarchy(class).find_map(|(p, o)| {
+                    self.classes
+                        .get(&name(p, o.name).to_ascii_lowercase())?
+                        .declarations
+                        .get(&key)
+                })
+            });
             if let Some(Some(decl)) = native {
                 *calls.entry(decl).or_insert(0usize) += count;
                 if matches!(slot, Slot::Get | Slot::Set) {
@@ -489,78 +461,51 @@ fn main() -> Result<()> {
     let data = Path::new(&dir);
     let order = LoadOrder::open(data)?;
     let assets = Archives::from_load_order(&order)?;
-    let paths = script_paths(data, &assets)?;
+    let lib = Library::load(&assets)?;
     let mut failures = assets.issues.len();
     for issue in &assets.issues {
         eprintln!("FAIL archive {issue}");
     }
-    if paths.is_empty() {
+    if lib.names().next().is_none() {
         return Err("no winning scripts found".into());
     }
     let mut census = Census::default();
-    let mut scripts = Vec::new();
-    let mut bytes = 0u64;
+    let mut bytes = 0usize;
     let (mut trailing_files, mut trailing_bytes) = (0usize, 0usize);
-    for path in &paths {
-        let mut read = || -> Result<()> {
-            let data = assets.read(path)?.ok_or("winner disappeared")?;
-            bytes += data.len() as u64;
-            let pex = Pex::parse(&data)?;
-            census.index(&pex)?;
-            if !pex.trailing.is_empty() {
-                trailing_files += 1;
-                trailing_bytes += pex.trailing.len();
-                println!("NOTE {path} trailing bytes {}", pex.trailing.len());
-            }
-            scripts.push((path, pex));
-            Ok(())
-        };
-        if let Err(e) = read() {
-            eprintln!("FAIL {path}: {e}");
-            failures += 1;
-        }
-    }
     let mut clean = 0;
     let mut noted = 0;
     let mut audit = DebugAudit::default();
-    for (path, pex) in scripts {
-        let validation = pex.validate_with(|obj, variable: &str| {
-            let parent = name(&pex, obj.parent).to_ascii_lowercase();
-            let variable = variable.to_ascii_lowercase();
-            census
-                .inherited(&parent, |c| c.types.get(&variable))
-                .is_some()
-        });
-        match validation {
-            Ok(()) => {
-                audit.record(path, &pex, &[]);
-                clean += 1;
-            }
-            Err(ValidationError::Debug(rows)) => {
-                if !audit.record(path, &pex, &rows) {
-                    failures += 1;
-                    continue;
-                }
-                noted += 1;
-            }
-            Err(e) => {
-                eprintln!("FAIL {path}: {e}");
-                failures += 1;
-                continue;
-            }
+    let inherited_operands = std::cell::Cell::new(0usize);
+    for class in lib.names() {
+        let path = format!(r"scripts\{class}.pex");
+        let (pex, obj) = lib.get(class).expect("indexed PEX class");
+        bytes += lib.byte_len(class).expect("indexed PEX size");
+        if !pex.trailing.is_empty() {
+            trailing_files += 1;
+            trailing_bytes += pex.trailing.len();
+            println!("NOTE {path} trailing bytes {}", pex.trailing.len());
         }
-        for obj in &pex.objects {
-            census.record(&pex, obj);
+        let rows = pex.validate_with(|obj, variable| {
+            let found = lib.member_type(name(pex, obj.parent), variable).is_some();
+            inherited_operands.set(inherited_operands.get() + usize::from(found));
+            found
+        })?;
+        if !audit.record(&path, pex, &rows) {
+            failures += 1;
+            continue;
         }
+        clean += usize::from(rows.is_empty());
+        noted += usize::from(!rows.is_empty());
+        census.record(&lib, pex, obj);
     }
+    println!("NOTE inherited operands {}", inherited_operands.get());
     audit.report();
     println!(
         "NOTE winning scripts {} bytes {bytes} clean {clean} with shipped debug notes {noted}",
-        paths.len()
+        lib.names().count()
     );
     println!("NOTE trailing scripts {trailing_files} bytes {trailing_bytes}");
-    census.classes.retain(|_, class| class.audited);
-    census.report();
+    census.report(&lib);
     if failures > 0 {
         return Err(format!("{failures} PEX audit failures").into());
     }

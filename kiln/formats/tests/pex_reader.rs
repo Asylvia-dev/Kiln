@@ -1,6 +1,6 @@
 use kiln_formats::pex::{
-    flags, Arguments, DebugEvidence, FunctionKind, Instruction, OperandRole, Pex, PropertyBody, StringId,
-    ValidationError, Value,
+    flags, Arguments, DebugEvidence, FunctionKind, Instruction, Library, OperandRole, Pex, PropertyBody, StringId,
+    Value,
 };
 
 // String table slots are fixed so the synthetic bytecode uses the same references as its metadata.
@@ -698,9 +698,7 @@ fn pex_matches_debug_row_lengths_by_object_state_function_and_accessor_kind() {
             5 => rows[4].lines.push(0x4103),
             _ => unreachable!(),
         }
-        let Err(ValidationError::Debug(rows)) = p.validate() else {
-            panic!("expected a debug error in case {i}")
-        };
+        let rows = p.validate().expect("debug line mappings do not prevent execution");
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].entry, rows[0].instructions), (entry, count));
         if i == 0 {
@@ -719,4 +717,100 @@ fn pex_rejects_user_flag_bits_beyond_the_mask() {
     let mut p = valid();
     p.user_flags[0].bit = 32;
     assert!(p.validate().is_err());
+}
+
+#[test]
+fn pex_refuses_literal_storage_receivers_and_array_handles() {
+    // Replace a three-byte identifier with a three-byte string literal on the wire.
+    // These fixtures all start with zero or more consecutive identifier operands.
+    for opcode in 1..36 {
+        let slots: &[usize] = match opcode {
+            1..=19 | 27 | 30 | 33 => &[0],
+            23 | 28 => &[1, 2],
+            24 | 29 => &[1],
+            25 => &[2],
+            31 | 32 | 34 | 35 => &[0, 1],
+            _ => &[],
+        };
+        for &slot in slots {
+            let mut ops = code();
+            let tag = &mut ops[opcode][1 + 3 * slot];
+            assert_eq!(*tag, 1);
+            *tag = 2;
+            let file = Pex::parse(&fixture(&ops, false).bytes).unwrap();
+            assert!(
+                file.validate().unwrap_err().to_string().contains("literal string"),
+                "opcode {opcode} slot {slot}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pex_library_checks_winner_names_cycles_and_file_local_symbols() {
+    let mut library = Library::new();
+    assert!(library.insert("absent", valid()).is_err());
+    let mut child = valid();
+    child.objects[1].parent = StringId(FIRST);
+    child.objects[1].states[0].functions[0].body.instructions = vec![Instruction::Return {
+        value: Value::Identifier(StringId(MEMBER)),
+    }];
+    library.insert("SECOND", child).unwrap();
+    assert!(
+        library.validate("second").is_err(),
+        "inherited member requires a loaded parent"
+    );
+    library.insert("first", valid()).unwrap();
+    library.validate("SECOND").unwrap();
+    assert_eq!(library.member_type("SecOnD", "mEMber"), Some("Int"));
+    assert_eq!(
+        library
+            .hierarchy("second")
+            .map(|(p, o)| p.string(o.name).unwrap())
+            .collect::<Vec<_>>(),
+        ["Second", "First"]
+    );
+    assert!(library.insert("FIRST", valid()).is_err());
+    let mut cycle = valid();
+    cycle.strings[FIRST as usize] = "Parent".to_owned();
+    cycle.objects[0].parent = StringId(SECOND);
+    assert!(library.insert("parent", cycle).is_err());
+    assert!(library.get("parent").is_none());
+    let (file, object) = library.get("First").unwrap();
+    let global = &object.states[0].functions[0].body;
+    assert!(global.is_global() && global.is_native());
+    let ordinary = &object.states[1].functions[0].body;
+    assert!(!ordinary.is_global() && !ordinary.is_native());
+    assert_eq!(file.string(object.name).unwrap(), "First");
+}
+
+#[test]
+fn pex_static_fragment_trace_excludes_other_fragments_on_same_script() {
+    let mut file = valid();
+    let mut state = file.objects[0].states.remove(1);
+    state.name = StringId(EMPTY);
+    let mut fragment = state.functions.pop().unwrap();
+    fragment.body.instructions = vec![Instruction::CallMethod {
+        method: StringId(METHOD),
+        receiver: Value::Identifier(StringId(SELF)),
+        dest: Value::Identifier(StringId(LOCAL)),
+        args: Arguments {
+            count: 0,
+            values: vec![],
+        },
+    }];
+    let mut native = file.objects[0].states[0].functions.pop().unwrap();
+    native.name = StringId(METHOD);
+    native.body.flags = flags::NATIVE;
+    let mut other = file.objects[1].states[0].functions.pop().unwrap();
+    other.name = StringId(SECOND);
+    state.functions = vec![fragment, native, other];
+    file.objects[0].states = vec![state];
+    let mut library = Library::new();
+    library.insert("first", file).unwrap();
+    let mut survey = kiln_formats::pex::survey::Survey::new(&library);
+    let natives = survey.fragment_natives("FIRST", "run").unwrap();
+    assert_eq!(natives.into_iter().collect::<Vec<_>>(), ["First.ForeignMethod"]);
+    assert!(survey.fragment_natives("first", "SECOND").unwrap().is_empty());
+    assert!(survey.fragment_natives("first", "missing").is_err());
 }

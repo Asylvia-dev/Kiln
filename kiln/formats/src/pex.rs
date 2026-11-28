@@ -159,6 +159,16 @@ pub struct Function {
     pub instructions: Vec<Instruction>,
 }
 
+impl Function {
+    pub fn is_native(&self) -> bool {
+        self.flags & flags::NATIVE != 0
+    }
+
+    pub fn is_global(&self) -> bool {
+        self.flags & flags::GLOBAL != 0
+    }
+}
+
 #[derive(Debug)]
 pub struct Declaration {
     pub name: StringId,
@@ -215,4 +225,7 @@ pub use instruction::{Arguments, Instruction, OperandRole};
 mod read;
 pub use read::Error;
 mod validate;
-pub use validate::{DebugEvidence, DebugMismatch, ValidationError};
+pub use validate::{DebugEvidence, DebugMismatch};
+mod library;
+pub use library::Library;
+pub mod survey;
