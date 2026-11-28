@@ -36,6 +36,16 @@ pub(super) struct Game {
 }
 
 impl Game {
+    pub(super) fn new(ground: Collision, body: Body, cam: Camera, initial: stream::Tile, tune: tuning::TuneFile) -> Self {
+        Self {
+            ground, body, cam, initial, tune, files: None, visits: None, resident: None, parked: None,
+            avatar: None, stream: None, replay: None, failure: None, world: None, bandit: None,
+            jump_queued: false, tune_poll: 0., hit_queued: None, reset_queued: false,
+            swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(), last_pose: crate::guard_pose(),
+            hitstop: 0., kick: (0., 0.), kick_v: (0., 0.), landed: false, magic: None,
+        }
+    }
+
     pub(crate) fn trip_magic(&self) -> Result<&live_magic::LiveMagic, &'static str> {
         self.magic.as_ref().ok_or("trip requires spellcasting")
     }

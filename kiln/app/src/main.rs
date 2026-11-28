@@ -390,12 +390,8 @@ fn main() {
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
         game: Game {
-            files, visits, resident, parked: None, avatar: None, stream: None,
-            initial: stream::Tile { centre: a.cell, radius: a.radius }, replay, failure: None,
-            world: Some(w), ground, body, cam, jump_queued: false,
-            bandit, tune, tune_poll: 0.0, hit_queued: None, reset_queued: false,
-            swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(), last_pose: initial_pose,
-            hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, magic: None,
+            files, visits, resident, replay, bandit, world: Some(w), last_pose: initial_pose,
+            ..Game::new(ground, body, cam, stream::Tile { centre: a.cell, radius: a.radius }, tune)
         },
         trip: a.trip, static_bench: a.static_bench, started, window_size: a.size, shot_path: a.shot,
         state: None, keys: HashSet::new(), grabbed: false, last: std::time::Instant::now(),
