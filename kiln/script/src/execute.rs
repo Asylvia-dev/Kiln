@@ -455,7 +455,12 @@ impl Vm {
                 args,
                 return_type: name(def.file, def.function.return_type)?.into(),
             };
-            match host.call(&call) {
+            match host.call(
+                &call,
+                &mut NativeArrays {
+                    heap: &mut self.arrays,
+                },
+            ) {
                 Reply::Ready(v) => self.finish(s, v)?,
                 Reply::Later => s.waiting = true,
             }

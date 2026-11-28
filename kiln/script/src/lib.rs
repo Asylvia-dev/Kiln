@@ -1,6 +1,7 @@
 //! Deterministic stacks for Skyrim PEX. The caller supplies the class library and native host.
 use kiln_formats::pex::{Pex, PropertyBody, Value as Operand};
 use std::collections::{BTreeMap, VecDeque};
+mod events;
 mod execute;
 mod lookup;
 mod value;
@@ -22,8 +23,33 @@ pub enum Reply {
     Ready(Value),
     Later,
 }
+/// The array portion of the machine that a native can access during a call.
+/// A host may retain array handles. Their elements always live in the owning VM.
+pub struct NativeArrays<'a> {
+    heap: &'a mut Vec<Array>,
+}
+impl NativeArrays<'_> {
+    pub fn new_array(&mut self, element_type: &str, values: Vec<Value>) -> Value {
+        let id = self.heap.len();
+        self.heap.push(Array {
+            ty: element_type.into(),
+            values,
+        });
+        Value::Array(id)
+    }
+
+    pub fn values(&self, value: &Value) -> Option<&[Value]> {
+        let Value::Array(id) = value else { return None };
+        Some(&self.heap.get(*id)?.values)
+    }
+
+    pub fn values_mut(&mut self, value: &Value) -> Option<&mut [Value]> {
+        let Value::Array(id) = value else { return None };
+        Some(&mut self.heap.get_mut(*id)?.values)
+    }
+}
 pub trait Host {
-    fn call(&mut self, call: &NativeCall) -> Reply;
+    fn call(&mut self, call: &NativeCall, arrays: &mut NativeArrays<'_>) -> Reply;
     /// Knowledge of the game object's type beyond its currently bound script views.
     fn cast_object(&mut self, _id: u64, _class: &str) -> bool {
         false
@@ -205,12 +231,10 @@ impl Vm {
     }
 
     pub fn array(&mut self, element_type: &str, values: Vec<Value>) -> Value {
-        let id = self.arrays.len();
-        self.arrays.push(Array {
-            ty: element_type.into(),
-            values,
-        });
-        Value::Array(id)
+        NativeArrays {
+            heap: &mut self.arrays,
+        }
+        .new_array(element_type, values)
     }
 
     /// Set an editor-supplied auto property before delivering events.

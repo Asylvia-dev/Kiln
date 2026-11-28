@@ -116,10 +116,10 @@ impl super::Vm {
                 _ => return Err(invalid()),
             },
             _ => match &v {
-                Object { id, class }
-                    if super::derives(lib, class, ty)
-                        || self.binding(lib, *id, ty).is_some()
-                        || host.cast_object(*id, ty) =>
+                // An upcast preserves virtual dispatch even before this host value is bound.
+                Object { class, .. } if super::derives(lib, class, ty) => v,
+                Object { id, .. }
+                    if self.binding(lib, *id, ty).is_some() || host.cast_object(*id, ty) =>
                 {
                     Object {
                         id: *id,
