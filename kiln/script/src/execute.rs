@@ -519,14 +519,13 @@ impl Vm {
             .last_mut()
             .ok_or_else(|| Fault::bytecode("empty live stack"))?;
         if let Some(job) = current.setup.pop_front() {
-            self.push(
-                lib,
-                s,
-                job.code,
-                Some(job.instance),
-                job.args,
-                Place::Discard,
-            )?;
+            let instance = &self.instances[job.instance];
+            if let Some(code) = job
+                .code
+                .or_else(|| method(lib, &instance.class, &instance.state, "OnInit", false))
+            {
+                self.push(lib, s, code, Some(job.instance), job.args, Place::Discard)?;
+            }
             return Ok(0);
         }
         let f = &*current;

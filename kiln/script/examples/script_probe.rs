@@ -538,6 +538,40 @@ impl<'a> Bindings<'a> {
         Ok((bindings, quests, declared))
     }
 
+    // All real object identities available to a fragment originate in VMAD. Natives
+    // yield synthetic IDs. Close over editor links before running initialization.
+    fn reachable(&mut self, quest: &Quest) -> Result<Vec<u64>> {
+        let mut ids = vec![u64::from(quest.id)];
+        ids.extend_from_slice(&quest.aliases);
+        let mut seen: BTreeSet<_> = ids.iter().copied().collect();
+        let mut next = 0;
+        while next < ids.len() {
+            let id = ids[next];
+            next += 1;
+            for s in self.scripts_on(id)? {
+                if s.status & script_status::REMOVED != 0 {
+                    continue;
+                }
+                for prop in &s.properties {
+                    if prop.status == property_status::REMOVED {
+                        continue;
+                    }
+                    for value in &prop.values {
+                        if let script::Value::Object(o) = value {
+                            if let Some(form) = o.form {
+                                let id = object_id(form, o.alias);
+                                if seen.insert(id) {
+                                    ids.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     fn scripts_on(&mut self, id: u64) -> Result<&[script::Script]> {
         if let std::collections::btree_map::Entry::Vacant(slot) = self.scripts.entry(id) {
             let mut scripts = Vec::new();
@@ -642,6 +676,71 @@ impl Bindings<'_> {
     }
 }
 
+// Identify the actual PEX operand at a failed instruction. These categories describe
+// the recording run; whether the same world value is missing in Skyrim needs gameplay.
+fn error_source(
+    lib: &Library,
+    e: &kiln_script::ScriptError,
+    host: &RecordingHost,
+) -> Result<(&'static str, String)> {
+    let (p, o) = lib.get(&e.class).ok_or("missing error class")?;
+    let f = o
+        .states
+        .iter()
+        .find(|s| p.string(s.name).ok() == Some(&e.state))
+        .and_then(|s| {
+            s.functions
+                .iter()
+                .find(|f| p.string(f.name).ok() == Some(&e.function))
+        })
+        .ok_or("missing error function")?;
+    let op = f
+        .body
+        .instructions
+        .get(e.pc)
+        .ok_or("missing faulting opcode")?;
+    if e.kind == ErrorKind::ArrayBounds
+        && e.class.eq_ignore_ascii_case("DLC1RadiantScript")
+        && e.function.eq_ignore_ascii_case("PlaceAtMeFromArray")
+        && host
+            .calls
+            .iter()
+            .rev()
+            .find(|c| c.method.eq_ignore_ascii_case("RandomInt"))
+            .is_some_and(|c| matches!(c.args.as_slice(), [Value::Int(1), Value::Int(n)] if *n >= 1))
+    {
+        return Ok((
+            "stand-in RandomInt returned zero below its requested minimum",
+            op.mnemonic().into(),
+        ));
+    }
+    let receiver = match (e.kind, op) {
+        (
+            ErrorKind::NoneReceiver,
+            Instruction::CallMethod { receiver, .. }
+            | Instruction::PropGet { receiver, .. }
+            | Instruction::PropSet { receiver, .. },
+        ) => receiver,
+        (
+            ErrorKind::NoneReceiver,
+            Instruction::ArrayGetElement { array, .. } | Instruction::ArraySetElement { array, .. },
+        ) => array,
+        _ => return Err(format!("unclassified script failure {e:?}").into()),
+    };
+    let kiln_formats::pex::Value::Identifier(id) = receiver else {
+        return Err("unexpected literal receiver".into());
+    };
+    let operand = p.string(*id)?;
+    let source = if f.body.params.iter().any(|v| v.name == *id) {
+        "missing world value passed as an argument"
+    } else if f.body.locals.iter().any(|v| v.name == *id) {
+        "missing world value in a local or intermediate result"
+    } else {
+        "missing world value in instance storage"
+    };
+    Ok((source, format!("{} {operand}", op.mnemonic())))
+}
+
 fn main() -> Result<()> {
     let arg = std::env::args_os()
         .nth(1)
@@ -669,13 +768,40 @@ fn main() -> Result<()> {
     let mut unavailable = Vec::new();
     let mut errors = BTreeMap::new();
     let (mut ended, mut suspended, mut budgeted, mut natives, mut claw) = (0, 0, 0, 0, 0);
+    let mut sites = BTreeMap::new();
+    let mut causes = BTreeMap::new();
+    let mut init_errors = BTreeMap::new();
+    let mut init_stacks = 0;
+    let mut init_suspended = 0;
     for q in &quests {
         let mut base = Vm::default();
         let owner = u64::from(q.id);
+        let reachable = bindings.reachable(q)?;
         let mut host = RecordingHost::new(&lib, Some(&mut bindings));
-        for id in std::iter::once(owner).chain(q.aliases.iter().copied()) {
-            base.attach(&lib, &mut host, id)?;
+        let mut initialization = Vec::new();
+        for id in reachable {
+            initialization.extend(base.attach(&lib, &mut host, id)?);
         }
+        // Charge initialization once per quest snapshot, outside every fragment's budget and trace.
+        base.run(&lib, &mut host, BUDGET * initialization.len().max(1));
+        for stack in initialization {
+            init_stacks += 1;
+            if base.suspended(stack) {
+                init_suspended += 1;
+            } else if base.take_result(stack).is_none() {
+                return Err(format!("{} initialization exhausted budget", q.name).into());
+            }
+        }
+        for error in base.errors.drain(..) {
+            let (source, _) = error_source(&lib, &error, &host)?;
+            *init_errors.entry((error.kind, source)).or_insert(0usize) += 1;
+        }
+        if base.dropped_errors != 0 {
+            return Err(format!("{} initialization diagnostics overflowed", q.name).into());
+        }
+        base.opcodes.fill(0);
+        let objects = host.objects;
+        let declared_objects = host.declared;
         let attached: Vec<_> = bindings
             .scripts_on(owner)?
             .iter()
@@ -695,6 +821,8 @@ fn main() -> Result<()> {
                 .ok_or_else(|| format!("{label}: missing instance binding"))?;
             let mut vm = base.clone();
             let mut host = RecordingHost::new(&lib, Some(&mut bindings));
+            host.objects.clone_from(&objects);
+            host.declared.clone_from(&declared_objects);
             vm.trace_calls = true;
             let start = vm.start(&lib, i, &s.function, vec![]);
             vm.trace_calls = false;
@@ -781,6 +909,9 @@ fn main() -> Result<()> {
                 }
                 claw += 1;
             }
+            if vm.dropped_errors != 0 {
+                return Err(format!("{label}: incomplete diagnostics").into());
+            }
             for e in &vm.errors {
                 if matches!(
                     e.kind,
@@ -792,6 +923,17 @@ fn main() -> Result<()> {
                 ) {
                     return Err(format!("{label}: {e:?}").into());
                 }
+                let (source, operand) = error_source(&lib, e, &host)?;
+                *causes.entry((e.kind, source)).or_insert(0usize) += 1;
+                *sites
+                    .entry((
+                        e.class.clone(),
+                        e.state.clone(),
+                        e.function.clone(),
+                        e.pc,
+                        operand,
+                    ))
+                    .or_insert(0usize) += 1;
                 let entry = errors.entry(e.kind).or_insert_with(|| {
                     (
                         0usize,
@@ -811,6 +953,15 @@ fn main() -> Result<()> {
     }
     if claw == 0 || ended + suspended + budgeted + unavailable.len() != declared {
         return Err("missing quest stage coverage".into());
+    }
+    println!(
+        "NOTE initializers stacks={init_stacks} suspended={init_suspended} errors={init_errors:?}"
+    );
+    for ((kind, cause), count) in causes {
+        println!("NOTE error cause {kind:?} {count} {cause}");
+    }
+    for ((class, state, function, pc, operand), count) in sites {
+        println!("  error site {count} {class}[{state}].{function}@{pc} {operand}");
     }
     println!("PASS MS13 per-fragment static trace fragments={claw}");
     for binding in &unavailable {

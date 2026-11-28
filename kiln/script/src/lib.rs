@@ -165,7 +165,8 @@ enum Place {
 }
 #[derive(Clone, Debug)]
 struct Setup {
-    code: FunctionRef,
+    // None delivers OnInit in the state left by the property setters.
+    code: Option<FunctionRef>,
     instance: usize,
     args: Vec<Value>,
 }
@@ -365,11 +366,16 @@ impl Vm {
         lib: &Library,
         host: &mut impl Host,
         object: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u64>, String> {
+        let mut stacks = Vec::new();
         for setup in self.prepare(lib, host, object)? {
-            self.launch(lib, setup.code, Some(setup.instance), setup.args)?;
+            let id = match setup.code {
+                Some(code) => self.launch(lib, code, Some(setup.instance), setup.args)?,
+                None => self.queue_event(setup.instance, "OnInit", Vec::new())?,
+            };
+            stacks.push(id);
         }
-        Ok(())
+        Ok(stacks)
     }
 
     fn prepare(
@@ -404,17 +410,24 @@ impl Vm {
                         PropertyBody::Accessors { set: Some(_), .. } => setup.push_back(Setup {
                             instance: id,
                             args: vec![value],
-                            code: FunctionRef {
+                            code: Some(FunctionRef {
                                 class: prop.owner.into(),
                                 body: Body::Accessor {
                                     index: prop.index,
                                     set: true,
                                 },
-                            },
+                            }),
                         }),
                         _ => return Err(format!("{}.{} has no setter", script.class, name)),
                     }
                 }
+            }
+            for instance in instances_before..self.instances.len() {
+                setup.push_back(Setup {
+                    instance,
+                    args: Vec::new(),
+                    code: None,
+                });
             }
             Ok(setup)
         })();

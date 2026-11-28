@@ -13,19 +13,28 @@ impl Vm {
         self.attach(lib, host, object)?;
         let mut stacks = Vec::new();
         for instance in self.bindings.get(&object).cloned().unwrap_or_default() {
-            let event = crate::Event {
-                instance,
-                name: name.into(),
-                args: args.clone(),
-            };
-            let stack = crate::Stack {
-                id: self.next_stack,
-                event: Some(event),
-                ..Default::default()
-            };
-            stacks.push(self.enqueue(stack)?);
+            stacks.push(self.queue_event(instance, name, args.clone())?);
         }
         Ok(stacks)
+    }
+
+    pub(super) fn queue_event(
+        &mut self,
+        instance: usize,
+        name: &str,
+        args: Vec<Value>,
+    ) -> Result<u64, String> {
+        let event = crate::Event {
+            instance,
+            name: name.into(),
+            args,
+        };
+        let stack = crate::Stack {
+            id: self.next_stack,
+            event: Some(event),
+            ..Default::default()
+        };
+        self.enqueue(stack)
     }
 
     pub fn suspended(&self, id: u64) -> bool {

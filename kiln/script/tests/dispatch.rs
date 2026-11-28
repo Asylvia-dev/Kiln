@@ -652,6 +652,44 @@ fn budget_boundaries_preserve_a_stacks_read_modify_write() {
 }
 
 #[test]
+fn attachment_initialization_reads_editor_values_once_before_the_first_event() {
+    struct Editor;
+    impl Host for Editor {
+        fn call(&mut self, _: &NativeCall, _: &mut NativeArrays) -> Reply {
+            unreachable!()
+        }
+        fn attachments(&mut self, _: u64, _: &mut NativeArrays) -> Result<Vec<kiln_script::Attachment>, String> {
+            Ok(vec![kiln_script::Attachment {
+                class: "Quest".into(),
+                properties: vec![("Start".into(), Value::Int(12))],
+            }])
+        }
+    }
+    let n = Names::default();
+    let stored = n.var("stored");
+    let init = n.function("None", &[], &[], vec![Op::IAdd { dest: stored, left: stored, right: P::Integer(1) }]);
+    let get = n.function("Int", &[], &[], vec![Op::Return { value: stored }]);
+    let mut obj = n.object("Quest", "", "", vec![n.state("", vec![("OnInit", init), ("OnHit", get)])]);
+    obj.variables.push(Variable { name: n.id("stored"), ty: n.id("Int"), default: P::None, user_flags: 0 });
+    obj.properties.push(Property {
+        name: n.id("Start"),
+        ty: n.id("Int"),
+        doc: n.id(""),
+        user_flags: 0,
+        flags: flags::AUTO | flags::READABLE | flags::WRITABLE,
+        body: PropertyBody::Auto { backing: n.id("stored") },
+    });
+    let mut lib = Library::default();
+    n.install(&mut lib, obj);
+    let mut vm = Vm::default();
+    for _ in 0..2 {
+        let hit = vm.event(&lib, &mut Editor, 1, "OnHit", vec![]).unwrap()[0];
+        vm.run(&lib, &mut Editor, 100);
+        assert_eq!(vm.take_result(hit), Some(Value::Int(13)));
+    }
+}
+
+#[test]
 fn growing_strings_and_repeated_errors_stay_bounded() {
     let n = Names::default();
     let text = n.var("text");
