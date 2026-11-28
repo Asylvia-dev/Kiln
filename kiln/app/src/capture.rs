@@ -1,5 +1,16 @@
 use crate::{body, gpu, player_body, world, Camera, Gpu, Vec3};
 
+#[test]
+fn tiny_offscreen_frames_render_without_an_install() {
+    let instance = wgpu::Instance::new(&Default::default());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("offscreen adapter");
+    let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let cam = Camera { pos: Vec3::ZERO, yaw: 0., pitch: 0., fov_y: 1. };
+    for (w, h) in [(1, 1), (2, 31), (62, 1), (1, 63)] {
+        assert_eq!(gpu.frames(&cam, w, h, 1).len(), (w * h * 4) as usize);
+    }
+}
+
 /// Renders a sequence of poses from one camera and tiles them into a film strip.
 pub(crate) fn film(w: &world::WorldData, cam: &Camera, ch: &body::Character, poses: &[Vec<glam::Mat4>], model: glam::Mat4, out: &str) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());

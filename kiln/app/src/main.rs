@@ -418,6 +418,12 @@ struct State {
     depth: wgpu::TextureView,
 }
 
+impl State {
+    fn drawable(&self) -> bool {
+        self.config.width > 0 && self.config.height > 0 && self.window.is_minimized() != Some(true)
+    }
+}
+
 /// The bandit standing in the yard: his look, his ragdoll data, his live body.
 struct Bandit {
     ch: body::Character,
@@ -760,8 +766,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(sz) => {
                 if let Some(s) = &mut self.state {
-                    s.config.width = sz.width.max(1);
-                    s.config.height = sz.height.max(1);
+                    s.config.width = sz.width;
+                    s.config.height = sz.height;
+                    if sz.width == 0 || sz.height == 0 { return; }
                     s.surface.configure(&s.gpu.device, &s.config);
                     s.depth = s.gpu.depth_view(s.config.width, s.config.height);
                 }
@@ -809,6 +816,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if !self.state.as_ref().is_some_and(State::drawable) { return; }
                 let now = std::time::Instant::now();
                 let timing = self.game.replay.is_some();
                 let stamp = || timing.then(std::time::Instant::now);
@@ -987,6 +995,6 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        if let Some(s) = &self.state { s.window.request_redraw(); }
+        if let Some(s) = self.state.as_ref().filter(|s| s.drawable()) { s.window.request_redraw(); }
     }
 }
