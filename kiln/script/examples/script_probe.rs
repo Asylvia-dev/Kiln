@@ -10,10 +10,10 @@ use kiln_formats::{
     pex::{survey::Survey, Instruction, Object, Pex},
 };
 use kiln_script::{
-    ErrorKind, Host, Library, NativeArrays, NativeCall, Reply, StartError, Value, Vm,
+    Attachment, ErrorKind, Host, Library, NativeArrays, NativeCall, Reply, StartError, Value, Vm,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     path::Path,
 };
@@ -52,7 +52,7 @@ fn argument(v: &Value) -> String {
     }
 }
 
-struct RecordingHost<'a> {
+struct RecordingHost<'a, 'b> {
     lib: &'a Library,
     index: Option<&'a MergedIndex>,
     calls: Vec<NativeCall>,
@@ -60,24 +60,24 @@ struct RecordingHost<'a> {
     objects: BTreeMap<String, u64>,
     declared: BTreeMap<u64, String>,
     pending: Option<u64>,
-    requested: BTreeSet<(u64, String)>,
+    bindings: Option<&'b mut Bindings<'a>>,
 }
 
-impl<'a> RecordingHost<'a> {
-    fn new(lib: &'a Library, index: Option<&'a MergedIndex>) -> Self {
+impl<'a, 'b> RecordingHost<'a, 'b> {
+    fn new(lib: &'a Library, bindings: Option<&'b mut Bindings<'a>>) -> Self {
         Self {
             lib,
-            index,
+            index: bindings.as_ref().map(|b| b.index),
             calls: vec![],
             objects: BTreeMap::new(),
             declared: BTreeMap::new(),
             pending: None,
-            requested: BTreeSet::new(),
+            bindings,
         }
     }
 }
 
-impl Host for RecordingHost<'_> {
+impl Host for RecordingHost<'_, '_> {
     fn call(&mut self, call: &NativeCall, arrays: &mut NativeArrays<'_>) -> Reply {
         self.calls.push(call.clone());
         // In the quest census, leave real waits pending. State checks drive the
@@ -117,6 +117,23 @@ impl Host for RecordingHost<'_> {
         Reply::Ready(value)
     }
 
+    fn default_view(&mut self, _object: u64, class: &str) -> bool {
+        self.lib.get(class).is_some()
+    }
+
+    fn attachments(
+        &mut self,
+        id: u64,
+        arrays: &mut NativeArrays<'_>,
+    ) -> std::result::Result<Vec<Attachment>, String> {
+        let Some(source) = self.bindings.as_mut() else {
+            return Ok(Vec::new());
+        };
+        source
+            .attachments(self.lib, id, arrays)
+            .map_err(|e| e.to_string())
+    }
+
     fn cast_object(&mut self, id: u64, class: &str) -> bool {
         // A native may declare a base type (e.g. ReferenceAlias.GetReference). Its synthetic
         // result may stand in for a requested subclass. Real form casts need a bound script.
@@ -129,9 +146,6 @@ impl Host for RecordingHost<'_> {
                     .is_some_and(|r| r.header.tag == *b"ACHR" && r.header.flags & REC_DELETED == 0)
             {
                 return true;
-            }
-            if id < SYNTHETIC {
-                self.requested.insert((id, class.to_ascii_lowercase()));
             }
             return false;
         };
@@ -164,8 +178,7 @@ fn state_call(
     let lib = host.lib;
     let stack = vm.start(lib, instance, method, args)?;
     vm.run(lib, host, BUDGET);
-    vm.result(stack)
-        .cloned()
+    vm.take_result(stack)
         .ok_or_else(|| format!("{method} did not finish: {:?}", vm.errors.first()).into())
 }
 
@@ -447,6 +460,7 @@ struct Quest {
 struct Bindings<'a> {
     index: &'a MergedIndex,
     scripts: BTreeMap<u64, Vec<script::Script>>,
+    stale: BTreeSet<String>,
 }
 
 impl<'a> Bindings<'a> {
@@ -454,6 +468,7 @@ impl<'a> Bindings<'a> {
         let mut bindings = Self {
             index,
             scripts: BTreeMap::new(),
+            stale: BTreeSet::new(),
         };
         let mut quests = Vec::new();
         let mut declared = 0;
@@ -557,12 +572,7 @@ fn property_type<'a>(lib: &'a Library, class: &str, name: &str) -> Result<Option
     Ok(None)
 }
 
-fn property_value(
-    vm: &mut Vm,
-    prop: &script::Property,
-    ty: &str,
-    links: &mut Vec<(u64, String)>,
-) -> Result<Value> {
+fn property_value(arrays: &mut NativeArrays, prop: &script::Property, ty: &str) -> Result<Value> {
     let element = ty.strip_suffix("[]").unwrap_or(ty);
     let mut values = Vec::new();
     for v in &prop.values {
@@ -571,7 +581,6 @@ fn property_value(
             script::Value::Object(o) => match o.form {
                 Some(f) => {
                     let id = object_id(f, o.alias);
-                    links.push((id, element.to_owned()));
                     Value::Object {
                         id,
                         class: element.to_owned(),
@@ -589,7 +598,7 @@ fn property_value(
         });
     }
     if ty.ends_with("[]") {
-        Ok(vm.array(element, values))
+        Ok(arrays.new_array(element, values))
     } else {
         values
             .pop()
@@ -597,52 +606,40 @@ fn property_value(
     }
 }
 
-fn bind_scripts(
-    lib: &Library,
-    vm: &mut Vm,
-    source: &mut Bindings,
-    mut todo: VecDeque<(u64, script::Script)>,
-    instances: &mut BTreeMap<(u64, String), usize>,
-    stale: &mut BTreeSet<String>,
-) -> Result<()> {
-    while let Some((id, script)) = todo.pop_front() {
-        let class = script.name.to_ascii_lowercase();
-        if script.status & script_status::REMOVED != 0
-            || instances.contains_key(&(id, class.clone()))
-        {
-            continue;
-        }
-        if lib.get(&class).is_none() {
-            stale.insert(format!("absent class {class}"));
-            continue;
-        }
-        let instance = vm.bind(lib, id, &class)?;
-        instances.insert((id, class.clone()), instance);
-        let mut links = Vec::new();
-        for prop in &script.properties {
-            if prop.status == property_status::REMOVED {
+impl Bindings<'_> {
+    fn attachments(
+        &mut self,
+        lib: &Library,
+        id: u64,
+        arrays: &mut NativeArrays,
+    ) -> Result<Vec<Attachment>> {
+        let scripts = self.scripts_on(id)?.to_vec();
+        let mut result = Vec::new();
+        for script in scripts {
+            if script.status & script_status::REMOVED != 0 {
                 continue;
             }
-            let Some(ty) = property_type(lib, &class, &prop.name)? else {
-                stale.insert(format!("absent property {class}.{}", prop.name));
-                continue;
-            };
-            let value = property_value(vm, prop, ty, &mut links)?;
-            vm.set_property(lib, instance, &prop.name, value)?;
-        }
-        // A typed VMAD link can refer to a custom script on a different quest or placed form.
-        for (target, ty) in links {
-            if instances.contains_key(&(target, ty.to_ascii_lowercase())) {
+            let class = script.name.to_ascii_lowercase();
+            if lib.get(&class).is_none() {
+                self.stale.insert(format!("absent class {class}"));
                 continue;
             }
-            for s in source.scripts_on(target)? {
-                if s.name.eq_ignore_ascii_case(&ty) {
-                    todo.push_back((target, s.clone()));
+            let mut properties = Vec::new();
+            for prop in &script.properties {
+                if prop.status == property_status::REMOVED {
+                    continue;
                 }
+                let Some(ty) = property_type(lib, &class, &prop.name)? else {
+                    self.stale
+                        .insert(format!("absent property {class}.{}", prop.name));
+                    continue;
+                };
+                properties.push((prop.name.clone(), property_value(arrays, prop, ty)?));
             }
+            result.push(Attachment { class, properties });
         }
+        Ok(result)
     }
-    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -669,29 +666,16 @@ fn main() -> Result<()> {
     let (mut bindings, quests, declared) = Bindings::read(&index, &reader)?;
     let mut survey = Survey::new(&lib);
     let mut opcodes = [0u64; 36];
-    let mut stale = BTreeSet::new();
     let mut unavailable = Vec::new();
     let mut errors = BTreeMap::new();
     let (mut ended, mut suspended, mut budgeted, mut natives, mut claw) = (0, 0, 0, 0, 0);
     for q in &quests {
         let mut base = Vm::default();
-        let mut todo = VecDeque::new();
-        let mut instances = BTreeMap::new();
         let owner = u64::from(q.id);
+        let mut host = RecordingHost::new(&lib, Some(&mut bindings));
         for id in std::iter::once(owner).chain(q.aliases.iter().copied()) {
-            for s in bindings.scripts_on(id)? {
-                todo.push_back((id, s.clone()));
-            }
+            base.attach(&lib, &mut host, id)?;
         }
-        bind_scripts(
-            &lib,
-            &mut base,
-            &mut bindings,
-            todo,
-            &mut instances,
-            &mut stale,
-        )
-        .map_err(|e| format!("{} [{:08X}] VMAD: {e}", q.name, q.id))?;
         let attached: Vec<_> = bindings
             .scripts_on(owner)?
             .iter()
@@ -706,85 +690,54 @@ fn main() -> Result<()> {
             let expected = raw
                 .entry(&s.script, &s.function)
                 .map_err(|e| format!("{label}: {e}"))?;
-            let i = *instances
-                .get(&(owner, s.script.to_ascii_lowercase()))
+            let i = base
+                .binding(&lib, owner, &s.script)
                 .ok_or_else(|| format!("{label}: missing instance binding"))?;
-            let (vm, host, stack, executed) = loop {
-                let mut vm = base.clone();
-                let mut host = RecordingHost::new(&lib, Some(&index));
-                vm.trace_calls = true;
-                let start = vm.start(&lib, i, &s.function, vec![]);
-                vm.trace_calls = false;
-                let stack = match start {
-                    Ok(stack) => {
-                        let actual = vm.entered.first().map(|(c, s, f)| {
-                            (
-                                c.to_ascii_lowercase(),
-                                s.to_ascii_lowercase(),
-                                f.to_ascii_lowercase(),
-                            )
-                        });
-                        if actual.is_none() || actual != expected {
-                            return Err(format!(
-                                "{label}: entered {actual:?}, winning PEX resolves to {expected:?}"
-                            )
-                            .into());
-                        }
-                        stack
-                    }
-                    Err(StartError::MissingMethod { class, member })
-                        if expected.is_none()
-                            && class.eq_ignore_ascii_case(&s.script)
-                            && member.eq_ignore_ascii_case(&s.function) =>
-                    {
-                        let evidence = raw
-                            .verify_missing(&lib, q, s, &attached)
-                            .map_err(|e| format!("{label}: {e}"))?;
-                        unavailable.push(format!("{label}: absent body, {evidence}"));
-                        continue 'stages;
-                    }
-                    Err(e) => {
-                        return Err(
-                            format!("{label}: {e}. Winning PEX resolves to {expected:?}").into(),
+            let mut vm = base.clone();
+            let mut host = RecordingHost::new(&lib, Some(&mut bindings));
+            vm.trace_calls = true;
+            let start = vm.start(&lib, i, &s.function, vec![]);
+            vm.trace_calls = false;
+            let stack = match start {
+                Ok(stack) => {
+                    let actual = vm.entered.first().map(|(c, s, f)| {
+                        (
+                            c.to_ascii_lowercase(),
+                            s.to_ascii_lowercase(),
+                            f.to_ascii_lowercase(),
                         )
+                    });
+                    if actual.is_none() || actual != expected {
+                        return Err(format!(
+                            "{label}: entered {actual:?}, winning PEX resolves to {expected:?}"
+                        )
+                        .into());
                     }
-                };
-                let executed = vm.run(&lib, &mut host, BUDGET);
-                if executed as u64 != vm.opcodes.iter().sum::<u64>() {
-                    return Err(format!(
-                        "{label}: charged instructions differ from opcode counters"
+                    stack
+                }
+                Err(StartError::MissingMethod { class, member })
+                    if expected.is_none()
+                        && class.eq_ignore_ascii_case(&s.script)
+                        && member.eq_ignore_ascii_case(&s.function) =>
+                {
+                    let evidence = raw
+                        .verify_missing(&lib, q, s, &attached)
+                        .map_err(|e| format!("{label}: {e}"))?;
+                    unavailable.push(format!("{label}: absent body, {evidence}"));
+                    continue 'stages;
+                }
+                Err(e) => {
+                    return Err(
+                        format!("{label}: {e}. Winning PEX resolves to {expected:?}").into(),
                     )
-                    .into());
                 }
-                // A generic Form/Quest-valued property can point to an attached custom script.
-                // If bytecode requests that view, load its actual VMAD properties and replay
-                // this independent fragment. Each replay adds a previously unbound script.
-                let mut needed = VecDeque::new();
-                for (id, requested) in &host.requested {
-                    for script in bindings.scripts_on(*id)? {
-                        if script.status & script_status::REMOVED == 0
-                            && !instances.contains_key(&(*id, script.name.to_ascii_lowercase()))
-                            && lib.hierarchy(&script.name).any(|(p, o)| {
-                                p.string(o.name)
-                                    .is_ok_and(|n| n.eq_ignore_ascii_case(requested))
-                            })
-                        {
-                            needed.push_back((*id, script.clone()));
-                        }
-                    }
-                }
-                if needed.is_empty() {
-                    break (vm, host, stack, executed);
-                }
-                bind_scripts(
-                    &lib,
-                    &mut base,
-                    &mut bindings,
-                    needed,
-                    &mut instances,
-                    &mut stale,
-                )?;
             };
+            let executed = vm.run(&lib, &mut host, BUDGET);
+            if executed as u64 != vm.opcodes.iter().sum::<u64>() {
+                return Err(
+                    format!("{label}: charged instructions differ from opcode counters").into(),
+                );
+            }
             let outcome = if host.pending == Some(stack) {
                 if !vm.suspended(stack) || vm.result(stack).is_some() {
                     return Err(format!("{label}: returned while its native is pending").into());
@@ -832,6 +785,7 @@ fn main() -> Result<()> {
                 if matches!(
                     e.kind,
                     ErrorKind::InvalidBytecode
+                        | ErrorKind::HostError
                         | ErrorKind::MissingMethod
                         | ErrorKind::MissingProperty
                         | ErrorKind::TypeMismatch
@@ -841,7 +795,10 @@ fn main() -> Result<()> {
                 let entry = errors.entry(e.kind).or_insert_with(|| {
                     (
                         0usize,
-                        format!("{label} {}@{} {}", e.class, e.pc, e.message),
+                        format!(
+                            "{label} {}[{}].{}@{} {}",
+                            e.class, e.state, e.function, e.pc, e.message
+                        ),
                     )
                 });
                 entry.0 += 1;
@@ -859,8 +816,8 @@ fn main() -> Result<()> {
     for binding in &unavailable {
         println!("NOTE unavailable fragment {binding}");
     }
-    println!("NOTE VMAD stale bindings={}", stale.len());
-    for s in stale {
+    println!("NOTE VMAD stale bindings={}", bindings.stale.len());
+    for s in bindings.stale {
         println!("  {s}");
     }
     println!(

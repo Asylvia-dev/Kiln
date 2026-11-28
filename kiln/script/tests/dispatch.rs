@@ -304,7 +304,7 @@ fn budget_and_latent_calls_preserve_frames_and_binding_order() {
     vm.bind(&lib, 8, "Second").unwrap();
     vm.bind(&lib, 8, "First").unwrap();
     vm.bind(&lib, 9, "First").unwrap();
-    let stacks = vm.event(&lib, 8, "OnAction", vec![]);
+    let stacks = vm.event(&lib, &mut NoNatives, 8, "OnAction", vec![]).unwrap();
     assert_eq!(stacks.len(), 2);
     let mut host = WaitingHost::default();
     assert_eq!(vm.run(&lib, &mut host, 0), 0);
@@ -320,12 +320,12 @@ fn budget_and_latent_calls_preserve_frames_and_binding_order() {
     );
     assert!(stacks.iter().all(|&s| vm.suspended(s) && vm.result(s).is_none()));
     assert_eq!(vm.run(&lib, &mut host, 100), 0);
-    vm.resume(stacks[1], Value::Int(-2)).unwrap();
-    assert!(vm.resume(stacks[1], Value::Int(-9)).is_err());
+    vm.resume(&lib, stacks[1], Ok(Value::Int(-2))).unwrap();
+    assert!(vm.resume(&lib, stacks[1], Ok(Value::Int(-9))).is_err());
     vm.run(&lib, &mut host, 100);
     assert_eq!(vm.result(stacks[1]), Some(&Value::Int(50)));
     assert!(vm.suspended(stacks[0]));
-    vm.resume(stacks[0], Value::Int(9)).unwrap();
+    vm.resume(&lib, stacks[0], Ok(Value::Int(9))).unwrap();
     vm.run(&lib, &mut host, 100);
     assert_eq!(vm.result(stacks[0]), Some(&Value::Int(100)));
     assert_eq!(host.calls.len(), 2, "resuming replayed a native call");
@@ -391,6 +391,8 @@ fn unbound_inherited_operand_is_identified_at_run_time() {
     assert_eq!(vm.errors[0].kind, ErrorKind::InvalidBytecode);
     assert_eq!(vm.errors[0].pc, 0);
     assert!(vm.errors[0].class.eq_ignore_ascii_case("Child"));
+    assert_eq!(vm.errors[0].function, "Run");
+    assert_eq!(vm.errors[0].state, "");
 }
 
 #[test]
@@ -650,6 +652,124 @@ fn budget_boundaries_preserve_a_stacks_read_modify_write() {
 }
 
 #[test]
+fn native_failures_and_wrong_answers_are_reported_at_the_declaration() {
+    struct Answer(Option<Reply>);
+    impl Host for Answer {
+        fn call(&mut self, _: &NativeCall, _: &mut NativeArrays<'_>) -> Reply {
+            self.0.take().unwrap()
+        }
+    }
+    let n = Names::default();
+    let mut answer = n.function("Float", &[], &[], vec![]);
+    answer.flags = flags::NATIVE;
+    let run = n.function(
+        "Float",
+        &[],
+        &[("out", "Float")],
+        vec![
+            n.call("Answer", "self", "out", vec![]),
+            Op::FAdd { dest: n.var("out"), left: n.var("out"), right: P::Float(1.5) },
+            Op::Return { value: n.var("out") },
+        ],
+    );
+    let obj = n.object(
+        "Test",
+        "",
+        "Active",
+        vec![n.state("", vec![("Run", run)]), n.state("Active", vec![("Answer", answer)])],
+    );
+    let mut lib = Library::default();
+    n.install(&mut lib, obj);
+    for latent in [false, true] {
+        for failure in [false, true] {
+            let mut vm = Vm::default();
+            let id = vm.bind(&lib, 8, "Test").unwrap();
+            let stack = vm.start(&lib, id, "Run", vec![]).unwrap();
+            let reply = if failure { Reply::Error("unavailable".into()) } else { Reply::Ready(Value::Int(8)) };
+            let mut host = Answer(Some(if latent { Reply::Later } else { reply }));
+            vm.run(&lib, &mut host, 100);
+            if latent {
+                assert_eq!(vm.take_result(stack), None);
+                let value = if failure { Err("unavailable".into()) } else { Ok(Value::Int(8)) };
+                vm.resume(&lib, stack, value).unwrap();
+                vm.run(&lib, &mut host, 100);
+            }
+            assert_eq!(vm.take_result(stack), Some(Value::Float(1.5)));
+            assert_eq!(vm.take_result(stack), None);
+            assert_eq!(vm.errors.len(), 1);
+            let e = &vm.errors[0];
+            assert_eq!((&*e.function, &*e.state, e.pc), ("Answer", "Active", 0));
+            assert_eq!(e.kind, if failure { ErrorKind::HostError } else { ErrorKind::TypeMismatch });
+        }
+    }
+}
+
+#[test]
+fn first_access_supplies_authored_property_values_and_preserves_event_order() {
+    struct BindHost(Vec<u64>);
+    impl Host for BindHost {
+        fn call(&mut self, _: &NativeCall, _: &mut NativeArrays<'_>) -> Reply {
+            unreachable!()
+        }
+        fn attachments(&mut self, id: u64, _: &mut NativeArrays<'_>) -> Result<Vec<kiln_script::Attachment>, String> {
+            self.0.push(id);
+            Ok([("Second", 42), ("First", 13)]
+                .into_iter()
+                .map(|(class, value)| kiln_script::Attachment {
+                    class: class.into(),
+                    properties: vec![("Number".into(), Value::Int(value))],
+                })
+                .collect())
+        }
+    }
+    let mut lib = Library::default();
+    for class in ["First", "Second"] {
+        let n = Names::default();
+        let get = || n.function("Int", &[], &[], vec![Op::Return { value: n.var("stored") }]);
+        let set = n.function(
+            "None",
+            &[("value", "Int")],
+            &[],
+            vec![Op::Assign { dest: n.var("stored"), source: n.var("value") }],
+        );
+        let mut obj = n.object(class, "", "", vec![n.state("", vec![("OnHit", get())])]);
+        obj.variables.push(Variable { name: n.id("stored"), ty: n.id("Int"), default: P::None, user_flags: 0 });
+        obj.properties.push(Property {
+            name: n.id("Number"),
+            ty: n.id("Int"),
+            doc: n.id(""),
+            user_flags: 0,
+            flags: flags::WRITABLE | flags::READABLE,
+            body: PropertyBody::Accessors { set: Some(set), get: Some(get()) },
+        });
+        n.install(&mut lib, obj);
+    }
+    let n = Names::default();
+    let read = n.function(
+        "Int",
+        &[("target", "First")],
+        &[("out", "Int")],
+        vec![
+            Op::PropGet { property: n.id("Number"), receiver: n.var("target"), dest: n.var("out") },
+            Op::Return { value: n.var("out") },
+        ],
+    );
+    let obj = n.object("Read", "", "", vec![n.state("", vec![("Read", read)])]);
+    n.install(&mut lib, obj);
+    let mut vm = Vm::default();
+    let id = vm.bind(&lib, 8, "Read").unwrap();
+    let mut host = BindHost(vec![]);
+    let stack = vm.start(&lib, id, "Read", vec![Value::Object { id: 7, class: "First".into() }]).unwrap();
+    vm.run(&lib, &mut host, 100);
+    assert_eq!(vm.take_result(stack), Some(Value::Int(13)));
+    let ids = vm.event(&lib, &mut host, 7, "OnHit", vec![]).unwrap();
+    vm.run(&lib, &mut host, 100);
+    assert_eq!(ids.into_iter().filter_map(|s| vm.take_result(s)).collect::<Vec<_>>(), [Value::Int(42), Value::Int(13)]);
+    assert_eq!(host.0, [7]);
+    assert!(vm.errors.is_empty());
+}
+
+#[test]
 fn queued_events_select_the_handler_when_the_stack_begins() {
     let n = Names::default();
     let hit = n.function(
@@ -665,8 +785,8 @@ fn queued_events_select_the_handler_when_the_stack_begins() {
     n.install(&mut lib, obj);
     let mut vm = Vm::default();
     vm.bind(&lib, 1, "Target").unwrap();
-    let first = vm.event(&lib, 1, "OnHit", vec![])[0];
-    let second = vm.event(&lib, 1, "OnHit", vec![])[0];
+    let first = vm.event(&lib, &mut NoNatives, 1, "OnHit", vec![]).unwrap()[0];
+    let second = vm.event(&lib, &mut NoNatives, 1, "OnHit", vec![]).unwrap()[0];
     vm.run(&lib, &mut NoNatives, 100);
     assert_eq!(vm.result(first), Some(&Value::Int(1)));
     assert_eq!(vm.result(second), Some(&Value::Int(2)));

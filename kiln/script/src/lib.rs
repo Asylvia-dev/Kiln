@@ -1,6 +1,6 @@
 //! Deterministic stacks for Skyrim PEX. The caller supplies the class library and native host.
 use kiln_formats::pex::{Pex, PropertyBody, Value as Operand};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod events;
 mod execute;
 mod lookup;
@@ -21,6 +21,7 @@ pub struct NativeCall {
 }
 pub enum Reply {
     Ready(Value),
+    Error(String),
     Later,
 }
 /// The array portion of the machine that a native can access during a call.
@@ -48,7 +49,26 @@ impl NativeArrays<'_> {
         Some(&mut self.heap.get_mut(*id)?.values)
     }
 }
+pub struct Attachment {
+    pub class: String,
+    pub properties: Vec<(String, Value)>,
+}
+
 pub trait Host {
+    /// Return all authored scripts in binding order, with their editor property values.
+    fn attachments(
+        &mut self,
+        _object: u64,
+        _arrays: &mut NativeArrays<'_>,
+    ) -> Result<Vec<Attachment>, String> {
+        Ok(Vec::new())
+    }
+    /// The host may supply a bare engine or simulated view for a typed receiver.
+    /// Such views never receive attachment events.
+    fn default_view(&mut self, _object: u64, _class: &str) -> bool {
+        false
+    }
+
     fn call(&mut self, call: &NativeCall, arrays: &mut NativeArrays<'_>) -> Reply;
     /// Knowledge of the game object's type beyond its currently bound script views.
     fn cast_object(&mut self, _id: u64, _class: &str) -> bool {
@@ -68,6 +88,7 @@ pub enum ErrorKind {
     TypeMismatch,
     InvalidBytecode,
     StackLimit,
+    HostError,
 }
 #[derive(Clone, Debug)]
 pub struct ScriptError {
@@ -75,6 +96,8 @@ pub struct ScriptError {
     pub kind: ErrorKind,
     pub message: String,
     pub class: String,
+    pub function: String,
+    pub state: String,
     pub pc: usize,
 }
 
@@ -135,7 +158,15 @@ enum Place {
     Discard,
 }
 #[derive(Clone, Debug)]
+struct Setup {
+    code: FunctionRef,
+    instance: usize,
+    args: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
 struct Frame {
+    setup: VecDeque<Setup>,
     code: FunctionRef,
     instance: Option<usize>,
     pc: usize,
@@ -162,6 +193,8 @@ struct Stack {
 pub struct Vm {
     instances: Vec<Instance>,
     bindings: BTreeMap<u64, Vec<usize>>,
+    loaded_objects: BTreeSet<u64>,
+    default_views: BTreeMap<(u64, String), usize>,
     arrays: Vec<Array>,
     stacks: BTreeMap<u64, Stack>,
     ready: VecDeque<u64>,
@@ -178,6 +211,8 @@ impl Default for Vm {
         Self {
             instances: Vec::new(),
             bindings: BTreeMap::new(),
+            loaded_objects: BTreeSet::new(),
+            default_views: BTreeMap::new(),
             arrays: Vec::new(),
             stacks: BTreeMap::new(),
             ready: VecDeque::new(),
@@ -209,6 +244,12 @@ impl Vm {
         }) {
             return Ok(*id);
         }
+        let id = self.new_instance(lib, object, class)?;
+        self.bindings.entry(object).or_default().push(id);
+        Ok(id)
+    }
+
+    fn new_instance(&mut self, lib: &Library, object: u64, class: &str) -> Result<usize, String> {
         lib.get(class)
             .ok_or_else(|| format!("unknown script {class}"))?;
         let mut state = String::new();
@@ -248,11 +289,10 @@ impl Vm {
             state,
             vars,
         });
-        self.bindings.entry(object).or_default().push(id);
         Ok(id)
     }
 
-    fn binding(&self, lib: &Library, object: u64, class: &str) -> Option<usize> {
+    pub fn binding(&self, lib: &Library, object: u64, class: &str) -> Option<usize> {
         self.bindings
             .get(&object)?
             .iter()
@@ -295,14 +335,99 @@ impl Vm {
         Ok(())
     }
 
-    fn receiver(&mut self, lib: &Library, v: &Value) -> Result<usize> {
+    /// Load an object's authored attachments once. A failed batch leaves no partial bindings.
+    pub fn attach(
+        &mut self,
+        lib: &Library,
+        host: &mut impl Host,
+        object: u64,
+    ) -> Result<(), String> {
+        for setup in self.prepare(lib, host, object)? {
+            self.launch(lib, setup.code, Some(setup.instance), setup.args)?;
+        }
+        Ok(())
+    }
+
+    fn prepare(
+        &mut self,
+        lib: &Library,
+        host: &mut impl Host,
+        object: u64,
+    ) -> Result<VecDeque<Setup>, String> {
+        if self.loaded_objects.contains(&object) {
+            return Ok(VecDeque::new());
+        }
+        let arrays_before = self.arrays.len();
+        let instances_before = self.instances.len();
+        let result = (|| {
+            let scripts = host.attachments(
+                object,
+                &mut NativeArrays {
+                    heap: &mut self.arrays,
+                },
+            )?;
+            let mut setup = VecDeque::new();
+            for script in scripts {
+                let id = self.bind(lib, object, &script.class)?;
+                if id < instances_before {
+                    continue;
+                }
+                for (name, value) in script.properties {
+                    let prop = property(lib, &script.class, &name)
+                        .ok_or_else(|| format!("missing {}.{name}", script.class))?;
+                    match &prop.property.body {
+                        PropertyBody::Auto { .. } => self.set_property(lib, id, &name, value)?,
+                        PropertyBody::Accessors { set: Some(_), .. } => setup.push_back(Setup {
+                            instance: id,
+                            args: vec![value],
+                            code: FunctionRef {
+                                class: prop.owner.into(),
+                                body: Body::Accessor {
+                                    index: prop.index,
+                                    set: true,
+                                },
+                            },
+                        }),
+                        _ => return Err(format!("{}.{} has no setter", script.class, name)),
+                    }
+                }
+            }
+            Ok(setup)
+        })();
+        if result.is_ok() {
+            self.loaded_objects.insert(object);
+        } else {
+            self.arrays.truncate(arrays_before);
+            self.instances.truncate(instances_before);
+            if let Some(ids) = self.bindings.get_mut(&object) {
+                ids.retain(|id| *id < instances_before);
+            }
+        }
+        result
+    }
+
+    fn receiver(&mut self, lib: &Library, host: &mut impl Host, v: &Value) -> Result<usize> {
         match v {
-            Value::Object { id, class } => match self.binding(lib, *id, class) {
-                Some(i) => Ok(i),
-                None => self
-                    .bind(lib, *id, class)
-                    .map_err(|e| Fault::new(ErrorKind::MissingMethod, e)),
-            },
+            Value::Object { id, class } => {
+                if let Some(i) = self.binding(lib, *id, class) {
+                    return Ok(i);
+                }
+                let key = (*id, class.to_ascii_lowercase());
+                if let Some(i) = self.default_views.get(&key) {
+                    return Ok(*i);
+                }
+                if !host.default_view(*id, class) {
+                    return Err(Fault::new(
+                        ErrorKind::MissingMethod,
+                        format!("no {class} attachment on object {id}"),
+                    ));
+                }
+                let i = self
+                    .new_instance(lib, *id, class)
+                    .map_err(|e| Fault::new(ErrorKind::MissingMethod, e))?;
+                self.default_views.insert(key, i);
+                Ok(i)
+            }
             Value::None => Err(Fault::new(ErrorKind::NoneReceiver, "operation on None")),
             _ => Err(Fault::new(
                 ErrorKind::TypeMismatch,
@@ -351,6 +476,7 @@ impl Vm {
                 .push((code.class.clone(), d.state.into(), d.name.into()))
         }
         s.frames.push(Frame {
+            setup: VecDeque::new(),
             code,
             instance,
             pc: 0,
@@ -537,6 +663,12 @@ impl Vm {
             s.result = Some(value);
             Ok(())
         }
+    }
+
+    /// Remove a completed stack and transfer its return value to the host.
+    pub fn take_result(&mut self, id: u64) -> Option<Value> {
+        self.result(id)?;
+        self.stacks.remove(&id)?.result
     }
 
     pub fn result(&self, stack: u64) -> Option<&Value> {

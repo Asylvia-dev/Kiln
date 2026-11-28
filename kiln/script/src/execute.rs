@@ -83,18 +83,7 @@ impl Vm {
                 match self.tick(lib, host, &mut s) {
                     Ok(cost) => executed += cost,
                     Err(e) => {
-                        let (class, pc) = s
-                            .frames
-                            .last()
-                            .map(|f| (f.code.class.clone(), f.pc))
-                            .unwrap_or_default();
-                        self.errors.push(ScriptError {
-                            stack: id,
-                            kind: e.kind,
-                            message: e.message,
-                            class,
-                            pc,
-                        });
+                        self.record_frame_error(lib, &s, e);
                         // An invalid frame cannot execute a next instruction.
                         if self.finish(&mut s, Value::None).is_err() {
                             s.result = Some(Value::None);
@@ -108,6 +97,68 @@ impl Vm {
             self.stacks.insert(id, s);
         }
         executed
+    }
+
+    fn record_frame_error(&mut self, lib: &Library, s: &Stack, fault: Fault) {
+        let frame = s.frames.last();
+        let def = frame.and_then(|f| f.code.get(lib).ok());
+        self.errors.push(ScriptError {
+            stack: s.id,
+            kind: fault.kind,
+            message: fault.message,
+            class: frame.map_or_else(String::new, |f| f.code.class.clone()),
+            function: def.as_ref().map_or("", |d| d.name).into(),
+            state: def.as_ref().map_or("", |d| d.state).into(),
+            pc: frame.map_or(0, |f| f.pc),
+        });
+    }
+
+    pub(super) fn finish_native(
+        &mut self,
+        lib: &Library,
+        s: &mut Stack,
+        reply: Result<Value, String>,
+    ) -> Result<()> {
+        let frame = s
+            .frames
+            .last()
+            .ok_or_else(|| Fault::bytecode("missing native frame"))?;
+        let d = frame.code.get(lib)?;
+        let ty = name(d.file, d.function.return_type)?;
+        let answer = reply
+            .map_err(|message| Fault::new(ErrorKind::HostError, message))
+            .and_then(|value| {
+                let valid = match &value {
+                    Value::None => !matches!(
+                        ty.to_ascii_lowercase().as_str(),
+                        "int" | "float" | "bool" | "string"
+                    ),
+                    Value::Int(_) => ty.eq_ignore_ascii_case("int"),
+                    Value::Float(_) => ty.eq_ignore_ascii_case("float"),
+                    Value::Bool(_) => ty.eq_ignore_ascii_case("bool"),
+                    Value::String(_) => ty.eq_ignore_ascii_case("string"),
+                    Value::Array(id) => self.arrays.get(*id).is_some_and(|a| {
+                        ty.strip_suffix("[]")
+                            .is_some_and(|t| a.ty.eq_ignore_ascii_case(t))
+                    }),
+                    Value::Object { id, class } => {
+                        derives(lib, class, ty) || self.binding(lib, *id, ty).is_some()
+                    }
+                };
+                if valid {
+                    Ok(value)
+                } else {
+                    Err(Fault::new(
+                        ErrorKind::TypeMismatch,
+                        format!("native declared {ty}, returned {value:?}"),
+                    ))
+                }
+            });
+        let value = answer.unwrap_or_else(|e| {
+            self.record_frame_error(lib, s, e);
+            Value::default_for(ty)
+        });
+        self.finish(s, value)
     }
 
     fn array_id(&self, v: Value) -> Result<usize> {
@@ -256,7 +307,7 @@ impl Vm {
             } => {
                 let receiver = read(receiver)?;
                 let params = args(list)?;
-                let i = self.receiver(lib, &receiver)?;
+                let i = self.receiver(lib, host, &receiver)?;
                 return self.invoke(
                     lib,
                     &self.instances[i].class,
@@ -299,7 +350,7 @@ impl Vm {
                     I::PropSet { value, .. } => Some(read(value)?),
                     _ => None,
                 };
-                let i = self.receiver(lib, &receiver)?;
+                let i = self.receiver(lib, host, &receiver)?;
                 let class = &self.instances[i].class;
                 let member = symbol(member)?;
                 let missing = || {
@@ -429,23 +480,47 @@ impl Vm {
         if let Some(event) = s.event.take() {
             let i = &self.instances[event.instance];
             if let Some(code) = method(lib, &i.class, &i.state, &event.name, false) {
-                self.push(
+                let def = code.get(lib)?;
+                if let Err(e) = self.push(
                     lib,
                     s,
-                    code,
+                    code.clone(),
                     Some(event.instance),
                     event.args,
                     Place::Discard,
-                )?;
+                ) {
+                    self.errors.push(ScriptError {
+                        stack: s.id,
+                        kind: e.kind,
+                        message: e.message,
+                        class: code.class,
+                        state: def.state.into(),
+                        function: def.name.into(),
+                        pc: 0,
+                    });
+                    s.result = Some(Value::None);
+                }
             } else {
                 s.result = Some(Value::None);
             }
             return Ok(0);
         }
-        let f = s
+        let current = s
             .frames
-            .last()
+            .last_mut()
             .ok_or_else(|| Fault::bytecode("empty live stack"))?;
+        if let Some(job) = current.setup.pop_front() {
+            self.push(
+                lib,
+                s,
+                job.code,
+                Some(job.instance),
+                job.args,
+                Place::Discard,
+            )?;
+            return Ok(0);
+        }
+        let f = &*current;
         let def = f.code.get(lib)?;
         if def.function.is_native() {
             let args = def
@@ -479,7 +554,8 @@ impl Vm {
                     heap: &mut self.arrays,
                 },
             ) {
-                Reply::Ready(v) => self.finish(s, v)?,
+                Reply::Ready(v) => self.finish_native(lib, s, Ok(v))?,
+                Reply::Error(e) => self.finish_native(lib, s, Err(e))?,
                 Reply::Later => s.waiting = true,
             }
             return Ok(0);
@@ -488,6 +564,30 @@ impl Vm {
             self.finish(s, Value::None)?;
             return Ok(0);
         };
+        // Load the complete attachment list before first dispatch or property access.
+        // Accessor initializers run as ordinary frames before retrying this opcode.
+        let operand = match *inst {
+            I::CallMethod { receiver, .. }
+            | I::PropGet { receiver, .. }
+            | I::PropSet { receiver, .. } => Some(receiver),
+            I::Cast { source, .. } => Some(source),
+            _ => None,
+        };
+        let mut attach_error = None;
+        if let Some(operand) = operand {
+            if let Ok(Value::Object { id, .. }) = self.read(lib, f, def.file, operand) {
+                if !self.loaded_objects.contains(&id) {
+                    match self.prepare(lib, host, id) {
+                        Ok(jobs) if !jobs.is_empty() => {
+                            current.setup = jobs;
+                            return Ok(0);
+                        }
+                        Err(e) => attach_error = Some(Fault::new(ErrorKind::HostError, e)),
+                        Ok(_) => (),
+                    }
+                }
+            }
+        }
         self.opcodes[usize::from(inst.opcode())] += 1;
         let dest = match destination(inst) {
             Some(Operand::Identifier(id)) => self.place(lib, f, name(def.file, id)?)?,
@@ -501,7 +601,10 @@ impl Vm {
         .to_owned();
         let owner = f.code.class.clone();
         let pc = f.pc;
-        let effect = self.evaluate(lib, host, f, &def, inst, &ty);
+        let effect = match attach_error {
+            Some(e) => Err(e),
+            None => self.evaluate(lib, host, f, &def, inst, &ty),
+        };
         let f = s
             .frames
             .last_mut()
@@ -524,6 +627,8 @@ impl Vm {
                 kind: err.kind,
                 message: err.message,
                 class: owner,
+                function: def.name.into(),
+                state: def.state.into(),
                 pc,
             });
             let fallback = if matches!(

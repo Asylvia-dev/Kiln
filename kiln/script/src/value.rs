@@ -74,7 +74,7 @@ impl super::Vm {
     }
 
     pub(crate) fn cast(
-        &self,
+        &mut self,
         lib: &super::Library,
         host: &mut impl super::Host,
         v: Value,
