@@ -596,3 +596,21 @@ fn natives_can_update_array_arguments_and_return_a_new_array() {
     assert_eq!(vm.result(stack), Some(&Value::Int(4)));
     assert!(vm.errors.is_empty());
 }
+
+#[test]
+fn fresh_instances_start_in_the_nearest_declared_auto_state() {
+    let mut lib = Library::default();
+    for (class, parent, auto) in [("Base", "", "Idle"), ("Middle", "Base", "Waiting"), ("Child", "Middle", ""), ("Leaf", "Child", "")] {
+        let n = Names::default();
+        let get = n.function("String", &[], &[], vec![Op::Return { value: n.var("::State") }]);
+        let handler = n.function("String", &[], &[], vec![Op::Return { value: n.string(class) }]);
+        let mut states = vec![n.state("", vec![("GetState", get)])];
+        if !auto.is_empty() { states.push(n.state(auto, vec![("OnTriggerEnter", handler)])); }
+        let obj = n.object(class, parent, auto, states);
+        n.install(&mut lib, obj);
+    }
+    let mut vm = Vm::default();
+    let i = vm.bind(&lib, 1, "Leaf").unwrap();
+    assert_eq!(run_function(&lib, &mut vm, i, "GetState", vec![]), Value::String("Waiting".into()));
+    assert_eq!(run_function(&lib, &mut vm, i, "OnTriggerEnter", vec![]), Value::String("Middle".into()));
+}

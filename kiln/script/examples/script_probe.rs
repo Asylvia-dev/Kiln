@@ -154,26 +154,6 @@ impl Host for RecordingHost<'_> {
 
 type Entry = (String, String, String);
 
-fn expected_event(lib: &Library, class: &str, state: &str, event: &str) -> Result<Option<Entry>> {
-    for candidate in [state, ""] {
-        for (p, o) in lib.hierarchy(class) {
-            for s in &o.states {
-                let name = p.string(s.name)?;
-                if !name.eq_ignore_ascii_case(candidate) {
-                    continue;
-                }
-                for f in &s.functions {
-                    let method = p.string(f.name)?;
-                    if method.eq_ignore_ascii_case(event) {
-                        return Ok(Some((p.string(o.name)?.into(), name.into(), method.into())));
-                    }
-                }
-            }
-        }
-    }
-    Ok(None)
-}
-
 fn state_call(
     vm: &mut Vm,
     host: &mut RecordingHost,
@@ -189,18 +169,18 @@ fn state_call(
         .ok_or_else(|| format!("{method} did not finish: {:?}", vm.errors.first()).into())
 }
 
-fn check_states(lib: &Library) -> Result<()> {
+fn check_states(lib: &Library, raw: &mut RawScripts) -> Result<()> {
     let mut checked = 0;
     let mut handlers = 0;
     for class in lib.names() {
-        let (p, o) = lib.get(class).ok_or("indexed class missing")?;
-        let auto = p.string(o.auto_state)?;
+        let chain = raw.hierarchy(class)?;
+        let auto = raw.auto_state(&chain);
         let mut vm = Vm::default();
         vm.trace_calls = true;
         let i = vm.bind(lib, 1, class)?;
         let mut host = RecordingHost::new(lib, None);
         let before = state_call(&mut vm, &mut host, i, "GetState", vec![])?;
-        if before != Value::String(auto.into()) {
+        if before != Value::String(auto.clone()) {
             return Err(format!("{class}.GetState returned {before:?}, expected {auto:?}").into());
         }
         vm.entered.clear();
@@ -213,8 +193,8 @@ fn check_states(lib: &Library) -> Result<()> {
         )
         .map_err(|e| format!("{class}.GotoState: {e}"))?;
         let mut entries = vm.entered.iter();
-        for (state, method) in [(auto, "OnEndState"), ("x", "OnBeginState")] {
-            if let Some((owner, state, name)) = expected_event(lib, class, state, method)? {
+        for (state, method) in [(auto.as_str(), "OnEndState"), ("x", "OnBeginState")] {
+            if let Some((owner, state, name)) = raw.method(&chain, state, method) {
                 if !entries.any(|(c, s, f)| {
                     c.eq_ignore_ascii_case(&owner)
                         && s.eq_ignore_ascii_case(&state)
@@ -312,7 +292,7 @@ impl Declarations {
         }
         Ok(Self {
             parent: p.string(o.parent)?.to_ascii_lowercase(),
-            auto: p.string(o.auto_state)?.to_ascii_lowercase(),
+            auto: p.string(o.auto_state)?.to_owned(),
             methods,
             strings: p.strings.iter().map(|s| s.to_ascii_lowercase()).collect(),
         })
@@ -354,23 +334,27 @@ impl RawScripts<'_> {
         Ok(chain)
     }
 
+    fn auto_state(&self, chain: &[String]) -> String {
+        chain.iter().map(|c| &self.classes[c].auto)
+            .find(|state| !state.is_empty()).cloned().unwrap_or_default()
+    }
+
     fn entry(&mut self, class: &str, method: &str) -> Result<Option<Entry>> {
         let chain = self.hierarchy(class)?;
-        let auto = self.get(class)?.auto.clone();
+        Ok(self.method(&chain, &self.auto_state(&chain), method))
+    }
+
+    fn method(&self, chain: &[String], active: &str, method: &str) -> Option<Entry> {
         let method = method.to_ascii_lowercase();
-        for state in [auto, String::new()] {
-            for name in &chain {
-                let key = (state.clone(), method.clone());
-                if self.classes[name]
-                    .methods
-                    .get(&key)
-                    .is_some_and(|mask| mask & kiln_formats::pex::flags::GLOBAL == 0)
-                {
-                    return Ok(Some((name.clone(), state, method)));
+        for state in [active.to_ascii_lowercase(), String::new()] {
+            for class in chain {
+                if self.classes[class].methods.get(&(state.clone(), method.clone()))
+                    .is_some_and(|flags| flags & kiln_formats::pex::flags::GLOBAL == 0) {
+                    return Some((class.clone(), state, method));
                 }
             }
         }
-        Ok(None)
+        None
     }
 
     fn verify_missing(
@@ -664,7 +648,11 @@ fn main() -> Result<()> {
         return Err(format!("asset issues: {:?}", assets.issues).into());
     }
     let lib = Library::load(&assets)?;
-    check_states(&lib)?;
+    let mut raw = RawScripts {
+        assets: &assets,
+        classes: BTreeMap::new(),
+    };
+    check_states(&lib, &mut raw)?;
 
     let index = MergedIndex::build(&order)?;
     if !index.issues.is_empty() {
@@ -672,10 +660,6 @@ fn main() -> Result<()> {
     }
     let reader = QuestReader::new(&index, &assets, "English")?;
     let (mut bindings, quests, declared) = Bindings::read(&index, &reader)?;
-    let mut raw = RawScripts {
-        assets: &assets,
-        classes: BTreeMap::new(),
-    };
     let mut survey = Survey::new(&lib);
     let mut opcodes = [0u64; 36];
     let mut stale = BTreeSet::new();

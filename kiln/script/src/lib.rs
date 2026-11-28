@@ -201,15 +201,13 @@ impl Vm {
         }) {
             return Ok(*id);
         }
-        let (p, o) = lib
-            .get(class)
-            .ok_or_else(|| format!("unknown script {class}"))?;
-        let state = p
-            .string(o.auto_state)
-            .map_err(|e| e.to_string())?
-            .to_owned();
+        lib.get(class).ok_or_else(|| format!("unknown script {class}"))?;
+        let mut state = String::new();
         let mut vars = BTreeMap::new();
         for (p, o) in lib.hierarchy(class) {
+            if state.is_empty() {
+                state = p.string(o.auto_state).map_err(|e| e.to_string())?.to_owned();
+            }
             let mut members = BTreeMap::new();
             for v in &o.variables {
                 let key = p
