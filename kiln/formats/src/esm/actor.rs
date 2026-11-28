@@ -14,6 +14,8 @@ mod npc;
 pub use npc::*;
 mod zone;
 pub use zone::{EncounterZone, ZoneFlags};
+mod suppliers;
+pub use suppliers::{CategoryChain, RosterIndex, Suppliers, CATEGORIES};
 
 pub type Tag = [u8; 4];
 pub use loot::Link;
