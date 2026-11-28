@@ -123,9 +123,9 @@ impl Visits {
         if !objects.contains_key(&save.place) { return Err("unknown saved place".into()); }
         save.inventory.retain(|id, item| {
             let valid = objects.get(&id.place).is_some_and(|targets| targets.iter().any(|t|
-                t.destination.is_none() && t.reference.form == id.global &&
+                t.destination.is_none() && crate::actors::placed(t.reference.form) == id.global &&
                 t.reference.base == item.base && t.reference.count == item.count));
-            if !valid { eprintln!("kiln: skipped saved item {:08X}: placement, base or count no longer matches the install", id.global); }
+            if !valid { eprintln!("kiln: skipped saved item {:?}: placement, base or count no longer matches the install", id.global); }
             valid
         });
         Ok(())
@@ -199,7 +199,9 @@ fn reciprocal(files: &WorldFiles, source: u32, link: esm::interior::Teleport) ->
 
 pub(super) fn scene(files: &WorldFiles, save: &Save, radius: i32, streaming: bool) -> Result<WorldData> {
     if save.place.is_interior() {
-        let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).map(|id| id.global).collect();
+        let taken: HashSet<_> = save.inventory.keys().filter(|id| id.place == save.place).filter_map(|id| match id.global.as_placed() {
+            Some((crate::actors::SKYRIM, form)) => Some(form), _ => None,
+        }).collect();
         let world = files.load_interior(save.place.global, &taken)?;
         if world.placed.iter().any(|r| taken.contains(&r.form)) { return Err("taken reference still in interior geometry".into()); }
         Ok(world)

@@ -1,6 +1,8 @@
 //! Kiln's save. Each inventory stack keeps the placed REFR it came from, so
 //! that exact instance stays absent when its cell is loaded again.
-use kiln_formats::loadorder::{FormId, LoadOrder};
+use crate::actors::{self, restored_form, saved_form, SKYRIM_SOURCE};
+use kiln_core::refs::{Made, RefId};
+use kiln_formats::loadorder::LoadOrder;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -10,38 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const V1: &str = "KILN-SAVE\t1\n";
 const V2: &str = "KILN-SAVE\t2\n";
-const SOURCE: &str = "SkyrimSE";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-// Simulation and merged record lookups use session IDs. Only the owning filename
-// and local number cross the disk boundary, even for references injected by an override.
-fn identity(order: &LoadOrder, global: u32) -> io::Result<(&str, u32)> {
-    let id = order.identity(global).ok_or_else(|| invalid(&format!("no plugin owns form {global:08x}")))?;
-    let owner = order.plugins().iter().find(|p| p.header.name.to_lowercase() == id.plugin())
-        .expect("identity comes from an active owner");
-    Ok((&owner.header.name, id.local))
-}
-
-fn saved_form((name, local): (&str, u32)) -> String {
-    format!("{name}\t{local:06x}")
-}
-
-fn read_form(order: &LoadOrder, plugin: &str, local: &str) -> io::Result<u32> {
-    resolve_form(order, plugin, parse_local(local)?)
-}
-
-fn parse_local(local: &str) -> io::Result<u32> {
-    u32::from_str_radix(local, 16).map_err(|_| invalid("invalid local form ID"))
-}
-
-fn resolve_form(order: &LoadOrder, plugin: &str, local: u32) -> io::Result<u32> {
-    let global = FormId::new(plugin, local).global(order).map_err(|e| invalid(&e.to_string()))?;
-    if global == 0 { return Err(invalid("null saved form ID")); }
-    Ok(global)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -70,16 +44,16 @@ impl Place {
     }
 
     pub fn reference(self, global: u32) -> ObjectId {
-        ObjectId { place: self, global }
+        ObjectId { place: self, global: actors::placed(global) }
     }
 
     fn fields(self, order: &LoadOrder) -> io::Result<String> {
         let kind = if self.is_interior() { "cell" } else { "world" };
-        Ok(format!("{SOURCE}\t{kind}\t{}", saved_form(identity(order, self.global)?)))
+        Ok(format!("{SKYRIM_SOURCE}\t{kind}\t{}", saved_form(order, self.global)?))
     }
 
     fn parse(order: &LoadOrder, source: &str, kind: &str, plugin: &str, id: &str) -> io::Result<Self> {
-        if source != SOURCE {
+        if source != SKYRIM_SOURCE {
             return Err(invalid("save uses an unsupported source game"));
         }
         let kind = match kind {
@@ -87,14 +61,14 @@ impl Place {
             "cell" => Kind::Interior,
             _ => return Err(invalid("unknown place kind")),
         };
-        Ok(Self { kind, global: read_form(order, plugin, id)? })
+        Ok(Self { kind, global: restored_form(order, plugin, id)? })
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ObjectId {
     pub place: Place,
-    pub global: u32,
+    pub global: RefId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,8 +80,14 @@ pub struct Item {
 /// Absolute simulation time identifies even a point partway along a resident's route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResidentState {
-    pub actor: u32,
+    pub actor: RefId,
     pub package: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentRow {
+    // An inactive owner leaves only the clock for the installed schedule to resume.
+    pub assignment: Option<ResidentState>,
     pub tick: u64,
 }
 
@@ -117,7 +97,7 @@ pub struct Save {
     pub position: [f32; 3],
     pub yaw: f32,
     pub inventory: BTreeMap<ObjectId, Item>,
-    pub resident: Option<ResidentState>,
+    pub resident: Option<ResidentRow>,
 }
 
 impl Save {
@@ -144,8 +124,9 @@ impl Save {
     // Skyrim.esm owns full slot zero in every supported profile. V1 allowed only its forms.
     fn needs_v2(&self) -> bool {
         let later = |id| id > 0x00ff_ffff;
-        later(self.place.global) || self.resident.is_some_and(|r| later(r.actor) || later(r.package))
-            || self.inventory.iter().any(|(id, item)| later(id.place.global) || later(id.global) || later(item.base))
+        let later_ref = |id: RefId| !matches!(id.as_placed(), Some((actors::SKYRIM, 0..=0x00ff_ffff)));
+        later(self.place.global) || self.resident.and_then(|r| r.assignment).is_some_and(|r| later_ref(r.actor) || later(r.package))
+            || self.inventory.iter().any(|(id, item)| later(id.place.global) || later_ref(id.global) || later(item.base))
     }
 
     fn encode(&self, order: &LoadOrder) -> io::Result<String> {
@@ -156,20 +137,21 @@ impl Save {
         let [x, y, z] = self.position;
         writeln!(text, "player\t{}\t{x}\t{y}\t{z}\t{}", self.place.fields(order)?, self.yaw).unwrap();
         if let Some(r) = self.resident {
-            let actor = identity(order, r.actor)?;
-            let package = identity(order, r.package)?;
-            write!(text, "resident\t{}\t", saved_form(actor)).unwrap();
-            if actor.0 != package.0 {
-                write!(text, "{}\t", package.0).unwrap();
+            let state = r.assignment.ok_or_else(|| invalid("resident must resume the installed schedule before saving"))?;
+            let actor = actors::saved(order, state.actor)?.skyrim()?;
+            let package = saved_form(order, state.package)?;
+            write!(text, "resident\t{actor}\t").unwrap();
+            if actor.owner != package.owner {
+                write!(text, "{}\t", package.owner).unwrap();
             }
-            writeln!(text, "{:06x}\t{}", package.1, r.tick).unwrap();
+            writeln!(text, "{:06x}\t{}", package.local, r.tick).unwrap();
         }
         for (id, item) in &self.inventory {
             if item.count == 0 {
                 return Err(invalid("invalid item count"));
             }
             writeln!(text, "taken\t{}\t{}\t{}\t{}", id.place.fields(order)?,
-                saved_form(identity(order, id.global)?), saved_form(identity(order, item.base)?), item.count).unwrap();
+                actors::saved(order, id.global)?.skyrim()?, saved_form(order, item.base)?, item.count).unwrap();
         }
         let sum = checksum(&text);
         writeln!(text, "end\t{sum:08x}").unwrap();
@@ -205,23 +187,13 @@ impl Save {
                     ["resident", owner, actor, other, package, tick] if v2 => (owner, actor, other, package, tick),
                     _ => return Err(invalid("malformed resident record")),
                 };
-                // An inactive optional owner has no session ID. The null fingerprint
-                // forces rescheduling at this tick. Player and pickup identities stay strict.
-                let resident_form = |plugin: &str, local: &str| {
-                    let local = parse_local(local)?;
-                    if !v2 && !plugin.eq_ignore_ascii_case("Skyrim.esm") {
-                        return Err(invalid("v1 save uses an unsupported plugin"));
-                    }
-                    let owner = plugin.to_lowercase();
-                    if order.plugins().iter().any(|p| p.header.name.to_lowercase() == owner) {
-                        resolve_form(order, plugin, local)
-                    } else {
-                        Ok(0)
-                    }
-                };
-                let state = ResidentState {
-                    actor: resident_form(actor_plugin, actor)?,
-                    package: resident_form(package_plugin, package)?,
+                if !v2 && !actor_plugin.eq_ignore_ascii_case("Skyrim.esm") {
+                    return Err(invalid("v1 save uses an unsupported plugin"));
+                }
+                let actor = optional_owner(actors::restored(order, &Made::default(), SKYRIM_SOURCE, actor_plugin, actor))?;
+                let package = optional_owner(restored_form(order, package_plugin, package))?;
+                let state = ResidentRow {
+                    assignment: actor.zip(package).map(|(actor, package)| ResidentState { actor, package }),
                     tick: tick.parse().map_err(|_| invalid("invalid resident tick"))?,
                 };
                 if save.resident.replace(state).is_some() { return Err(invalid("duplicate resident")); }
@@ -231,8 +203,9 @@ impl Save {
                 return Err(invalid("malformed taken item record"));
             };
             let place = Place::parse(order, source, kind, plugin, local)?;
-            let id = place.reference(read_form(order, ref_plugin, reference)?);
-            let base = read_form(order, base_plugin, base)?;
+            let global = actors::restored(order, &Made::default(), SKYRIM_SOURCE, ref_plugin, reference)?;
+            let id = ObjectId { place, global };
+            let base = restored_form(order, base_plugin, base)?;
             let count = count.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| invalid("invalid item count"))?;
             if save.inventory.insert(id, Item { base, count }).is_some() {
                 return Err(invalid("duplicate taken reference"));
@@ -285,6 +258,16 @@ impl Save {
     }
 }
 
+fn optional_owner<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("kiln: {e}; putting the resident back on his schedule at the saved tick");
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
 // FNV-1a catches truncated or accidentally altered records before applying any state.
 fn checksum(text: &str) -> u32 {
     text.bytes().fold(0x811c9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x01000193))
@@ -326,6 +309,7 @@ mod tests {
     use super::*;
 
     use crate::test_install::Profile;
+    use kiln_formats::loadorder::FormId;
 
     fn profile() -> Profile {
         let p = Profile::new();
@@ -367,7 +351,7 @@ mod tests {
         let mut save = Save::new(world, [1.5, -0.01, 60.0], -1.332);
         assert!(save.take(item, 0xff, 3));
         assert!(!save.take(item, 0xff, 3));
-        assert!(!save.is_taken(&world.reference(item.global)));
+        assert!(!save.is_taken(&ObjectId { place: world, ..item }));
         let encoded = save.encode(&order).unwrap();
         assert!(encoded.starts_with(V1) && encoded.contains("Skyrim.esm"));
         assert_eq!(Save::decode(&encoded, &order).unwrap(), save);
@@ -410,7 +394,7 @@ mod tests {
             let placed = cell.reference(id("Item.esl", 0x901));
             let base = id("Room.esp", 0x901);
             assert!(save.take(placed, base, 2));
-            save.resident = Some(ResidentState { actor: base, package: id("Item.esl", 0x902), tick: 23 });
+            save.resident = Some(ResidentRow { assignment: Some(ResidentState { actor: actors::placed(base), package: id("Item.esl", 0x902) }), tick: 23 });
             save
         };
         let first = state(&before);
@@ -439,7 +423,7 @@ mod tests {
         ] {
             let mut save = Save::new(Place::world(player), [0.; 3], 0.);
             save.take(Place::interior(place).reference(object), base, 1);
-            save.resident = Some(ResidentState { actor, package, tick: 9 });
+            save.resident = Some(ResidentRow { assignment: Some(ResidentState { actor: actors::placed(actor), package }), tick: 9 });
             let text = save.encode(&order).unwrap();
             assert!(text.starts_with(V2));
             assert_eq!(Save::decode(&text, &order).unwrap(), save);
@@ -453,10 +437,10 @@ mod tests {
         let active = p.order("*Routine.esp");
         let mut original = Save::new(Place::interior(42), [1., 2., 3.], 0.5);
         original.take(original.place.reference(11), 12, 3);
-        original.resident = Some(ResidentState { actor: 10, package: 0x01000800, tick: 12345 });
+        original.resident = Some(ResidentRow { assignment: Some(ResidentState { actor: actors::placed(10), package: 0x01000800 }), tick: 12345 });
         let text = original.encode(&active).unwrap();
         let restored = Save::decode(&text, &p.order("")).unwrap();
-        original.resident.as_mut().unwrap().package = 0;
+        original.resident.as_mut().unwrap().assignment = None;
         assert_eq!(restored, original);
     }
 
@@ -465,7 +449,7 @@ mod tests {
         let order = profile().order("");
         let body = format!("{V1}player\tSkyrimSE\tworld\tSkyrim.esm\t00003c\t1\t2\t3\t0\nresident\tSkyrim.esm\t03550c\t08b827\t23\n");
         let save = Save::decode(&format!("{body}end\t{:08x}\n", checksum(&body)), &order).unwrap();
-        assert_eq!(save.resident, Some(ResidentState { actor: 0x3550c, package: 0x8b827, tick: 23 }));
+        assert_eq!(save.resident, Some(ResidentRow { assignment: Some(ResidentState { actor: actors::placed(0x3550c), package: 0x8b827 }), tick: 23 }));
     }
 
     #[test]

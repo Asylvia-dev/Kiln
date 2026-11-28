@@ -6,7 +6,9 @@ mod doors;
 use crate::interiors::{Result, Visits};
 use crate::nav;
 use crate::resident_actor::{Activity, ChairMotion};
-use crate::save::{Place, ResidentState};
+use crate::actors::placed;
+use crate::save::{Place, ResidentRow, ResidentState};
+use kiln_core::refs::RefId;
 use crate::world::WorldFiles;
 use kiln_core::m::{v3, V3};
 use kiln_core::nav::NavMesh;
@@ -25,9 +27,9 @@ fn native(p: [f32; 3]) -> V3 {
 }
 
 
-fn schedule_tick(saved: Option<ResidentState>, start: u64, actor: u32, schedule: &Schedule) -> u64 {
+fn schedule_tick(saved: Option<ResidentRow>, start: u64, actor: RefId, schedule: &Schedule) -> u64 {
     let Some(row) = saved else { return start };
-    if row.actor != actor || row.package != schedule.sample(row.tick).package {
+    if row.assignment.is_some_and(|s| s.actor != actor || s.package != schedule.sample(row.tick).package) {
         eprintln!("kiln: saved Riverwood resident changed; using the installed schedule at saved tick {}", row.tick);
     }
     row.tick
@@ -43,10 +45,11 @@ mod restore_tests {
         let schedule = Schedule::new(vec![stop], 1.).unwrap();
         let start = schedule::tick_at(12, 0).unwrap();
         let tick = schedule::tick_at(20, 30).unwrap();
-        assert_eq!(schedule_tick(None, start, 4, &schedule), start);
-        for (actor, package) in [(4, 5), (7, 5), (4, 8), (0, 0)] {
-            let row = ResidentState { actor, package, tick };
-            let resumed = schedule_tick(Some(row), start, 4, &schedule);
+        assert_eq!(schedule_tick(None, start, placed(4), &schedule), start);
+        for pair in [Some((4, 5)), Some((7, 5)), Some((4, 8)), None] {
+            let assignment = pair.map(|(actor, package)| ResidentState { actor: placed(actor), package });
+            let row = ResidentRow { assignment, tick };
+            let resumed = schedule_tick(Some(row), start, placed(4), &schedule);
             assert_eq!(resumed, tick);
             assert_eq!(schedule.sample(resumed).package, 5);
         }
@@ -167,7 +170,7 @@ impl Life {
         (feet, yaw, activity)
     }
 
-    fn read_tick(&self, saved: Option<ResidentState>, start: u64) -> u64 {
-        schedule_tick(saved, start, self.person.home.form, &self.schedule)
+    fn read_tick(&self, saved: Option<ResidentRow>, start: u64) -> u64 {
+        schedule_tick(saved, start, placed(self.person.home.form), &self.schedule)
     }
 }
