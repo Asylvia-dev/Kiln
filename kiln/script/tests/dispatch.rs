@@ -1,8 +1,34 @@
 mod support;
 
 use kiln_formats::pex::{flags, Instruction as Op, Property, PropertyBody, Value as P, Variable};
-use kiln_script::{ErrorKind, Host, Library, NativeArrays, NativeCall, Reply, Value, Vm};
+use kiln_script::{ErrorKind, Host, Library, NativeArrays, NativeCall, Reply, StartError, Value, Vm};
 use support::*;
+
+#[test]
+fn external_entry_points_report_the_reason_a_stack_could_not_start() {
+    let mut lib = Library::default();
+    let n = Names::default();
+    let stage = n.function("Int", &[("stage", "Int")], &[], vec![Op::Return { value: n.var("stage") }]);
+    let parent = n.object("Parent", "", "", vec![n.state("", vec![("Stage", stage)])]);
+    n.install(&mut lib, parent);
+    let n = Names::default();
+    let hidden = n.function("None", &[], &[], vec![]);
+    let child =
+        n.object("Child", "Parent", "", vec![n.state("", vec![]), n.state("Busy", vec![("OnlyWhenBusy", hidden)])]);
+    n.install(&mut lib, child);
+    let mut vm = Vm::default();
+    let instance = vm.bind(&lib, 7, "Child").unwrap();
+
+    for requested in ["Absent", "OnlyWhenBusy"] {
+        assert!(matches!(vm.start(&lib, instance, requested, vec![]),
+            Err(StartError::MissingMethod { class, member }) if class.eq_ignore_ascii_case("Child") && member == requested));
+    }
+    assert!(matches!(vm.start(&lib, instance, "Stage", vec![]), Err(StartError::InvalidCall(_))));
+    assert!(matches!(vm.start(&lib, usize::MAX, "Stage", vec![]), Err(StartError::UnknownInstance)));
+    assert_eq!(vm.run(&lib, &mut NoNatives, 100), 0);
+    assert!(vm.errors.is_empty());
+    assert_eq!(run_function(&lib, &mut vm, instance, "Stage", vec![Value::Int(37)]), Value::Int(37));
+}
 
 #[test]
 fn methods_parent_and_globals_have_distinct_dispatch_and_frames() {

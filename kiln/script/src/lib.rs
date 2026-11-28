@@ -77,6 +77,26 @@ pub struct ScriptError {
     pub class: String,
     pub pc: usize,
 }
+
+/// A host request that could not start a stack. A missing PEX body is
+/// distinguishable from an invalid receiver handle or argument list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StartError {
+    UnknownInstance,
+    MissingMethod { class: String, member: String },
+    InvalidCall(String),
+}
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownInstance => f.write_str("unknown instance"),
+            Self::MissingMethod { class, member } => write!(f, "missing {class}::{member}"),
+            Self::InvalidCall(message) => f.write_str(message),
+        }
+    }
+}
+impl std::error::Error for StartError {}
+
 pub(crate) struct Fault {
     kind: ErrorKind,
     message: String,
@@ -336,11 +356,19 @@ impl Vm {
         instance: usize,
         member: &str,
         args: Vec<Value>,
-    ) -> Result<u64, String> {
-        let i = self.instances.get(instance).ok_or("unknown instance")?;
-        let code = method(lib, &i.class, &i.state, member, false)
-            .ok_or_else(|| format!("missing {}::{member}", i.class))?;
+    ) -> Result<u64, StartError> {
+        let i = self
+            .instances
+            .get(instance)
+            .ok_or(StartError::UnknownInstance)?;
+        let code = method(lib, &i.class, &i.state, member, false).ok_or_else(|| {
+            StartError::MissingMethod {
+                class: i.class.clone(),
+                member: member.into(),
+            }
+        })?;
         self.launch(lib, code, Some(instance), args)
+            .map_err(StartError::InvalidCall)
     }
 
     pub fn start_static(
