@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-};
+use std::collections::{HashMap, HashSet};
 
 /// A debug row that did not identify a body with the independently recorded instruction count.
 #[derive(Debug)]
@@ -21,33 +18,6 @@ pub enum DebugEvidence {
     NamedStateCandidates(Vec<StringId>),
     Unexplained,
 }
-
-#[derive(Debug)]
-pub enum ValidationError {
-    Invalid(Error),
-    /// Every string reference and instruction passed. A VM can run the decoded
-    /// bodies and omit these source mappings. The original rows remain on `Pex`.
-    Debug(Vec<DebugMismatch>),
-}
-
-impl From<Error> for ValidationError {
-    fn from(e: Error) -> Self {
-        Self::Invalid(e)
-    }
-}
-impl fmt::Display for ValidationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid(e) => e.fmt(f),
-            Self::Debug(rows) => write!(
-                f,
-                "{} debug line tables disagree with the encoded function bodies",
-                rows.len()
-            ),
-        }
-    }
-}
-impl std::error::Error for ValidationError {}
 
 impl Function {
     /// Bytecode the Skyrim compiler emits to access the VM's implicit ::State slot.
@@ -84,16 +54,17 @@ impl Function {
 impl Pex {
     /// Check a self-contained file. When a variable lives in another script, use
     /// `validate_with` and resolve it against the active load order's parent chain.
-    pub fn validate(&self) -> Result<(), ValidationError> {
+    /// Success carries any source-line mappings that disagree with the bytecode.
+    pub fn validate(&self) -> Result<Vec<DebugMismatch>, Error> {
         self.validate_with(|_, _| false)
     }
 
-    pub fn validate_with(&self, inherited: impl Fn(&Object, &str) -> bool) -> Result<(), ValidationError> {
+    pub fn validate_with(&self, inherited: impl Fn(&Object, &str) -> bool) -> Result<Vec<DebugMismatch>, Error> {
         let mut bodies = HashMap::new();
         for flag in &self.user_flags {
             self.string(flag.name)?;
             if flag.bit >= u32::BITS as u8 {
-                return Err(Error(format!("user flag bit {} is outside a 32-bit mask", flag.bit)).into());
+                return Err(Error(format!("user flag bit {} is outside a 32-bit mask", flag.bit)));
             }
         }
         for obj in &self.objects {
@@ -132,7 +103,7 @@ impl Pex {
                     key.kind == FunctionKind::Method && state.is_empty() && function.is_state_helper(self, key.name);
                 let bound = |variable: &str| {
                     let lower = variable.to_ascii_lowercase();
-                    (lower == "self" && function.flags & flags::GLOBAL == 0)
+                    (lower == "self" && !function.is_global())
                         || (helper && lower == "::state")
                         || frame.contains(&lower)
                         || members.contains(&lower)
@@ -179,11 +150,9 @@ impl Pex {
                     });
                 }
             }
-            if !mismatches.is_empty() {
-                return Err(ValidationError::Debug(mismatches));
-            }
+            return Ok(mismatches);
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn debug_state_candidates(
@@ -226,6 +195,7 @@ impl Pex {
         len: usize,
         bound: &impl Fn(&str) -> bool,
     ) -> Result<(), Error> {
+        inst.check_slots()?;
         let mut result = Ok(());
         inst.visit_operands(|role, value| {
             if result.is_ok() {

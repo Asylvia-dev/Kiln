@@ -64,6 +64,21 @@ impl Operand for Arguments {
 
 // Keep opcode numbers, wire order and operand roles together. In particular, array
 // search writes its second operand and a property read writes its third.
+macro_rules! check_slot {
+    ($value:ident, dest) => { check_identifier($value, "destination")? };
+    ($value:ident, receiver) => { check_identifier($value, "receiver")? };
+    ($value:ident, array) => { check_identifier($value, "array")? };
+    ($value:ident, $other:ident) => { let _ = $value; };
+}
+
+fn check_identifier(value: &Value, slot: &str) -> Result<()> {
+    if matches!(value, Value::Identifier(_)) {
+        Ok(())
+    } else {
+        Err(Error(format!("literal {} in {slot} slot", value.kind())))
+    }
+}
+
 macro_rules! instructions {
     ($( $code:literal $mnemonic:ident $variant:ident { $( $field:ident : $ty:ty ),* } );* $(;)?) => {
         #[derive(Debug, PartialEq)]
@@ -86,6 +101,13 @@ macro_rules! instructions {
 
             pub fn mnemonic(&self) -> &'static str {
                 Self::MNEMONICS[usize::from(self.opcode())]
+            }
+
+            pub(super) fn check_slots(&self) -> Result<()> {
+                match self {
+                    $( Self::$variant { $( $field ),* } => { $( check_slot!($field, $field); )* } ),*
+                }
+                Ok(())
             }
 
             /// All tagged values in wire order, including the count on a call.
