@@ -212,6 +212,11 @@ fn optional_feature<T, E: std::fmt::Display>(name: &str, result: Result<T, E>) -
 fn main() {
     let started = std::time::Instant::now();
     let mut a: Args = args();
+    if a.trip.is_some() {
+        if let Some(status) = interior_trip::supervise().unwrap_or_else(|e| modes::check_failed("trip saves", e)) {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    }
     for (matches, run) in modes::EARLY_MODES {
         if matches(&a) {
             run(a);

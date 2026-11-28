@@ -1,7 +1,7 @@
 //! Walk the player's real Riverwood collision and use the ordinary activation handler.
 //! Separate processes reload outdoor and indoor saves after the writer has exited.
 use crate::interiors::{Result, REACH};
-use crate::save::{quicksave_path, Place, Save};
+use crate::save::{Place, Save};
 use crate::{player_body, world, App, Game, Gpu, Camera, KeyCode, DT};
 use glam::{Vec2, Vec3};
 use kiln_core::player::Ground;
@@ -25,7 +25,54 @@ pub(super) const SAVE_LINE: &str = "INTERIOR-TRIP-SAVE ";
 pub(super) const POSE_LINE: &str = "INTERIOR-TRIP-POSE ";
 const EXPECTED: &str = "KILN_INTERIOR_TRIP_EXPECTED_POSE";
 
-// The caller may remove only a slot created by this child under the actual profile.
+const TRIP_SAVES: &str = "KILN_TRIP_SAVES";
+
+// The supervising process owns the directory across cold loads, even if a child
+// exits before reporting its slot. Normal play never consults this variable.
+pub(super) fn with_temp_saves<T>(run: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let root = std::env::temp_dir();
+    let mut seq = 0u64;
+    let dir = loop {
+        let dir = root.join(format!("kiln-trip-{}-{seq}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => seq += 1,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let result = run(&dir);
+    std::fs::remove_dir_all(&dir)?;
+    result
+}
+
+pub(super) fn supervise() -> Result<Option<std::process::ExitStatus>> {
+    if std::env::var_os(TRIP_SAVES).is_some() { return Ok(None); }
+    with_temp_saves(|dir| Ok(Some(Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1)).env(TRIP_SAVES, dir).status()?)))
+}
+
+pub(super) fn save_dir() -> Result<PathBuf> {
+    let dir = std::env::var_os(TRIP_SAVES).map(PathBuf::from)
+        .ok_or("trip has no temporary saves directory")?;
+    check(dir.is_absolute() && dir.is_dir(), "invalid trip saves directory")?;
+    Ok(dir)
+}
+
+#[test]
+fn trip_slots_are_removed_after_success_or_failure() {
+    for success in [true, false] {
+        let mut owned = PathBuf::new();
+        let result = with_temp_saves(|dir| {
+            owned = dir.to_owned();
+            std::fs::write(dir.join("unreported.kiln"), b"partial")?;
+            check(success, "child exited before reporting its save")
+        });
+        assert_eq!(result.is_ok(), success);
+        assert!(!owned.exists());
+    }
+}
+
+// Accept only a slot this child created inside the trip directory.
 pub(super) fn run_slot(cmd: &mut Command) -> Result<(String, PathBuf)> {
     let child = cmd.stdout(Stdio::piped()).spawn()?;
     let id = child.id();
@@ -41,7 +88,7 @@ pub(super) fn run_slot(cmd: &mut Command) -> Result<(String, PathBuf)> {
     let seq = path.file_name().and_then(|s| s.to_str())
         .and_then(|s| s.strip_prefix(&format!("interior-trip-{id}-")))
         .and_then(|s| s.strip_suffix(".kiln")).and_then(|n| n.parse::<u64>().ok());
-    check(seq.is_some() && path.parent() == quicksave_path()?.parent(), "unexpected proof save location")?;
+    check(seq.is_some() && path.parent() == Some(save_dir()?.as_path()), "unexpected proof save location")?;
     Ok((log, path))
 }
 
@@ -62,13 +109,7 @@ pub(super) fn launch(data: &Path, shot: Option<&str>) -> Result<()> {
     let observed = reader.lines().find_map(|s| s.strip_prefix(POSE_LINE)).ok_or("missing indoor pose observation")?;
     let status = child("--interior-trip-resume").env(EXPECTED, observed).arg("--load").arg(&inside).status()?;
     if !status.success() { return Err(format!("interior --load {} exited {status}", inside.display()).into()); }
-    std::fs::remove_file(inside)?;
-    if shot.is_some() {
-        println!("PASS interior trip across three processes, save {}", outside.display());
-    } else {
-        std::fs::remove_file(outside)?;
-        println!("PASS interior trip across three processes");
-    }
+    println!("PASS interior trip across three processes");
     Ok(())
 }
 
@@ -118,7 +159,7 @@ impl App {
         self.walk_and_use(RETURN_DOOR, false)?;
         self.game.check_marker(Place::world(TAMRIEL), EXIT)?;
         self.game.check_outside(&mut self.state.as_mut().ok_or("missing exterior renderer")?.gpu)?;
-        let path = self.game.snapshot().write_trip(self.game.save_order())?;
+        let path = self.game.snapshot().write_trip_in(&crate::interior_trip::save_dir()?, self.game.save_order())?;
         println!("PASS returned to the authored exterior marker and saved");
         println!("{SAVE_LINE}{}", path.display());
         Ok(())
@@ -130,7 +171,7 @@ impl App {
         self.game.check_inventory()?;
         // Seed a uniquely owned slot with distinct exterior state. A no-op F5
         // would leave that state behind and fail both following comparisons.
-        let slot = self.game.snapshot().write_trip(self.game.save_order())?;
+        let slot = self.game.snapshot().write_trip_in(&crate::interior_trip::save_dir()?, self.game.save_order())?;
         println!("{SAVE_LINE}{}", slot.display());
         let line = self.game.visits.as_mut().ok_or("missing inventory")?.inventory_line();
         check(line == "Inventory 1/1   Iron Mace ×1", format!("unexpected restored inventory display: {line}"))?;

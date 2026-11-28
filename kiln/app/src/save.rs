@@ -228,7 +228,7 @@ impl Save {
         self.write_in(&save_dir()?, path, order)
     }
 
-    fn write_in(&self, dir: &Path, path: &Path, order: &LoadOrder) -> io::Result<()> {
+    pub(crate) fn write_in(&self, dir: &Path, path: &Path, order: &LoadOrder) -> io::Result<()> {
         if path.parent() != Some(dir) {
             return Err(invalid("save destination lies outside the profile saves directory"));
         }
@@ -240,10 +240,6 @@ impl Save {
             let _ = fs::remove_file(&temp);
         }
         result
-    }
-
-    pub fn write_trip(&self, order: &LoadOrder) -> io::Result<PathBuf> {
-        self.write_trip_in(&save_dir()?, order)
     }
 
     pub(crate) fn write_trip_in(&self, dir: &Path, order: &LoadOrder) -> io::Result<PathBuf> {
