@@ -402,6 +402,7 @@ fn main() {
         input_epoch: std::time::Instant::now(), slash_gesture: Default::default(),
         frames: 0, fps_frames: 0, fps_t: 0.0, max_frames: a.frames,
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
+        province_avatar_data: a.world.and_then(|_| world::find_data_dir(None)),
         sounds: session.as_ref().map(|s| audio::Sounds::load(&s.assets)),
         noise: 0, hud: None,
     };
@@ -512,6 +513,7 @@ struct App {
     fps_t: f32,
     max_frames: Option<u32>,
     audio: Option<audio::Audio>,
+    province_avatar_data: Option<std::path::PathBuf>,
     sounds: Option<audio::Sounds>,
     /// Picks among sound variations and nudges pitch, so repeats don't sound canned.
     noise: u32,
@@ -701,7 +703,8 @@ impl ApplicationHandler for App {
             self.game.avatar = self.game.indoor_avatar(&mut gpu);
         } else if files.is_none() {
             gpu.upload(&self.game.world.take().expect("initial province"));
-            self.game.avatar = province::avatar(&mut gpu, &self.game.ground, &self.game.body, &self.game.cam, &self.game.tune.value);
+            self.game.avatar = self.province_avatar_data.as_deref().and_then(|path|
+                province::avatar(path, &mut gpu, &self.game.ground, &self.game.body, &self.game.cam, &self.game.tune.value));
         } else {
             let w = self.game.world.take().expect("initial exterior");
             gpu.set_chunk(self.game.initial.centre, uploader.prepare(&w));

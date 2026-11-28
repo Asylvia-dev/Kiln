@@ -1181,7 +1181,7 @@ pub(crate) struct WorldFiles {
     texture_cache: Arc<Mutex<TextureCache>>,
 }
 
-pub(crate) fn open_assets(order: &kiln_formats::loadorder::LoadOrder) -> std::io::Result<Assets> {
+fn open_assets(order: &kiln_formats::loadorder::LoadOrder) -> std::io::Result<Assets> {
     if !order.absent_plugins().is_empty() {
         eprintln!("kiln: listed plugins missing from Data (skipped): {}", order.absent_plugins().join(", "));
     }
