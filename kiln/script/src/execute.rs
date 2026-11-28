@@ -102,7 +102,7 @@ impl Vm {
     fn record_frame_error(&mut self, lib: &Library, s: &Stack, fault: Fault) {
         let frame = s.frames.last();
         let def = frame.and_then(|f| f.code.get(lib).ok());
-        self.errors.push(ScriptError {
+        self.record_error(ScriptError {
             stack: s.id,
             kind: fault.kind,
             message: fault.message,
@@ -128,6 +128,12 @@ impl Vm {
         let answer = reply
             .map_err(|message| Fault::new(ErrorKind::HostError, message))
             .and_then(|value| {
+                if matches!(&value, Value::String(text) if text.len() > MAX_STRING_BYTES) {
+                    return Err(Fault::new(
+                        ErrorKind::StringLimit,
+                        "native string exceeds Kiln byte limit",
+                    ));
+                }
                 let valid = match &value {
                     Value::None => !matches!(
                         ty.to_ascii_lowercase().as_str(),
@@ -297,7 +303,10 @@ impl Vm {
             }
             I::Return { value } => return Ok(Effect::Return(read(value)?)),
             I::StrCat { left, right, .. } => {
-                Value::String(self.string_value(&read(left)?) + &self.string_value(&read(right)?))
+                let mut out = String::new();
+                self.append_value(&mut out, &read(left)?)?;
+                self.append_value(&mut out, &read(right)?)?;
+                Value::String(out)
             }
             I::CallMethod {
                 method,
@@ -489,7 +498,7 @@ impl Vm {
                     event.args,
                     Place::Discard,
                 ) {
-                    self.errors.push(ScriptError {
+                    self.record_error(ScriptError {
                         stack: s.id,
                         kind: e.kind,
                         message: e.message,
@@ -622,7 +631,7 @@ impl Vm {
             Err(e) => Err(e),
         };
         if let Err(err) = applied {
-            self.errors.push(ScriptError {
+            self.record_error(ScriptError {
                 stack: s.id,
                 kind: err.kind,
                 message: err.message,

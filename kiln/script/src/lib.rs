@@ -10,6 +10,10 @@ use lookup::{derives, method, name, property, Body, FunctionRef};
 use value::Array;
 pub use value::Value;
 
+// Kiln limits: PEX uses a 16-bit string length. Keep per-VM diagnostics bounded.
+pub const MAX_STRING_BYTES: usize = u16::MAX as usize;
+pub const MAX_RECORDED_ERRORS: usize = 1024;
+
 #[derive(Clone, Debug)]
 pub struct NativeCall {
     pub stack: u64,
@@ -89,6 +93,8 @@ pub enum ErrorKind {
     InvalidBytecode,
     StackLimit,
     HostError,
+    StringLimit,
+    ErrorLimit,
 }
 #[derive(Clone, Debug)]
 pub struct ScriptError {
@@ -200,6 +206,7 @@ pub struct Vm {
     ready: VecDeque<u64>,
     next_stack: u64,
     pub errors: Vec<ScriptError>,
+    pub dropped_errors: u64,
     pub opcodes: [u64; 36],
     pub trace_calls: bool,
     /// Entered PEX bodies as (declaring class, state, member), when tracing is enabled.
@@ -218,6 +225,7 @@ impl Default for Vm {
             ready: VecDeque::new(),
             next_stack: 0,
             errors: Vec::new(),
+            dropped_errors: 0,
             opcodes: [0; 36],
             trace_calls: false,
             entered: Vec::new(),
@@ -237,6 +245,22 @@ fn literal(p: &Pex, v: Operand) -> Result<Value> {
 }
 
 impl Vm {
+    fn record_error(&mut self, mut error: ScriptError) {
+        if self.errors.len() < MAX_RECORDED_ERRORS {
+            self.errors.push(error);
+        } else {
+            self.dropped_errors = self.dropped_errors.saturating_add(1);
+            let last = &mut self.errors[MAX_RECORDED_ERRORS - 1];
+            if last.kind != ErrorKind::ErrorLimit {
+                // One retained diagnostic is also displaced by the overflow marker.
+                self.dropped_errors = self.dropped_errors.saturating_add(1);
+                error.kind = ErrorKind::ErrorLimit;
+                error.message = format!("more than {MAX_RECORDED_ERRORS} script errors");
+                *last = error;
+            }
+        }
+    }
+
     pub fn bind(&mut self, lib: &Library, object: u64, class: &str) -> Result<usize, String> {
         if let Some(id) = self.bindings.get(&object).and_then(|ids| {
             ids.iter()

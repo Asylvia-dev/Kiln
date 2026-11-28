@@ -47,28 +47,40 @@ impl super::Vm {
         }
     }
 
-    pub(crate) fn string_value(&self, v: &Value) -> String {
-        match v {
-            Value::None => "None".into(),
-            Value::Int(i) => i.to_string(),
-            Value::Float(f) => format!("{f:.6}"),
-            Value::Bool(true) => "True".into(),
-            Value::Bool(false) => "False".into(),
-            Value::String(s) => s.clone(),
-            Value::Object { id, class } => format!("[{class} <{id:08X}>]"),
+    pub(crate) fn append_value(&self, out: &mut String, value: &Value) -> super::Result<()> {
+        let append = |out: &mut String, text: &str| {
+            if text.len() > super::MAX_STRING_BYTES - out.len() {
+                return Err(super::Fault::new(
+                    super::ErrorKind::StringLimit,
+                    "string exceeds Kiln byte limit",
+                ));
+            }
+            out.push_str(text);
+            Ok(())
+        };
+        match value {
+            Value::None => append(out, "None"),
+            Value::Int(i) => append(out, &i.to_string()),
+            Value::Float(f) => append(out, &format!("{f:.6}")),
+            Value::Bool(b) => append(out, if *b { "True" } else { "False" }),
+            Value::String(s) => append(out, s),
+            Value::Object { class, id } => append(out, &format!("[{class} <{id:08X}>]")),
             Value::Array(id) => {
-                let Some(a) = self.arrays.get(*id) else {
-                    return "None".into();
+                let Some(array) = self.arrays.get(*id) else {
+                    return append(out, "None");
                 };
-                let elements = a
-                    .values
-                    .iter()
-                    .map(|v| match v {
-                        Value::Array(_) => "[...]".into(), // Papyrus arrays cannot nest.
-                        v => self.string_value(v),
-                    })
-                    .collect::<Vec<_>>();
-                format!("[{}]", elements.join(", "))
+                append(out, "[")?;
+                for (i, element) in array.values.iter().enumerate() {
+                    if i != 0 {
+                        append(out, ", ")?;
+                    }
+                    if matches!(element, Value::Array(_)) {
+                        append(out, "[...]")?;
+                    } else {
+                        self.append_value(out, element)?;
+                    }
+                }
+                append(out, "]")
             }
         }
     }
@@ -87,7 +99,11 @@ impl super::Vm {
         Ok(match target.as_str() {
             "none" => None,
             "bool" => Bool(self.truth(&v)),
-            "string" => String(self.string_value(&v)),
+            "string" => {
+                let mut text = std::string::String::new();
+                self.append_value(&mut text, &v)?;
+                String(text)
+            }
             "int" => Int(match &v {
                 None => 0,
                 Int(i) => *i,

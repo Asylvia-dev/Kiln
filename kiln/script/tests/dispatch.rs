@@ -652,6 +652,28 @@ fn budget_boundaries_preserve_a_stacks_read_modify_write() {
 }
 
 #[test]
+fn growing_strings_and_repeated_errors_stay_bounded() {
+    let n = Names::default();
+    let text = n.var("text");
+    let mut code = vec![Op::Assign { dest: text, source: n.string("x") }];
+    for _ in 0..usize::BITS {
+        code.push(Op::StrCat { dest: text, left: text, right: text });
+    }
+    let faults = kiln_script::MAX_RECORDED_ERRORS + 10;
+    for _ in 0..faults {
+        code.push(Op::IDiv { dest: n.var("i"), left: P::Integer(1), right: P::Integer(0) });
+    }
+    code.push(Op::Return { value: text });
+    let body = n.function("String", &[], &[("text", "String"), ("i", "Int")], code);
+    let (vm, result) = program(n, body);
+    assert_eq!(result, Value::String(String::new()));
+    assert_eq!(vm.errors.first().unwrap().kind, ErrorKind::StringLimit);
+    assert_eq!(vm.errors.last().unwrap().kind, ErrorKind::ErrorLimit);
+    assert!(vm.errors.len() <= kiln_script::MAX_RECORDED_ERRORS);
+    assert_eq!(vm.errors.len() - 1 + vm.dropped_errors as usize, faults + 1);
+}
+
+#[test]
 fn native_failures_and_wrong_answers_are_reported_at_the_declaration() {
     struct Answer(Option<Reply>);
     impl Host for Answer {
