@@ -154,6 +154,7 @@ pub struct ActorConfiguration {
     pub stamina_offset: i16,
     pub level: NpcLevel,
     pub calc_min: u16,
+    /// Zero leaves a player multiplier without an upper bound (e.g. J'zargo).
     pub calc_max: u16,
     pub speed_multiplier: u16,
     pub disposition_base: i16,
@@ -162,6 +163,11 @@ pub struct ActorConfiguration {
     pub bleedout_override: u16,
 }
 impl ActorConfiguration {
+    /// Finite upper bound for a player multiplier, if one is set.
+    pub fn level_cap(&self) -> Option<std::num::NonZeroU16> {
+        std::num::NonZeroU16::new(self.calc_max)
+    }
+
     pub(super) fn read(audit: &mut Audit, b: &[u8]) -> R<Self> {
         exact::<24>(b"ACBS", b)?;
         let flags = num(b, 0);

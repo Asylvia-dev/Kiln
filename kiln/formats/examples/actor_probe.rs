@@ -67,8 +67,11 @@ struct Findings {
     counts: BTreeMap<Tag, Count>,
     missing: BTreeMap<u32, (usize, u32)>,
     unknown: BTreeMap<(Tag, Tag, String), UnknownValues>,
-    damaged: Problems,
     failures: Problems,
+    trainer_classes: usize,
+    multipliers: usize,
+    uncapped: usize,
+    skill_values: usize,
 }
 
 impl Findings {
@@ -94,18 +97,62 @@ impl Findings {
             self.failures
                 .add(format!("{} {id:08X} {issue}", latin1(&tag)));
         }
-        for (list, findings) in [
-            (audit.damaged, &mut self.damaged),
-            (audit.unclassified, &mut self.failures),
-        ] {
-            for value in list {
-                findings.add(format!(
-                    "{} {id:08X} {} {}",
-                    latin1(&tag),
-                    latin1(&value.tag),
-                    value.reason
-                ));
+        for value in audit.damaged.into_iter().chain(audit.unclassified) {
+            self.failures.add(format!(
+                "{} {id:08X} {} {}",
+                latin1(&tag),
+                latin1(&value.tag),
+                value.reason
+            ));
+        }
+    }
+
+    fn npc_numbers(&mut self, npc: &actor::Npc) {
+        if let Some(c) = &npc.configuration {
+            if matches!(c.level, actor::NpcLevel::PlayerMultiplier(_)) {
+                self.multipliers += 1;
+                match c.level_cap() {
+                    None => self.uncapped += 1,
+                    Some(max) if c.calc_min > max.get() => self.failures.add(format!(
+                        "NPC_ {:08X} level minimum {} exceeds maximum {max}",
+                        npc.form, c.calc_min
+                    )),
+                    Some(_) => (),
+                }
             }
+        }
+        if let Some(skills) = &npc.skills {
+            self.skill_values += skills.values.len();
+            for (skill, value) in actor::Skill::ORDER.into_iter().zip(skills.values) {
+                if value > 100 {
+                    self.failures.add(format!(
+                        "NPC_ {:08X} {skill:?} skill {value} exceeds 100",
+                        npc.form
+                    ));
+                }
+            }
+        }
+    }
+
+    fn trainer(&mut self, class: &actor::Class) {
+        let Some(name) = class
+            .editor_id
+            .as_deref()
+            .and_then(|id| id.strip_prefix("Trainer"))
+        else {
+            return;
+        };
+        self.trainer_classes += 1;
+        let expected = trainer_expectation(name);
+        let actual = class
+            .data
+            .as_ref()
+            .map(|d| (d.teaches, d.max_training_level));
+        if expected.is_none() || actual != expected {
+            self.failures.add(format!(
+                "CLAS {:08X} Trainer{name} expected {expected:?}, decoded {actual:?}",
+                class.form
+            ));
         }
     }
 
@@ -138,9 +185,39 @@ impl Findings {
             .collect();
         // Leave room for counts, links, errors and the result inside the 40-line summary.
         for row in groups.chunks(groups.len().div_ceil(16)) {
-            println!("NOTE unknown {}", row.join(" | "));
+            println!("NOTE unknown (bytes in file order) {}", row.join(" | "));
         }
     }
+}
+
+// Trainer EDIDs give the skill and rank independently of CLAS/DATA's byte indices.
+fn trainer_expectation(name: &str) -> Option<(actor::TrainingSkill, u8)> {
+    use actor::Skill::*;
+    let (skill, cap) = [("Journeyman", 50), ("Expert", 75), ("Master", 90)]
+        .into_iter()
+        .find_map(|(rank, cap)| Some((name.strip_suffix(rank)?, cap)))?;
+    let skill = match skill {
+        "OneHanded" => OneHanded,
+        "TwoHanded" => TwoHanded,
+        "Marksman" => Archery,
+        "Block" => Block,
+        "Smithing" => Smithing,
+        "HeavyArmor" => HeavyArmor,
+        "LightArmor" => LightArmor,
+        "Pickpocket" => Pickpocket,
+        "Lockpick" => Lockpicking,
+        "Sneak" => Sneak,
+        "Alchemy" => Alchemy,
+        "Speechcraft" => Speech,
+        "Alteration" => Alteration,
+        "Conjuration" => Conjuration,
+        "Destruction" => Destruction,
+        "Illusion" => Illusion,
+        "Restoration" => Restoration,
+        "Enchanting" => Enchanting,
+        _ => return None,
+    };
+    Some((actor::TrainingSkill::Skill(skill), cap))
 }
 
 fn tag_names(tags: &[Tag]) -> String {
@@ -197,6 +274,7 @@ fn run() -> R<()> {
                 r.audit
             }),
             b"NPC_" => actor::npc(&ix, id).map(|r| {
+                findings.npc_numbers(&r.value);
                 for (&(bit, _), total) in actor::CATEGORIES.iter().zip(&mut inherited) {
                     *total += usize::from(r.value.template_flags.uses(bit));
                 }
@@ -204,7 +282,10 @@ fn run() -> R<()> {
                 r.audit
             }),
             b"ECZN" => actor::zone(&ix, id).map(|r| r.audit),
-            b"CLAS" => actor::class(&ix, id).map(|r| r.audit),
+            b"CLAS" => actor::class(&ix, id).map(|r| {
+                findings.trainer(&r.value);
+                r.audit
+            }),
             _ => unreachable!(),
         };
         match audit {
@@ -356,7 +437,37 @@ fn run() -> R<()> {
     } else {
         anchors.push("player=00000014 absent".into());
     }
+    // https://en.uesp.net/wiki/Skyrim:Lydia and https://en.uesp.net/wiki/Skyrim:J%27zargo
+    // Both scale with the player from level six. Only Lydia stops at fifty.
+    for (id, edid, name, cap) in [
+        (0x000a2c8e, "HousecarlWhiterun", "Lydia", 50),
+        (0x0001c195, "Jzargo", "J'zargo", 0),
+    ] {
+        let actual = actor::npc(&ix, id)
+            .ok()
+            .and_then(|r| r.value.configuration)
+            .map(|c| (c.level, c.calc_min, c.calc_max));
+        let range = if cap == 0 { "6+" } else { "6..50" };
+        if actors.get(&id).and_then(Option::as_deref) == Some(edid)
+            && actual == Some((actor::NpcLevel::PlayerMultiplier(1000), 6, cap))
+        {
+            anchors.push(format!("{name}=PCx1({range})"));
+        } else {
+            findings.failures.add(format!(
+                "{name} {id:08X} expected {edid} PCx1({range}), decoded {actual:?}"
+            ));
+        }
+    }
     println!("known actors {}", anchors.join(" "));
+    if findings.trainer_classes == 0 || findings.skill_values == 0 {
+        findings
+            .failures
+            .add("no Trainer classes or NPC skill values checked".into());
+    }
+    println!(
+        "numeric anchors Trainer classes={} multiplier ranges={} uncapped={} skill values={}",
+        findings.trainer_classes, findings.multipliers, findings.uncapped, findings.skill_values
+    );
 
     if let Some((n, first)) = findings.missing.remove(&PLAYER_REF) {
         println!(
@@ -372,7 +483,6 @@ fn run() -> R<()> {
         println!("NOTE absent or deleted targets {}", missing.join(" | "));
     }
     findings.show_unknown_values();
-    findings.damaged.show("NOTE damaged entries retained");
     broken_chains.show("NOTE incomplete template chains");
     findings.failures.show("FAIL reader");
     if findings.failures.count != 0 {
