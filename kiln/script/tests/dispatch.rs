@@ -460,6 +460,7 @@ fn casts_and_equality_use_object_identity_and_array_identity() {
     assert_eq!(run_function(&lib, &mut vm, id, "Downcast", vec![projected]), object(99, "Child"));
     assert_eq!(run_function(&lib, &mut vm, id, "SameObject", vec![parent, original]), Value::Bool(true));
     assert_eq!(run_function(&lib, &mut vm, id, "Downcast", vec![object(7, "Parent")]), Value::None);
+    assert!(vm.errors.is_empty(), "object downcasts can be used as predicates");
     let empty = vm.array("Int", vec![]);
     let a = vm.array("Int", vec![Value::Int(1)]);
     let b = vm.array("Int", vec![Value::Int(1)]);

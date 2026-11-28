@@ -126,6 +126,7 @@ impl super::Vm {
                         class: ty.to_owned(),
                     }
                 }
+                Object { .. } => None,
                 _ => return Err(invalid()),
             },
         })
