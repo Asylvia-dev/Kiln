@@ -50,6 +50,20 @@ fn bad_install_exits_with_repair_instructions_in_early_and_static_modes() {
 }
 
 #[test]
+fn combat_checks_report_the_missing_content_in_a_minimal_install() {
+    let install = Profile::new();
+    let world = record(b"WRLD", 0, 0x3c, &support::field(b"EDID", b"Tamriel\0"));
+    install.plugin("Skyrim.esm", 1, &[], &group(u32::from_le_bytes(*b"WRLD"), 0, &world));
+    for (mode, content) in [("--fight", "skeleton"), ("--player", "skeleton"),
+        ("--cast", "skeleton"), ("--magic", "Fireball")] {
+        let (status, error) = launch(&install, "", &[mode]);
+        assert_eq!(status, Some(1), "{mode}: {error}");
+        assert!(error.contains(content) && error.contains("repair"), "{mode}: {error}");
+        assert!(!error.contains("panicked"), "{mode}: {error}");
+    }
+}
+
+#[test]
 fn region_check_failure_names_the_check_and_its_finding() {
     let install = Profile::new();
     let world = record(b"WRLD", 0, 0x3c, &support::field(b"EDID", b"Tamriel\0"));

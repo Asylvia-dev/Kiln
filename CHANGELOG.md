@@ -4,6 +4,8 @@ What changed for someone playing, newest first. One line per change, in a player
 
 ## 2026-11-27
 
+- You can shrink Kiln to a tiny window, minimise it and restore it without crashing.
+
 - Loading a save after Embry’s schedule changes keeps your possessions, location and time of day. He resumes his current routine at that hour.
 - Loose meshes, textures, sounds and string tables under Skyrim’s Data folder override the active plugins’ archives when you start Kiln.
 - Kiln warns at startup when a plugin you marked active in `plugins.txt` is missing from Data.

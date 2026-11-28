@@ -1,5 +1,6 @@
 //! Scripted fights against the bandit on Riverwood's ground, through the same `fight::tick` the
 //! window runs. A scripted player stands, moves, guards and swings exactly as the mouse would.
+use crate::modes::{check_failed, install_error, installed};
 use crate::collision::Collision;
 use crate::fight::{self, Event, You};
 use crate::gpu::{self, Camera, Gpu};
@@ -139,7 +140,7 @@ impl Arena<'_> {
     /// What the window would draw `alpha` of the way from the last tick toward the next.
     fn frame_at(&self, p: &Player, alpha: f32) -> Frame {
         let b = &self.b;
-        let d = fight::you_drawn(b, &p.body, &p.aim, p.yaw, 0.0, alpha, true).expect("player body");
+        let d = fight::you_drawn(b, &p.body, &p.aim, p.yaw, 0.0, alpha, true).unwrap_or_else(|| check_failed("fight pose", "player body is unavailable"));
         let f = self.fight();
         let (his, his_feet, his_yaw) = f.draw_pose(&b.rd, alpha);
         let (hg, hq) = f.foe.sword.pose(&b.rd, alpha);
@@ -185,7 +186,7 @@ impl Arena<'_> {
 /// `orbit` turns the camera from the side (0) toward your back; None films from your own eye.
 fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &str, orbit: Option<f32>, focus: Option<bool>) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, force_fallback_adapter: false })).expect("no GPU adapter");
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, force_fallback_adapter: false })).unwrap_or_else(|| check_failed("fight film", "no GPU adapter"));
     let mut g = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
     g.upload(w);
     let b = &mut arena.b;
@@ -226,7 +227,7 @@ fn film(w: &crate::world::WorldData, arena: &mut Arena, frames: &[Frame], out: &
         shots.push(g.capture(&cam, fw, fh));
     }
     let (img, tw, th) = gpu::tile(&shots, fw, fh, (shots.len() as u32).min(4));
-    gpu::write_png(std::path::Path::new(out), tw, th, &img).expect("write film strip");
+    gpu::write_png(std::path::Path::new(out), tw, th, &img).unwrap_or_else(|e| check_failed("write film strip", e));
     println!("kiln: wrote {out} ({} frames)", frames.len());
 }
 
@@ -250,7 +251,7 @@ fn frame_dt(k: usize) -> f32 {
 fn tracked(a: &Arena, p: &Player, alpha: f32) -> [Vec3; 11] {
     let f = a.frame_at(p, alpha);
     let ch = a.b.player.as_ref().unwrap().character();
-    let bone = |n: &str| ch.skel.find(n).unwrap();
+    let bone = |n: &str| crate::modes::check_bone(&ch.skel, n);
     let (rh, lh, chest, pelvis) = (bone("NPC R Hand [RHnd]"), bone("NPC L Hand [LHnd]"), bone("NPC Spine2 [Spn2]"), bone("NPC Pelvis [Pelv]"));
     let at = |pose: &[Mat4], feet: Vec3, yaw: f32, i: usize| crate::char_model(feet, yaw).transform_point3(pose[i].w_axis.truncate());
     let tip = |m: Mat4| m.transform_point3(Vec3::new(0.0, 0.88 / kiln_formats::UNIT_M, 0.0));
@@ -387,7 +388,7 @@ fn chart(series: &[(&[(f32, Vec3)], [u8; 3])], out: &str) {
             prev = Some((x, y));
         }
     }
-    gpu::write_png(std::path::Path::new(out), w as u32, h as u32, &img).expect("write chart");
+    gpu::write_png(std::path::Path::new(out), w as u32, h as u32, &img).unwrap_or_else(|e| check_failed("write chart", e));
     println!("kiln: wrote {out}");
 }
 
@@ -461,15 +462,17 @@ fn nav_survey(data: &std::path::Path, w: &crate::world::WorldData, ground: &Coll
 
 /// Both fighters loaded fresh from the install: nothing carried over from an earlier fight.
 pub(super) fn build(arch: &kiln_formats::bsa::Assets, ground: &Collision, f0: Vec3, yaw0: f32, base: &Tuning) -> Bandit {
-    let ch = body::Character::load(arch, crate::SKELETON, &crate::BANDIT).expect("bandit");
-    let rag = kiln_formats::nif::ragdoll(&arch.read(crate::SKELETON).ok().flatten().expect("skeleton")).expect("ragdoll");
+    let ch = installed("load bandit", body::Character::load(arch, crate::SKELETON, &crate::BANDIT));
+    let bytes = installed("read bandit skeleton", arch.read(crate::SKELETON))
+        .unwrap_or_else(|| install_error("find bandit skeleton", crate::SKELETON));
+    let rag = installed("read bandit ragdoll", kiln_formats::nif::ragdoll(&bytes));
     let home = floor(ground, f0 + Vec3::new(-yaw0.sin(), 0.0, -yaw0.cos()) * 3.0);
     let his_yaw = yaw0 + std::f32::consts::PI;
     let mut rd = Bandit::stand_up(&ch, &rag, home, his_yaw, &base.stance);
-    let sword_mesh = body::Prop::load(arch, crate::SWORD, &["Scb"]).expect("sword mesh");
-    let player = player_body::PlayerBody::load(arch).expect("player");
+    let sword_mesh = installed("load sword mesh", body::Prop::load(arch, crate::SWORD, &["Scb"]));
+    let player = installed("load player", player_body::PlayerBody::load(arch));
     let sword = sword::Sword::attach(&mut rd, (kiln_core::m::V3::ZERO, kiln_core::m::Q::ID), &base.sword);
-    let mut fight = fight::Fight::load(arch, ground, home, his_yaw, base, 1).expect("fighting bandit");
+    let mut fight = installed("load fighting bandit", fight::Fight::load(arch, ground, home, his_yaw, base, 1));
     fight.install(&mut rd, ground, sword.body, base);
     fight.pursuit.nav = NAV.get().cloned();
     Bandit { ch, rag, rd, ids: Vec::new(), home, yaw: his_yaw, sword, carry: Default::default(), sword_mesh, sword_ids: Vec::new(), player: Some(player), fight: Some(fight) }
@@ -670,7 +673,7 @@ pub fn run(data: &std::path::Path, arch: &kiln_formats::bsa::Assets, w: &crate::
         let t = tune_with(&|t| { t.fight.walk = 0.0; t.fight.ai.block_chance = 0.0; t.fight.ai.evade_chance = 0.0; t.fight.ai.rest_min = 9.0; t.fight.ai.rest_max = 9.0; t.fight.ai.press_chance = 0.0; });
         let mut p = a.stage(1.0, 505, t);
         for _ in 0..20 { a.step(&mut p, Input::default()); }
-        let chest = a.b.rd.names.iter().position(|n| n.contains("Spine2")).unwrap();
+        let chest = a.b.rd.names.iter().position(|n| n.contains("Spine2")).unwrap_or_else(|| install_error("find bandit chest", "Spine2"));
         let (mut hit, mut staggered_at, mut recovered_at, mut peak, mut low) = (None, None, None, 0f32, f32::MAX);
         for k in 0..360 {
             let inp = Input { cut: (k == 0).then_some(Some(CutSide::Right)), ..Input::default() };

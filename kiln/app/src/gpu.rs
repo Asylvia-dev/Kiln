@@ -31,7 +31,7 @@ const SHADOW_BACK: f32 = 600.0;
 const TAA_SAMPLES: u32 = 8;
 /// Frames rendered per offscreen capture, so TAA and the noisy passes converge.
 const CAPTURE_FRAMES: u32 = 16;
-const BLOOM_LEVELS: usize = 6;
+const MAX_BLOOM_LEVELS: usize = 6;
 /// Near plane (m). Reverse-Z with an infinite far plane keeps precision, so first-person arms
 /// can come close to the eye without clipping.
 const NEAR: f32 = 0.03;
@@ -2101,22 +2101,23 @@ impl Gpu {
         let hdr_copy = hdr_copy_tex.create_view(&Default::default());
         let hist = [view(tex2d(d, "history a", w, h, HDR, st)), view(tex2d(d, "history b", w, h, HDR, st))];
         let (bw, bh) = (w.div_ceil(2).max(1), h.div_ceil(2).max(1));
-        let bloom_tex = texture(d, "bloom", (bw, bh, 1), wgpu::TextureDimension::D2, HDR, rt, BLOOM_LEVELS as u32);
-        let bloom_mips: Vec<wgpu::TextureView> = (0..BLOOM_LEVELS as u32).map(|m| bloom_tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() })).collect();
-        let bloom_sizes: Vec<(u32, u32)> = (0..BLOOM_LEVELS as u32).map(|m| ((bw >> m).max(1), (bh >> m).max(1))).collect();
+        let levels = MAX_BLOOM_LEVELS.min((bw.max(bh).ilog2() + 1) as usize);
+        let bloom_tex = texture(d, "bloom", (bw, bh, 1), wgpu::TextureDimension::D2, HDR, rt, levels as u32);
+        let bloom_mips: Vec<wgpu::TextureView> = (0..levels as u32).map(|m| bloom_tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() })).collect();
+        let bloom_sizes: Vec<(u32, u32)> = (0..levels as u32).map(|m| ((bw >> m).max(1), (bh >> m).max(1))).collect();
 
         // Small per-pass uniforms, one 256-byte slot each: TAA, tonemap, bloom down levels, bloom up levels.
-        let slots = 2 + 2 * BLOOM_LEVELS;
+        let slots = 2 + 2 * levels;
         let post_buf = d.create_buffer(&wgpu::BufferDescriptor { label: Some("post"), size: 256 * slots as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let slot = |i: usize| wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &post_buf, offset: 256 * i as u64, size: std::num::NonZeroU64::new(16) });
         let mut slot_data = vec![0f32; 64 * slots];
-        slot_data[64..68].copy_from_slice(&[self.look.contrast, self.look.saturation, 1.0 / BLOOM_LEVELS as f32, 0.0]);
+        slot_data[64..68].copy_from_slice(&[self.look.contrast, self.look.saturation, 1.0 / levels as f32, 0.0]);
         for (i, &(sw, sh)) in bloom_sizes.iter().enumerate() {
             // Down level i reads the level above it (or the full-size frame for level 0).
             let (srcw, srch) = if i == 0 { (w, h) } else { bloom_sizes[i - 1] };
             let o = 64 * (2 + i);
             slot_data[o..o + 4].copy_from_slice(&[1.0 / srcw as f32, 1.0 / srch as f32, 1.0, if i == 0 { 1.0 } else { 0.0 }]);
-            let o = 64 * (2 + BLOOM_LEVELS + i);
+            let o = 64 * (2 + levels + i);
             slot_data[o..o + 4].copy_from_slice(&[1.0 / sw as f32, 1.0 / sh as f32, 1.0, 0.0]);
         }
         self.queue.write_buffer(&post_buf, 0, bytemuck::cast_slice(&slot_data));
@@ -2142,10 +2143,10 @@ impl Gpu {
         ]);
         let down_layout = self.down.get_bind_group_layout(0);
         let down_bg = [0, 1].map(|hi| {
-            (0..BLOOM_LEVELS).map(|i| bind(d, &down_layout, &[(1, wgpu::BindingResource::Sampler(&self.lin)), (7, tv(if i == 0 { &hist[hi] } else { &bloom_mips[i - 1] })), (8, slot(2 + i))])).collect()
+            (0..levels).map(|i| bind(d, &down_layout, &[(1, wgpu::BindingResource::Sampler(&self.lin)), (7, tv(if i == 0 { &hist[hi] } else { &bloom_mips[i - 1] })), (8, slot(2 + i))])).collect()
         });
         let up_layout = self.up.get_bind_group_layout(0);
-        let up_bg = (0..BLOOM_LEVELS).map(|i| bind(d, &up_layout, &[(1, wgpu::BindingResource::Sampler(&self.lin)), (7, tv(&bloom_mips[i])), (8, slot(2 + BLOOM_LEVELS + i))])).collect();
+        let up_bg = (0..levels).map(|i| bind(d, &up_layout, &[(1, wgpu::BindingResource::Sampler(&self.lin)), (7, tv(&bloom_mips[i])), (8, slot(2 + levels + i))])).collect();
         let tone_layout = self.tonemap.get_bind_group_layout(0);
         let tone_bg = [0, 1].map(|i| bind(d, &tone_layout, &[(0, g.clone()), (1, wgpu::BindingResource::Sampler(&self.lin)), (2, tv(&hist[i])), (7, tv(&bloom_mips[0])), (8, slot(1))]));
         let spell_light_bg = self.spells.targets(d, &self.globals, &depth, &albedo, &normal);
@@ -2552,10 +2553,10 @@ impl Gpu {
             pass.draw(0..3, 0..1);
         };
         mark(&mut enc, 8);
-        for i in 0..BLOOM_LEVELS {
+        for i in 0..t.bloom_mips.len() {
             full_pass(&mut enc, &t.bloom_mips[i], wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.down, &t.down_bg[cur][i]);
         }
-        for i in (1..BLOOM_LEVELS).rev() {
+        for i in (1..t.bloom_mips.len()).rev() {
             full_pass(&mut enc, &t.bloom_mips[i - 1], wgpu::LoadOp::Load, &self.up, &t.up_bg[i]);
         }
         full_pass(&mut enc, target, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &self.tonemap, &t.tone_bg[cur]);
