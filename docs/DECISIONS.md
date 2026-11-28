@@ -2,6 +2,18 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Inheritance stops at the first leveled list, and unverified traits stay marked
+
+`esm::actor` traces each of an NPC's thirteen template categories to the record that supplies it and stops where the chain reaches a leveled list. The game makes one pick per spawn through such a list and reads every inherited category from that pick, so the actor store must pick once and reuse it; 8,387 of the 12,945 placed actors on the installed order need that pick. The pick itself (level, chance, encounter-zone limits) is not written yet: it belongs with the store, where something can call it. `NpcField::source` says which category governs each field and flag. Where the public sources disagree or are silent (Unique, Ghost, Invulnerable, Does Not Bleed, the stamina offset) the answer is marked unverified and both readings are kept: twelve NPCs differ between their own Unique bit and their supplier's, and which one quests use is still open.
+
+## 2026-11-27 — A minimised game pauses
+
+A minimised window used to be drawn at one pixel and crashed on a bloom chain deeper than the texture. Now the chain is as deep as the size allows and a minimised window skips the whole frame: drawing, the simulation tick and streaming. A single-player game that keeps running unseen would let the bandit win while the player looks elsewhere. The owner has been told and can ask for the world to keep running.
+
+## 2026-11-27 — In a province mode, `--data` chooses the province and Skyrim comes from its own setting
+
+Morrowind and Oblivion scenes borrow Skyrim's player body. `--data` names the province's files; the Skyrim install is `SKYRIM_DATA` or Steam discovery, as before, now opened through the session every other mode shares. That builds Skyrim's whole record index for an avatar (two to four seconds at province start); a lighter open is a follow-up for the next app lane.
+
 ## 2026-11-27 — Give the yard bandit a temporary encounter identity
 
 The player casts as Skyrim reference 000014. The yard bandit has no placed record, so his fixed encounter ID sorts after the player and cannot acquire a plugin owner in a save. A bandit placed from a record will use that record's identity.
