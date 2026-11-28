@@ -652,6 +652,38 @@ fn budget_boundaries_preserve_a_stacks_read_modify_write() {
 }
 
 #[test]
+fn calls_bind_each_argument_in_bytecode_order_to_parameters_in_declaration_order() {
+    let n = Names::default();
+    let join = n.function(
+        "String",
+        &[("z", "String"), ("a", "String"), ("m", "String")],
+        &[("out", "String")],
+        vec![
+            Op::StrCat { dest: n.var("out"), left: n.var("z"), right: n.var("a") },
+            Op::StrCat { dest: n.var("out"), left: n.var("out"), right: n.var("m") },
+            Op::Return { value: n.var("out") },
+        ],
+    );
+    let run = n.function(
+        "String",
+        &[("first", "String"), ("second", "String")],
+        &[("out", "String")],
+        vec![
+            n.call("Join", "self", "out", vec![n.var("second"), n.string("/"), n.var("first")]),
+            Op::Return { value: n.var("out") },
+        ],
+    );
+    let obj = n.object("Test", "", "", vec![n.state("", vec![("Run", run), ("Join", join)])]);
+    let mut lib = Library::default();
+    n.install(&mut lib, obj);
+    let mut vm = Vm::default();
+    let i = vm.bind(&lib, 1, "Test").unwrap();
+    let args = vec![Value::String("north".into()), Value::String("south".into())];
+    assert_eq!(run_function(&lib, &mut vm, i, "Run", args), Value::String("south/north".into()));
+    assert!(vm.errors.is_empty());
+}
+
+#[test]
 fn attachment_initialization_reads_editor_values_once_before_the_first_event() {
     struct Editor;
     impl Host for Editor {

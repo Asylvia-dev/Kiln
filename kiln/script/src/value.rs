@@ -168,6 +168,7 @@ fn numeric_prefix(s: &str, float: bool) -> &str {
     &s[..end]
 }
 
+// Kiln's unverified tolerance applies to comparison and float truthiness (RULES.md).
 fn float_equal(l: f32, r: f32) -> bool {
     l == r || (l - r).abs() < f32::EPSILON
 }
