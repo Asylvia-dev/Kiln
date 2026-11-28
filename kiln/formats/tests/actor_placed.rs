@@ -40,7 +40,7 @@ fn actor_placement_uses_winning_group_and_supplier_for_each_link() {
         field(b"ZZZZ", &[1, 2]),
     ]
     .concat();
-    p.plugin("Skyrim.esm", 1, &[], &record(b"ACHR", 0, id, &[]));
+    p.plugin("Skyrim.esm", 1, &[], &record(b"ACHR", 1 << 9, id, &[]));
     let mut records = group(
         local + 6,
         G_WORLD_CHILDREN,
@@ -67,6 +67,7 @@ fn actor_placement_uses_winning_group_and_supplier_for_each_link() {
         (id, Some(global + 1), Some(global + 6), Some(global + 7))
     );
     assert!(a.persistent && a.initially_disabled);
+    assert!(!a.starts_dead);
     assert_eq!(
         (a.position, a.rotation, a.scale),
         (Some([1., 2., 3.]), Some([-1., -2., -3.]), 1.5)
@@ -119,14 +120,17 @@ fn actor_audit_separates_wrong_types_and_broken_framing_from_absent_or_null_link
         1,
         &[],
         &[
-            record(b"ACHR", 0, 0x900, &fields),
+            record(b"ACHR", 1 << 9, 0x900, &fields),
             record(b"KYWD", 0, 0x901, &[]),
             record(b"ACHR", 0, 0x903, &truncated),
         ]
         .concat(),
     );
     let ix = MergedIndex::build(&p.order("")).unwrap();
-    let report = actor::placed(&ix, 0x900).unwrap().audit;
+    let placed = actor::placed(&ix, 0x900).unwrap();
+    assert!(placed.value.starts_dead);
+    assert!(!placed.value.persistent && !placed.value.initially_disabled);
+    let report = placed.audit;
     assert_eq!(report.missing, [0x902]);
     assert_eq!(report.nulls, 1);
     assert!(report

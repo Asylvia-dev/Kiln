@@ -17,7 +17,7 @@ fn winner(fields: &[u8], targets: &[(&[u8; 4], u32)]) -> MergedIndex {
     let mut rows = group(
         u32::from_le_bytes(*b"NPC_"),
         G_TOP,
-        &record(b"NPC_", 0, ACTOR, fields),
+        &record(b"NPC_", 1 << 29, ACTOR, fields),
     );
     for &(tag, raw) in targets {
         rows.extend(group(
@@ -132,6 +132,7 @@ fn actor_npc_reads_acbs_ai_skills_face_and_the_winners_links() {
     );
     assert!(decoded.audit.missing.is_empty());
     let npc = decoded.value;
+    assert_eq!(npc.record_flags, 1 << 29);
     assert!(npc.is_unique());
     let config = npc.configuration.unwrap();
     assert_eq!(

@@ -53,6 +53,8 @@ pub struct PlacedActor {
     pub record_flags: u32,
     pub persistent: bool,
     pub initially_disabled: bool,
+    /// ACHR record-header bit 9. The placed actor begins as a corpse.
+    pub starts_dead: bool,
     pub enable_parent: Option<EnableParent>,
     pub linked: Vec<LinkedReference>,
     pub location_types: Vec<Link>,
@@ -109,6 +111,7 @@ pub(super) fn decode(f: &mut Fields<'_>) -> R<PlacedActor> {
         record_flags: flags,
         persistent: flags & REC_PERSISTENT != 0,
         initially_disabled: flags & REC_DISABLED != 0,
+        starts_dead: flags & (1 << 9) != 0,
         ..Default::default()
     };
     if let Some(cell) = a.cell {

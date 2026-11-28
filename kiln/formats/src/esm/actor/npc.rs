@@ -27,6 +27,9 @@ pub struct PerkRank {
 #[derive(Debug, Default)]
 pub struct Npc {
     pub form: u32,
+    /// Winning NPC_ header flags. xEdit names bit 29 "Bleedout Override".
+    /// The separate ACBS flags are in [`ActorConfiguration::flags`].
+    pub record_flags: u32,
     pub editor_id: Option<String>,
     pub name: Option<loot::Text>,
     pub short_name: Option<loot::Text>,
@@ -83,6 +86,7 @@ impl Npc {
 pub(super) fn decode(f: &mut Fields<'_>) -> R<Npc> {
     let mut npc = Npc {
         form: f.id,
+        record_flags: f.rec.header.flags,
         ..Default::default()
     };
     // Loot owns these fields. On damaged data its aggregate can fail before returning
