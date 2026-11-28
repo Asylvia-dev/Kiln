@@ -142,10 +142,18 @@ struct Frame {
     locals: BTreeMap<String, Slot>,
     dest: Place,
 }
+#[derive(Clone, Debug)]
+struct Event {
+    instance: usize,
+    name: String,
+    args: Vec<Value>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Stack {
     id: u64,
     frames: Vec<Frame>,
+    event: Option<Event>,
     result: Option<Value>,
     waiting: bool,
 }
@@ -201,12 +209,16 @@ impl Vm {
         }) {
             return Ok(*id);
         }
-        lib.get(class).ok_or_else(|| format!("unknown script {class}"))?;
+        lib.get(class)
+            .ok_or_else(|| format!("unknown script {class}"))?;
         let mut state = String::new();
         let mut vars = BTreeMap::new();
         for (p, o) in lib.hierarchy(class) {
             if state.is_empty() {
-                state = p.string(o.auto_state).map_err(|e| e.to_string())?.to_owned();
+                state = p
+                    .string(o.auto_state)
+                    .map_err(|e| e.to_string())?
+                    .to_owned();
             }
             let mut members = BTreeMap::new();
             for v in &o.variables {
@@ -395,6 +407,11 @@ impl Vm {
         };
         self.push(lib, &mut stack, code, instance, args, Place::Discard)
             .map_err(|e| e.message)?;
+        self.enqueue(stack)
+    }
+
+    fn enqueue(&mut self, stack: Stack) -> Result<u64, String> {
+        let id = stack.id;
         self.next_stack = id.checked_add(1).ok_or("stack IDs exhausted")?;
         self.stacks.insert(id, stack);
         self.ready.push_back(id);

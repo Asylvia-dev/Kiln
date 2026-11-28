@@ -601,12 +601,16 @@ fn natives_can_update_array_arguments_and_return_a_new_array() {
 #[test]
 fn fresh_instances_start_in_the_nearest_declared_auto_state() {
     let mut lib = Library::default();
-    for (class, parent, auto) in [("Base", "", "Idle"), ("Middle", "Base", "Waiting"), ("Child", "Middle", ""), ("Leaf", "Child", "")] {
+    for (class, parent, auto) in
+        [("Base", "", "Idle"), ("Middle", "Base", "Waiting"), ("Child", "Middle", ""), ("Leaf", "Child", "")]
+    {
         let n = Names::default();
         let get = n.function("String", &[], &[], vec![Op::Return { value: n.var("::State") }]);
         let handler = n.function("String", &[], &[], vec![Op::Return { value: n.string(class) }]);
         let mut states = vec![n.state("", vec![("GetState", get)])];
-        if !auto.is_empty() { states.push(n.state(auto, vec![("OnTriggerEnter", handler)])); }
+        if !auto.is_empty() {
+            states.push(n.state(auto, vec![("OnTriggerEnter", handler)]));
+        }
         let obj = n.object(class, parent, auto, states);
         n.install(&mut lib, obj);
     }
@@ -614,4 +618,56 @@ fn fresh_instances_start_in_the_nearest_declared_auto_state() {
     let i = vm.bind(&lib, 1, "Leaf").unwrap();
     assert_eq!(run_function(&lib, &mut vm, i, "GetState", vec![]), Value::String("Waiting".into()));
     assert_eq!(run_function(&lib, &mut vm, i, "OnTriggerEnter", vec![]), Value::String("Middle".into()));
+}
+
+#[test]
+fn budget_boundaries_preserve_a_stacks_read_modify_write() {
+    let n = Names::default();
+    let temp = n.var("temp");
+    let count = n.var("count");
+    let increment = n.function(
+        "Int",
+        &[],
+        &[("temp", "Int")],
+        vec![
+            Op::Assign { dest: temp, source: count },
+            Op::IAdd { dest: temp, left: temp, right: P::Integer(1) },
+            Op::Assign { dest: count, source: temp },
+            Op::Return { value: count },
+        ],
+    );
+    let mut obj = n.object("Counter", "", "", vec![n.state("", vec![("Increment", increment)])]);
+    obj.variables.push(Variable { name: n.id("count"), ty: n.id("Int"), default: P::Integer(0), user_flags: 0 });
+    let mut lib = Library::default();
+    n.install(&mut lib, obj);
+    let mut vm = Vm::default();
+    let i = vm.bind(&lib, 1, "Counter").unwrap();
+    let first = vm.start(&lib, i, "Increment", vec![]).unwrap();
+    let second = vm.start(&lib, i, "Increment", vec![]).unwrap();
+    while vm.run(&lib, &mut NoNatives, 1) != 0 {}
+    assert_eq!(vm.result(first), Some(&Value::Int(1)));
+    assert_eq!(vm.result(second), Some(&Value::Int(2)));
+}
+
+#[test]
+fn queued_events_select_the_handler_when_the_stack_begins() {
+    let n = Names::default();
+    let hit = n.function(
+        "Int",
+        &[],
+        &[],
+        vec![Op::Assign { dest: n.var("::State"), source: n.string("Hit") }, Op::Return { value: P::Integer(1) }],
+    );
+    let again = n.function("Int", &[], &[], vec![Op::Return { value: P::Integer(2) }]);
+    let obj =
+        n.object("Target", "", "", vec![n.state("", vec![("OnHit", hit)]), n.state("Hit", vec![("OnHit", again)])]);
+    let mut lib = Library::default();
+    n.install(&mut lib, obj);
+    let mut vm = Vm::default();
+    vm.bind(&lib, 1, "Target").unwrap();
+    let first = vm.event(&lib, 1, "OnHit", vec![])[0];
+    let second = vm.event(&lib, 1, "OnHit", vec![])[0];
+    vm.run(&lib, &mut NoNatives, 100);
+    assert_eq!(vm.result(first), Some(&Value::Int(1)));
+    assert_eq!(vm.result(second), Some(&Value::Int(2)));
 }

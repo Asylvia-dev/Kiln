@@ -1,23 +1,29 @@
 use crate::{ErrorKind, Library, ScriptError, Value, Vm};
 
 impl Vm {
-    /// Deliver a host event once to each attached script that implements it.
-    pub fn event(&mut self, lib: &Library, object: u64, name: &str, args: Vec<Value>) -> Vec<u64> {
+    /// Queue one delivery per attached script. An absent handler completes as a no-op.
+    pub fn event(&mut self, _lib: &Library, object: u64, name: &str, args: Vec<Value>) -> Vec<u64> {
         let mut stacks = Vec::new();
-        for i in self.bindings.get(&object).cloned().unwrap_or_default() {
-            let instance = &self.instances[i];
-            if let Some(code) = crate::method(lib, &instance.class, &instance.state, name, false) {
-                let class = instance.class.clone();
-                match self.launch(lib, code, Some(i), args.clone()) {
-                    Ok(id) => stacks.push(id),
-                    Err(message) => self.errors.push(ScriptError {
-                        kind: ErrorKind::TypeMismatch,
-                        stack: self.next_stack,
-                        class,
-                        pc: 0,
-                        message,
-                    }),
-                }
+        for instance in self.bindings.get(&object).cloned().unwrap_or_default() {
+            let event = crate::Event {
+                instance,
+                name: name.into(),
+                args: args.clone(),
+            };
+            let stack = crate::Stack {
+                id: self.next_stack,
+                event: Some(event),
+                ..Default::default()
+            };
+            match self.enqueue(stack) {
+                Ok(id) => stacks.push(id),
+                Err(message) => self.errors.push(ScriptError {
+                    kind: ErrorKind::StackLimit,
+                    stack: self.next_stack,
+                    class: self.instances[instance].class.clone(),
+                    pc: 0,
+                    message,
+                }),
             }
         }
         stacks

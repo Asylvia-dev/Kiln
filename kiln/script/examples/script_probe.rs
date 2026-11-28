@@ -335,8 +335,12 @@ impl RawScripts<'_> {
     }
 
     fn auto_state(&self, chain: &[String]) -> String {
-        chain.iter().map(|c| &self.classes[c].auto)
-            .find(|state| !state.is_empty()).cloned().unwrap_or_default()
+        chain
+            .iter()
+            .map(|c| &self.classes[c].auto)
+            .find(|state| !state.is_empty())
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn entry(&mut self, class: &str, method: &str) -> Result<Option<Entry>> {
@@ -348,8 +352,11 @@ impl RawScripts<'_> {
         let method = method.to_ascii_lowercase();
         for state in [active.to_ascii_lowercase(), String::new()] {
             for class in chain {
-                if self.classes[class].methods.get(&(state.clone(), method.clone()))
-                    .is_some_and(|flags| flags & kiln_formats::pex::flags::GLOBAL == 0) {
+                if self.classes[class]
+                    .methods
+                    .get(&(state.clone(), method.clone()))
+                    .is_some_and(|flags| flags & kiln_formats::pex::flags::GLOBAL == 0)
+                {
                     return Some((class.clone(), state, method));
                 }
             }

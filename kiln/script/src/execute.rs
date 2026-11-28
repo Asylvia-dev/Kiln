@@ -79,29 +79,31 @@ impl Vm {
             let Some(mut s) = self.stacks.remove(&id) else {
                 continue;
             };
-            match self.tick(lib, host, &mut s) {
-                Ok(cost) => executed += cost,
-                Err(e) => {
-                    let (class, pc) = s
-                        .frames
-                        .last()
-                        .map(|f| (f.code.class.clone(), f.pc))
-                        .unwrap_or_default();
-                    self.errors.push(ScriptError {
-                        stack: id,
-                        kind: e.kind,
-                        message: e.message,
-                        class,
-                        pc,
-                    });
-                    // An invalid frame cannot execute a next instruction.
-                    if self.finish(&mut s, Value::None).is_err() {
-                        s.result = Some(Value::None);
+            while executed < budget && s.result.is_none() && !s.waiting {
+                match self.tick(lib, host, &mut s) {
+                    Ok(cost) => executed += cost,
+                    Err(e) => {
+                        let (class, pc) = s
+                            .frames
+                            .last()
+                            .map(|f| (f.code.class.clone(), f.pc))
+                            .unwrap_or_default();
+                        self.errors.push(ScriptError {
+                            stack: id,
+                            kind: e.kind,
+                            message: e.message,
+                            class,
+                            pc,
+                        });
+                        // An invalid frame cannot execute a next instruction.
+                        if self.finish(&mut s, Value::None).is_err() {
+                            s.result = Some(Value::None);
+                        }
                     }
                 }
             }
             if s.result.is_none() && !s.waiting {
-                self.ready.push_back(id)
+                self.ready.push_front(id)
             }
             self.stacks.insert(id, s);
         }
@@ -424,6 +426,22 @@ impl Vm {
 
     // One instruction or one frame boundary. Host continuations leave the native frame in place.
     fn tick(&mut self, lib: &Library, host: &mut impl Host, s: &mut Stack) -> Result<usize> {
+        if let Some(event) = s.event.take() {
+            let i = &self.instances[event.instance];
+            if let Some(code) = method(lib, &i.class, &i.state, &event.name, false) {
+                self.push(
+                    lib,
+                    s,
+                    code,
+                    Some(event.instance),
+                    event.args,
+                    Place::Discard,
+                )?;
+            } else {
+                s.result = Some(Value::None);
+            }
+            return Ok(0);
+        }
         let f = s
             .frames
             .last()
