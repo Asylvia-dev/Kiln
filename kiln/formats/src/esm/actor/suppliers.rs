@@ -40,6 +40,8 @@ pub struct Suppliers {
 /// Compact relationships, independent of localized text and appearance payloads.
 #[derive(Debug)]
 pub struct RosterIndex {
+    /// Live NPC_ and ACHR winners skipped by `build`, with plugin, form and read error.
+    pub issues: Vec<String>,
     templates: BTreeMap<u32, (Flags, Link)>,
     lists: BTreeSet<u32>,
     unique: BTreeSet<u32>,
@@ -48,7 +50,7 @@ pub struct RosterIndex {
 
 impl RosterIndex {
     /// Start an audited scan. Add each decoded NPC and ACHR winner from this
-    /// snapshot in any order. Use build() when per-record diagnostics are not needed.
+    /// snapshot in any order. Use `build` to scan all winners and collect read errors.
     pub fn new(ix: &MergedIndex) -> Self {
         let lists = ix
             .records()
@@ -56,6 +58,7 @@ impl RosterIndex {
             .map(|(id, _)| id)
             .collect();
         Self {
+            issues: Vec::new(),
             templates: BTreeMap::new(),
             lists,
             unique: BTreeSet::new(),
@@ -69,12 +72,21 @@ impl RosterIndex {
             .records()
             .filter(|(_, r)| r.header.flags & REC_DELETED == 0)
         {
-            match &rec.header.tag {
-                b"NPC_" => index.add_npc(&npc(ix, id)?.value),
-                b"ACHR" => index.add_placement(&placed(ix, id)?.value),
-                _ => (),
+            let result = match &rec.header.tag {
+                b"NPC_" => npc(ix, id).map(|row| index.add_npc(&row.value)),
+                b"ACHR" => placed(ix, id).map(|row| index.add_placement(&row.value)),
+                _ => continue,
+            };
+            if let Err(error) = result {
+                index.issues.push(format!(
+                    "{} {} {id:08X} at {}: {error}",
+                    ix.order().plugins()[rec.contributor].header.name,
+                    latin1(&rec.header.tag),
+                    rec.header.offset
+                ));
             }
         }
+        index.issues.sort_unstable();
         Ok(index)
     }
     pub fn add_npc(&mut self, npc: &Npc) {

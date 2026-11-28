@@ -165,10 +165,13 @@ fn run() -> R<()> {
         return Err("usage: actor_probe <Skyrim Data>".into());
     }
     let ix = MergedIndex::build(&LoadOrder::open(&data)?)?;
-    let mut roster = actor::RosterIndex::new(&ix);
+    let roster = actor::RosterIndex::build(&ix)?;
     let mut findings = Findings::default();
     for issue in &ix.issues {
         findings.failures.add(format!("index {issue}"));
+    }
+    for issue in &roster.issues {
+        findings.failures.add(format!("roster {issue}"));
     }
     let mut plugins = vec![[0usize; 4]; ix.order().plugins().len()];
     let mut actors = BTreeMap::new();
@@ -190,11 +193,9 @@ fn run() -> R<()> {
         let audit = match &tag {
             b"ACHR" => actor::placed(&ix, id).map(|r| {
                 placements.insert(id, r.value.base);
-                roster.add_placement(&r.value);
                 r.audit
             }),
             b"NPC_" => actor::npc(&ix, id).map(|r| {
-                roster.add_npc(&r.value);
                 for (&(bit, _), total) in actor::CATEGORIES.iter().zip(&mut inherited) {
                     *total += usize::from(r.value.template_flags.uses(bit));
                 }
