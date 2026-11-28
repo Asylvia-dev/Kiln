@@ -76,6 +76,7 @@ pub struct Npc {
     pub supporting_links: Vec<loot::SupportingLink>,
 }
 impl Npc {
+    /// The unique bit on this winning NPC_ before template inheritance.
     pub fn is_unique(&self) -> bool {
         self.configuration
             .as_ref()

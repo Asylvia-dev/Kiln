@@ -35,6 +35,12 @@ pub struct Suppliers {
     pub categories: Vec<CategoryChain>,
     pub leveled: Link,
     pub issues: Vec<String>,
+    /// Unique on the queried NPC itself. None if its ACBS was unreadable or absent.
+    pub recorded_unique: Option<bool>,
+    /// Unique on the Base Data supplier. A pending pick, broken Base Data
+    /// chain or missing ACBS leaves this unknown. The quest lookup rule when
+    /// the two bits differ is unverified.
+    pub base_data_unique: Option<bool>,
 }
 
 /// Compact relationships, independent of localized text and appearance payloads.
@@ -44,7 +50,7 @@ pub struct RosterIndex {
     pub issues: Vec<String>,
     templates: BTreeMap<u32, (Flags, Link)>,
     lists: BTreeSet<u32>,
-    unique: BTreeSet<u32>,
+    unique: BTreeMap<u32, bool>,
     placements: BTreeMap<u32, Vec<u32>>,
 }
 
@@ -61,7 +67,7 @@ impl RosterIndex {
             issues: Vec::new(),
             templates: BTreeMap::new(),
             lists,
-            unique: BTreeSet::new(),
+            unique: BTreeMap::new(),
             placements: BTreeMap::new(),
         }
     }
@@ -92,8 +98,10 @@ impl RosterIndex {
     pub fn add_npc(&mut self, npc: &Npc) {
         self.templates
             .insert(npc.form, (npc.template_flags, npc.template));
-        if npc.is_unique() {
-            self.unique.insert(npc.form);
+        if npc.configuration.is_some() {
+            self.unique.insert(npc.form, npc.is_unique());
+        } else {
+            self.unique.remove(&npc.form);
         }
     }
     pub fn add_placement(&mut self, actor: &PlacedActor) {
@@ -104,20 +112,21 @@ impl RosterIndex {
             }
         }
     }
-    /// None for a non-unique or unknown base. A single-element slice is the quest
-    /// target. An empty or longer slice exposes missing and ambiguous placements.
+    /// Every live placement of the queried base, including bases whose own and
+    /// inherited unique bits disagree. Use this base's refs for either interpretation.
+    pub fn placements(&self, base: u32) -> &[u32] {
+        self.placements.get(&base).map_or(&[], Vec::as_slice)
+    }
+    /// Placement index keyed by the queried base's own unique bit. See
+    /// [`Suppliers::base_data_unique`] for the other interpretation.
     pub fn unique(&self, base: u32) -> Option<&[u32]> {
-        self.unique
-            .contains(&base)
-            .then(|| self.placements.get(&base).map_or(&[][..], Vec::as_slice))
+        (self.unique.get(&base) == Some(&true)).then(|| self.placements(base))
     }
     pub fn unique_placements(&self) -> impl Iterator<Item = (u32, &[u32])> {
-        self.unique.iter().map(|&base| {
-            (
-                base,
-                self.placements.get(&base).map_or(&[][..], Vec::as_slice),
-            )
-        })
+        self.unique
+            .iter()
+            .filter(|(_, unique)| **unique)
+            .map(|(&base, _)| (base, self.placements(base)))
     }
     pub fn suppliers(&self, id: u32) -> R<Suppliers> {
         if !self.templates.contains_key(&id) {
@@ -134,6 +143,8 @@ impl RosterIndex {
                 .collect(),
             leveled: None,
             issues: Vec::new(),
+            recorded_unique: self.unique.get(&id).copied(),
+            base_data_unique: None,
         };
         let mut seen = BTreeSet::from([id]);
         let mut current = id;
@@ -180,6 +191,13 @@ impl RosterIndex {
             }
             current = next;
         }
+        result.base_data_unique = result
+            .categories
+            .iter()
+            .find(|c| c.category == Flags::BASE_DATA && !c.needs_pick)
+            .and_then(|c| c.actors.last())
+            .filter(|id| !self.templates[id].0.uses(Flags::BASE_DATA))
+            .and_then(|id| self.unique.get(id).copied());
         Ok(result)
     }
 }

@@ -32,6 +32,7 @@ pub struct EncounterZone {
     pub rank: Option<i8>,
     pub min_level: Option<i8>,
     pub flags: Option<ZoneFlags>,
+    /// A stored zero means no upper level cap. None means the field was absent.
     pub max_level: Option<i8>,
 }
 

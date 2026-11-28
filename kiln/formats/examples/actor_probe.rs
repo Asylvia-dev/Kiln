@@ -179,6 +179,7 @@ fn run() -> R<()> {
     let mut depth_counts = BTreeMap::<usize, usize>::new();
     let mut inherited = vec![0usize; actor::CATEGORIES.len()];
     let mut with_lists = BTreeSet::new();
+    let mut differing_unique = Problems::default();
     let mut broken_chains = Problems::default();
     let mut records: Vec<_> = ix
         .records()
@@ -220,6 +221,11 @@ fn run() -> R<()> {
     for &id in actors.keys() {
         match roster.suppliers(id) {
             Ok(s) => {
+                if let (Some(own), Some(supplier)) = (s.recorded_unique, s.base_data_unique) {
+                    if own != supplier {
+                        differing_unique.add(format!("{id:08X} own={own} supplier={supplier}"));
+                    }
+                }
                 // Each path starts with this actor. A deferred leveled pick is the final edge.
                 let depth = s
                     .categories
@@ -305,6 +311,7 @@ fn run() -> R<()> {
         "unique bases={} placed-once={once}",
         once + never.len() + duplicates.len()
     );
+    differing_unique.show("NOTE own and base-data unique bits differ");
     if !never.is_empty() {
         println!(
             "NOTE unique bases never placed={} first=[{}]",

@@ -57,6 +57,96 @@ pub enum NpcLevel {
     PlayerMultiplier(i16),
 }
 
+/// A template category is one of the bits in [`CATEGORIES`]. An unverified
+/// candidate describes the editor grouping only. Keep the record's own value
+/// available until the game's copy rule is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldSource {
+    Category(u16),
+    OwnRecord,
+    Unverified(Option<u16>),
+}
+
+/// Supplier of the fields within ACBS, AIDT and DNAM. The template word itself
+/// belongs to the current NPC at each hop. Pass one bit to `AcbsFlag`.
+/// Field and flag names follow [xEdit's NPC_ definition][xedit]. The [UESP
+/// template table][wiki] documents which editor controls each category copies.
+///
+/// [xedit]: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.5/Core/wbDefinitionsTES5.pas#L10659-L10815
+/// [wiki]: https://github.com/TES5Edit/meta/blob/master/UESPWiki/NPC_Def.wiki#L44-L59
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpcField {
+    AcbsFlag(u32),
+    TemplateFlags,
+    Level,
+    CalcMin,
+    CalcMax,
+    SpeedMultiplier,
+    MagickaOffset,
+    HealthOffset,
+    StaminaOffset,
+    DispositionBase,
+    BleedoutOverride,
+    AiData,
+    SkillValues,
+    SkillOffsets,
+    CalculatedAttributes,
+    FarAwayModelDistance,
+    GearedUpWeapons,
+}
+
+impl NpcField {
+    /// UESP lists six Base Data flags, sex under Traits, and level, autocalc,
+    /// skills, speed and attributes under Stats. xEdit annotates AIDT with AI
+    /// Data, unused disposition with Traits and the bleedout amount with Stats.
+    /// xEdit gives no category for the separate ACBS bleedout flag.
+    /// For stamina, UESP groups the attribute with Stats but xEdit annotates
+    /// the ACBS offset with AI Data. The two sources leave its copy rule open.
+    ///
+    /// DNAM spans several editor tabs. UESP places geared-up items in Inventory.
+    /// The [Traits tab] groups far-model distance with its model and opposite
+    /// gender animations with sex. xEdit annotates the whole DNAM with Stats.
+    /// The remaining unverified flags have no per-bit copy mask in either
+    /// source. In particular the wiki's Base Data list does not settle Unique.
+    ///
+    /// [Traits tab]: https://ck.uesp.net/wiki/Traits_Tab
+    pub fn source(self) -> FieldSource {
+        use loot::TemplateFlags as T;
+        use npc_flags::*;
+        use FieldSource::*;
+        use NpcField::*;
+        match self {
+            AcbsFlag(bit) => match bit {
+                FEMALE | OPPOSITE_GENDER_ANIMATIONS => Category(T::TRAITS),
+                AUTO_CALC_STATS | PC_LEVEL_MULT => Category(T::STATS),
+                ESSENTIAL
+                | PROTECTED
+                | RESPAWN
+                | SUMMONABLE
+                | SIMPLE_ACTOR
+                | DOES_NOT_AFFECT_STEALTH_METER => Category(T::BASE_DATA),
+                UNIQUE | GHOST | INVULNERABLE | DOES_NOT_BLEED | CHARGEN_FACE_PRESET => {
+                    Unverified(Some(T::BASE_DATA))
+                }
+                BLEEDOUT_OVERRIDE => Unverified(Some(T::STATS)),
+                _ => Unverified(None), // unnamed, provisional or not a single bit
+            },
+            TemplateFlags => OwnRecord,
+            Level | CalcMin | CalcMax | SpeedMultiplier | MagickaOffset | HealthOffset
+            | BleedoutOverride | SkillValues | SkillOffsets | CalculatedAttributes => {
+                Category(T::STATS)
+            }
+            StaminaOffset => Unverified(Some(T::STATS)),
+            DispositionBase => Category(T::TRAITS),
+            AiData => Category(T::AI_DATA),
+            FarAwayModelDistance => Unverified(Some(T::TRAITS)),
+            GearedUpWeapons => Category(T::INVENTORY),
+        }
+    }
+}
+
+/// On-disk ACBS values, including signed offsets to the actor's attributes.
+/// See [`NpcField::source`] for each scalar and each individual flag.
 #[derive(Debug, PartialEq)]
 pub struct ActorConfiguration {
     pub flags: u32,
@@ -120,6 +210,7 @@ ai_enum!(Mood, 0=>Neutral, 1=>Angry, 2=>Fear, 3=>Happy, 4=>Sad, 5=>Surprised, 6=
 ai_enum!(Assistance, 0=>Nobody, 1=>Allies, 2=>FriendsAndAllies);
 ai_enum!(AggroRadiusBehavior, 0=>Disabled, 1=>Enabled);
 
+/// AIDT uses the AI Data supplier for all its AI parameters. See [`NpcField::AiData`].
 #[derive(Debug, PartialEq)]
 pub struct AiData {
     pub aggression: Aggression,
@@ -154,6 +245,9 @@ impl AiData {
 }
 
 /// Both DNAM arrays are indexed by a skill's position in `Skill::ORDER`, as in CLAS.
+/// Health, magicka and stamina are the editor's calculated values. Shipped
+/// records can contain apparently uninitialised values here. ACBS holds the
+/// signed offsets. See [`NpcField::source`] for the DNAM field groups.
 #[derive(Debug, PartialEq)]
 pub struct NpcSkills {
     pub values: [u8; 18],
