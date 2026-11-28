@@ -7,7 +7,9 @@ use crate::bin::latin1;
 use std::cell::RefCell;
 
 mod placed;
-pub use placed::*;
+pub use placed::{EnableParent, LevelModifier, LinkedReference, PlacedActor};
+mod zone;
+pub use zone::{EncounterZone, ZoneFlags};
 
 pub type Tag = [u8; 4];
 pub use loot::Link;
@@ -69,6 +71,7 @@ pub struct Decoded<T> {
 pub fn tags(kind: &Tag) -> Option<(&'static [Tag], &'static [Tag])> {
     match kind {
         b"ACHR" => Some((placed::CONSUMED, placed::IGNORED)),
+        b"ECZN" => Some((zone::CONSUMED, zone::IGNORED)),
         _ => None,
     }
 }
@@ -206,4 +209,7 @@ fn read<T>(
 
 pub fn placed(ix: &MergedIndex, id: u32) -> R<Decoded<PlacedActor>> {
     read(ix, id, b"ACHR", placed::decode)
+}
+pub fn zone(ix: &MergedIndex, id: u32) -> R<Decoded<EncounterZone>> {
+    read(ix, id, b"ECZN", zone::decode)
 }
