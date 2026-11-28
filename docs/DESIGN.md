@@ -65,7 +65,7 @@ Each of these is direction only. Ask the user before building any of them.
 - **Multiplayer,** on the shared sim.
 - **A wiki generated from the game's own data.**
 
-Planned but not started: a Papyrus VM for Skyrim's scripts and quests (see `ENGINE.md`).
+Started: a Papyrus interpreter for Skyrim's scripts and quests runs the install's compiled scripts against a stand-in host. The engine functions, and quests in the game, are not started (see `ENGINE.md`).
 
 ## Off the table
 

@@ -47,6 +47,8 @@ bash kiln/build.sh run --release -p kiln-formats --example pex_probe -- "$DATA"
 bash kiln/build.sh run --release -p kiln-formats --example asset_probe -- "$DATA"
 echo "== placed actors and the NPC records they stand on"
 bash kiln/build.sh run --release -p kiln-formats --example actor_probe -- "$DATA"
+echo "== every script's state functions and every quest stage on the interpreter"
+bash kiln/build.sh run --release -p kiln-script --example script_probe -- "$DATA"
 echo "== walk test"; bash kiln/build.sh build --release -p kiln-app
 "$CARGO_TARGET_DIR/release/kiln-app" --data "$DATA" --walk
 echo "== Riverwood Trader and Sleeping Giant Inn door and lighting survey"
