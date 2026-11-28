@@ -315,7 +315,7 @@ fn main() {
 
     if a.cast {
         let shots = a.shot.as_deref().map(|p| (std::path::Path::new(p), a.size.unwrap_or((1600, 900))));
-        cast_check::run(&data, &w, &ground, body.feet(1.0), shots).unwrap_or_else(|e| modes::install_error("playable casting check", e));
+        cast_check::run(&data, &w, &ground, body.feet(1.0), shots).unwrap_or_else(|e| modes::check_failed("playable casting check", e));
         return;
     }
     if a.check_textures {
@@ -325,7 +325,7 @@ fn main() {
         return;
     }
     if a.magic {
-        magic_check::run(&data, &w, &ground, body.feet(1.0)).unwrap_or_else(|e| modes::install_error("Riverwood magic check", e));
+        magic_check::run(&data, &w, &ground, body.feet(1.0)).unwrap_or_else(|e| modes::check_failed("Riverwood magic check", e));
         return;
     }
     if a.body || a.player { body_check::run(a, data, w, ground, body); }

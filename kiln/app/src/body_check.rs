@@ -12,12 +12,14 @@ pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision
     if a.gait {
         let f0 = body.feet(1.0);
         let ok = fight_check::run_smoothness(&arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
-        std::process::exit(if ok { 0 } else { 1 });
+        if !ok { crate::modes::check_failed("gait", "see the failed observations above"); }
+        std::process::exit(0);
     }
     if a.fight {
         let f0 = body.feet(1.0);
         let ok = fight_check::run(&data, &arch, &w, &ground, f0, start_yaw(&w, f0), a.shot.as_deref());
-        std::process::exit(if ok { 0 } else { 1 });
+        if !ok { crate::modes::check_failed("fight", "see the failed observations above"); }
+        std::process::exit(0);
     }
     let ch = body::Character::load(&arch, SKELETON, &BANDIT).unwrap_or_else(|e| crate::modes::install_error("load bandit", e));
     println!("kiln: bandit: {} skinned parts, {} skeleton bones", ch.parts.len(), ch.skel.names.len());
@@ -37,7 +39,10 @@ pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision
     let (feet0, char_yaw) = bandit_spot(&ground, f0, cam_yaw);
     let player_trial = Bandit::stand_up(&ch, &ragdata, feet0, char_yaw, &Default::default());
     ok &= player_body::check(&arch, &w, &ground, &ch, player_trial, f0, cam_yaw, a.shot.as_deref());
-    if a.player { std::process::exit(if ok { 0 } else { 1 }); }
+    if a.player {
+        if !ok { crate::modes::check_failed("player body", "see the failed observations above"); }
+        std::process::exit(0);
+    }
     let mut rd = ragdoll::Ragdoll::build(&ch, &ragdata, feet0, char_yaw);
     let forward = kiln_core::m::Q::axis_angle(kiln_core::m::V3::Z, char_yaw).rotate(kiln_core::m::V3::Y);
     for n in rd.fix_hinge_signs(forward).into_iter().chain(rd.recentre_twists()) {
