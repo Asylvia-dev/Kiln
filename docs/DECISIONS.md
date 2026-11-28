@@ -2,6 +2,10 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-27 — Give the yard bandit a temporary encounter identity
+
+The player casts as Skyrim reference 000014. The yard bandit has no placed record, so his fixed encounter ID sorts after the player and cannot acquire a plugin owner in a save. A bandit placed from a record will use that record's identity.
+
 ## 2026-11-27 — The script interpreter is its own crate, between the readers and the game
 
 `kiln-script` depends on `kiln-formats` and nothing else. It can't live in `core`, which may not know the install's file formats, and it shouldn't live in `app`, where every test would wait on the renderer's build. Engine functions reach a script through a host trait, so the interpreter is tested against a recording host and the game supplies the real one later. Scripts decide what happens in the world, so the crate is held to the sim's rule by a tripwire: no clocks, no OS randomness, no std float maths and no hashed collections.

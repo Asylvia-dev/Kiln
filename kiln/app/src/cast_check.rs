@@ -292,7 +292,7 @@ impl Scene<'_> {
             let f = b.fight.as_mut().unwrap();
             f.you.damage_once(f.you.hp);
             f.over = Some((0.25, true));
-            let hit = kiln_core::magic::MagicHit { target: crate::casting::BANDIT_ACTOR, body: chest,
+            let hit = kiln_core::magic::MagicHit { target: crate::actors::BANDIT, body: chest,
                 point: b.rd.phys.bodies[chest].x, impulse: V3::Y, direct: true,
                 amounts: vec![(spell.effects()[0].id, spell.effects()[0].kind, 1000.)] };
             assert!(f.apply_magic_hit(&mut b.rd, &hit, &t));

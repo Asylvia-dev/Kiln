@@ -19,6 +19,11 @@ pub const SKYRIM: u8 = 0;
 /// so a walk over placed actors never meets the player: the game adds them itself.
 pub const PLAYER: RefId = RefId::placed(SKYRIM, 0x14);
 
+// The yard bandit gets a record identity when actors are placed from records.
+// Until then, Kiln's encounter space sorts after Skyrim and has no save owner.
+pub(crate) const ENCOUNTER: u8 = 1;
+pub(crate) const BANDIT: RefId = RefId::placed(ENCOUNTER, 1);
+
 const SKYRIM_SOURCE: &str = "SkyrimSE";
 const MADE_SOURCE: &str = "Kiln";
 const MADE_OWNER: &str = "made";
@@ -129,6 +134,8 @@ mod tests {
         assert!(saved(&order, RefId::placed(SKYRIM, 0)).is_err());
         assert!(saved(&order, RefId::placed(SKYRIM, 0xff00_0001)).is_err());
         assert!(saved(&order, RefId::placed(SKYRIM, 0x0100_0001)).is_err());
+        assert!(PLAYER < BANDIT);
+        assert!(saved(&order, BANDIT).is_err());
         assert!(saved(&order, RefId::placed(1, 0x14)).is_err());
         for fields in ["OtherGame\tSkyrim.esm\t000014", "SkyrimSE\tSkyrim.esm\t000000", "SkyrimSE\tSkyrim.esm\tzz",
             "SkyrimSE\tSkyrim.esm\t01000014", "SkyrimSE\tOther.esm\t000014", "Kiln\tmade\tzz", "Kiln\tother\t0"] {

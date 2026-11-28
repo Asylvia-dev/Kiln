@@ -1,5 +1,5 @@
 //! Headless encounter using the same spawn, installed skeleton, standing muscles and collision as play.
-use crate::{bandit_spot, body::Character, collision::Collision, magic_data, ragdoll, start_yaw,
+use crate::{actors, bandit_spot, body::Character, collision::Collision, magic_data, ragdoll, start_yaw,
     sword, to_local, world::{WorldData, SkyrimFiles}, Bandit, BANDIT, SKELETON};
 use glam::Vec3;
 use kiln_core::m::V3;
@@ -10,6 +10,7 @@ use kiln_core::swing::{guard, Swing};
 use kiln_formats::{magic::MagicRecords, nif};
 use std::{error::Error, path::Path, sync::Arc};
 
+const BYSTANDER: kiln_core::refs::RefId = kiln_core::refs::RefId::placed(actors::ENCOUNTER, 2);
 const POOL: f32 = 200.0;
 const SEED: u32 = 0x4b494c4e;
 
@@ -51,7 +52,7 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3) -> Re
 }
 
 fn gravity_check(spell: &Spell, carrier: Missile) -> Result<(), Box<dyn Error>> {
-    let mut caster = Caster::new(0, POOL, SEED);
+    let mut caster = Caster::new(actors::PLAYER, POOL, SEED);
     caster.hands[0].equip(Equipped::Spell(Arc::new(Spell::compose(spell.effects().to_vec(), carrier, 0.0, 15.0)?)));
     let input = Input { held: true, aim: V3::Y, ..Input::default() };
     let tune = MagicTune::default();
@@ -95,7 +96,7 @@ impl Scene<'_> {
         let chest = target.names.iter().position(|n| n.contains("Spine2")).expect("bandit chest");
         let shoulder = to_local(target.origin, self.feet + Vec3::Y * 1.42 - side * 0.16);
         let palm = to_local(target.origin, self.feet + Vec3::Y * 1.38 - side * 0.2 + toward.normalize() * 0.32);
-        let mut caster = Caster::new(0, POOL, SEED);
+        let mut caster = Caster::new(actors::PLAYER, POOL, SEED);
         let tune = MagicTune::default();
         caster.hands[0].equip(Equipped::Spell(spell.clone()));
         caster.hands[1].equip(Equipped::Sword);
@@ -153,15 +154,15 @@ impl Scene<'_> {
             let before: Vec<_> = target.phys.bodies.iter().map(|b| b.v).collect();
             // Deliberately supply the larger ID first. Events are in stable actor order.
             let mut actors = [
-                Actor { id: 2, offset, parts: &parts, physics: &mut bystander.phys },
-                Actor { id: 1, offset: V3::ZERO, parts: &parts, physics: &mut target.phys },
+                Actor { id: BYSTANDER, offset, parts: &parts, physics: &mut bystander.phys },
+                Actor { id: actors::BANDIT, offset: V3::ZERO, parts: &parts, physics: &mut target.phys },
             ];
             let impact = bolt.tick(&world, &mut actors, tune.splash_impulse_ratio);
             bits(&mut trace, bolt.body().x);
             bits(&mut trace, bolt.body().v);
             if let Some(impact) = impact {
                 let [direct, splash] = &impact.hits[..] else { panic!("expected two actors, got {:?}", impact.hits) };
-                assert!(direct.target == 1 && direct.direct && splash.target == 2 && !splash.direct);
+                assert!(direct.target == actors::BANDIT && direct.direct && splash.target == BYSTANDER && !splash.direct);
                 let fire = spell.effects()[0].id;
                 let ice = spell.effects()[1].id;
                 assert_eq!(direct.amounts, [(fire, Kind::Fire, 40.0), (ice, Kind::Frost, 25.0)]);
@@ -176,7 +177,8 @@ impl Scene<'_> {
                 assert!(((spine - direct.point).len() - body.radius).abs() < 0.0001);
                 assert!(((bolt.body().x - direct.point).len() - missile.radius).abs() < 0.0001);
                 for h in &impact.hits {
-                    trace.extend([h.target, h.body as u32, h.direct as u32]);
+                    let (_, number) = h.target.as_placed().expect("encounter actor");
+                    trace.extend([number, h.body as u32, h.direct as u32]);
                     bits(&mut trace, h.point);
                     bits(&mut trace, h.impulse);
                     for &(id, kind, amount) in &h.amounts { trace.extend([id, kind as u32, amount.to_bits()]); }
