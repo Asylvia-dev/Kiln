@@ -42,10 +42,13 @@ pub struct Suppliers {
 pub struct RosterIndex {
     templates: BTreeMap<u32, (Flags, Link)>,
     lists: BTreeSet<u32>,
+    unique: BTreeSet<u32>,
+    placements: BTreeMap<u32, Vec<u32>>,
 }
 
 impl RosterIndex {
-    /// Start a scan of this merged index. Add each successfully decoded NPC winner.
+    /// Start an audited scan. Add each decoded NPC and ACHR winner from this
+    /// snapshot in any order. Use build() when per-record diagnostics are not needed.
     pub fn new(ix: &MergedIndex) -> Self {
         let lists = ix
             .records()
@@ -55,11 +58,54 @@ impl RosterIndex {
         Self {
             templates: BTreeMap::new(),
             lists,
+            unique: BTreeSet::new(),
+            placements: BTreeMap::new(),
         }
+    }
+    /// Read the relationships directly from all live winning NPCs and placements.
+    pub fn build(ix: &MergedIndex) -> R<Self> {
+        let mut index = Self::new(ix);
+        for (id, rec) in ix
+            .records()
+            .filter(|(_, r)| r.header.flags & REC_DELETED == 0)
+        {
+            match &rec.header.tag {
+                b"NPC_" => index.add_npc(&npc(ix, id)?.value),
+                b"ACHR" => index.add_placement(&placed(ix, id)?.value),
+                _ => (),
+            }
+        }
+        Ok(index)
     }
     pub fn add_npc(&mut self, npc: &Npc) {
         self.templates
             .insert(npc.form, (npc.template_flags, npc.template));
+        if npc.is_unique() {
+            self.unique.insert(npc.form);
+        }
+    }
+    pub fn add_placement(&mut self, actor: &PlacedActor) {
+        if let Some(base) = actor.base {
+            let placed = self.placements.entry(base).or_default();
+            if let Err(i) = placed.binary_search(&actor.form) {
+                placed.insert(i, actor.form);
+            }
+        }
+    }
+    /// None for a non-unique or unknown base. A single-element slice is the quest
+    /// target. An empty or longer slice exposes missing and ambiguous placements.
+    pub fn unique(&self, base: u32) -> Option<&[u32]> {
+        self.unique
+            .contains(&base)
+            .then(|| self.placements.get(&base).map_or(&[][..], Vec::as_slice))
+    }
+    pub fn unique_placements(&self) -> impl Iterator<Item = (u32, &[u32])> {
+        self.unique.iter().map(|&base| {
+            (
+                base,
+                self.placements.get(&base).map_or(&[][..], Vec::as_slice),
+            )
+        })
     }
     pub fn suppliers(&self, id: u32) -> R<Suppliers> {
         if !self.templates.contains_key(&id) {
