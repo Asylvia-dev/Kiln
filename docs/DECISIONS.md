@@ -12,7 +12,7 @@ Newest first. One entry per real choice, with the reason.
 
 ## 2026-11-27 — A minimised game pauses
 
-A minimised window used to be drawn at one pixel and crashed on a bloom chain deeper than the texture. Now the chain is as deep as the size allows and a minimised window skips the whole frame: drawing, the simulation tick and streaming. A single-player game that keeps running unseen would let the bandit win while the player looks elsewhere. This is the default taken with the crash fix. Whether the world should keep running unseen is the owner's call, and they have not answered yet.
+A minimised window used to be drawn at one pixel and crashed on a bloom chain deeper than the texture. Now the chain is as deep as the size allows and a minimised window skips the whole frame: drawing, the simulation tick and streaming. A single-player game that keeps running unseen would let the bandit win while the player looks elsewhere. It began as the default taken with the crash fix; the owner then chose it over keeping the world running ("Pause is fine").
 
 ## 2026-11-27 — In a province mode, `--data` chooses the province and Skyrim comes from its own setting
 
