@@ -1,1 +1,478 @@
-//! Runs compiled Papyrus scripts read by `kiln_formats::pex`. The interpreter lands with the `vm` lane.
+//! Deterministic stacks for Skyrim PEX. The caller supplies the class library and native host.
+use kiln_formats::pex::{Pex, PropertyBody, Value as Operand};
+use std::collections::{BTreeMap, VecDeque};
+mod execute;
+mod lookup;
+mod value;
+pub use kiln_formats::pex::Library;
+use lookup::{derives, method, name, property, Body, FunctionRef};
+use value::Array;
+pub use value::Value;
+
+#[derive(Clone, Debug)]
+pub struct NativeCall {
+    pub stack: u64,
+    pub class: String,
+    pub method: String,
+    pub receiver: Option<u64>,
+    pub args: Vec<Value>,
+    pub return_type: String,
+}
+pub enum Reply {
+    Ready(Value),
+    Later,
+}
+pub trait Host {
+    fn call(&mut self, call: &NativeCall) -> Reply;
+    /// Knowledge of the game object's type beyond its currently bound script views.
+    fn cast_object(&mut self, _id: u64, _class: &str) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ErrorKind {
+    NoneReceiver,
+    BadCast,
+    DivideByZero,
+    ArrayBounds,
+    ArraySize,
+    MissingMethod,
+    MissingProperty,
+    TypeMismatch,
+    InvalidBytecode,
+    StackLimit,
+}
+#[derive(Clone, Debug)]
+pub struct ScriptError {
+    pub stack: u64,
+    pub kind: ErrorKind,
+    pub message: String,
+    pub class: String,
+    pub pc: usize,
+}
+pub(crate) struct Fault {
+    kind: ErrorKind,
+    message: String,
+}
+impl Fault {
+    fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+    fn bytecode(msg: impl Into<String>) -> Self {
+        Self::new(ErrorKind::InvalidBytecode, msg)
+    }
+}
+type Result<T, E = Fault> = std::result::Result<T, E>;
+
+#[derive(Clone, Debug)]
+struct Slot {
+    ty: String,
+    value: Value,
+}
+#[derive(Clone, Debug)]
+struct Instance {
+    object: u64,
+    class: String,
+    state: String,
+    // Lexical ownership keeps private variables on two levels of a class hierarchy distinct.
+    vars: BTreeMap<String, BTreeMap<String, Slot>>,
+}
+#[derive(Clone, Debug)]
+enum Place {
+    Local(String),
+    Member(usize, String, String),
+    State(usize),
+    Discard,
+}
+#[derive(Clone, Debug)]
+struct Frame {
+    code: FunctionRef,
+    instance: Option<usize>,
+    pc: usize,
+    locals: BTreeMap<String, Slot>,
+    dest: Place,
+}
+#[derive(Clone, Debug, Default)]
+struct Stack {
+    id: u64,
+    frames: Vec<Frame>,
+    result: Option<Value>,
+    waiting: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Vm {
+    instances: Vec<Instance>,
+    bindings: BTreeMap<u64, Vec<usize>>,
+    arrays: Vec<Array>,
+    stacks: BTreeMap<u64, Stack>,
+    ready: VecDeque<u64>,
+    next_stack: u64,
+    pub errors: Vec<ScriptError>,
+    pub opcodes: [u64; 36],
+    pub trace_calls: bool,
+    /// Entered PEX bodies as (declaring class, state, member), when tracing is enabled.
+    pub entered: Vec<(String, String, String)>,
+}
+
+impl Default for Vm {
+    fn default() -> Self {
+        Self {
+            instances: Vec::new(),
+            bindings: BTreeMap::new(),
+            arrays: Vec::new(),
+            stacks: BTreeMap::new(),
+            ready: VecDeque::new(),
+            next_stack: 0,
+            errors: Vec::new(),
+            opcodes: [0; 36],
+            trace_calls: false,
+            entered: Vec::new(),
+        }
+    }
+}
+
+fn literal(p: &Pex, v: Operand) -> Result<Value> {
+    Ok(match v {
+        Operand::None => Value::None,
+        Operand::Bool(v) => Value::Bool(v != 0),
+        Operand::Integer(v) => Value::Int(v),
+        Operand::Float(v) => Value::Float(v),
+        Operand::String(id) => Value::String(name(p, id)?.into()),
+        Operand::Identifier(_) => return Err(Fault::bytecode("identifier used as a literal")),
+    })
+}
+
+impl Vm {
+    pub fn bind(&mut self, lib: &Library, object: u64, class: &str) -> Result<usize, String> {
+        if let Some(id) = self.bindings.get(&object).and_then(|ids| {
+            ids.iter()
+                .find(|&&i| self.instances[i].class.eq_ignore_ascii_case(class))
+        }) {
+            return Ok(*id);
+        }
+        let (p, o) = lib
+            .get(class)
+            .ok_or_else(|| format!("unknown script {class}"))?;
+        let state = p
+            .string(o.auto_state)
+            .map_err(|e| e.to_string())?
+            .to_owned();
+        let mut vars = BTreeMap::new();
+        for (p, o) in lib.hierarchy(class) {
+            let mut members = BTreeMap::new();
+            for v in &o.variables {
+                let key = p
+                    .string(v.name)
+                    .map_err(|e| e.to_string())?
+                    .to_ascii_lowercase();
+                let ty = p.string(v.ty).map_err(|e| e.to_string())?.to_owned();
+                let value = if v.default == Operand::None {
+                    Value::default_for(&ty)
+                } else {
+                    literal(p, v.default).map_err(|e| e.message)?
+                };
+                members.insert(key, Slot { ty, value });
+            }
+            vars.insert(
+                p.string(o.name)
+                    .map_err(|e| e.to_string())?
+                    .to_ascii_lowercase(),
+                members,
+            );
+        }
+        let id = self.instances.len();
+        self.instances.push(Instance {
+            object,
+            class: class.into(),
+            state,
+            vars,
+        });
+        self.bindings.entry(object).or_default().push(id);
+        Ok(id)
+    }
+
+    fn binding(&self, lib: &Library, object: u64, class: &str) -> Option<usize> {
+        self.bindings
+            .get(&object)?
+            .iter()
+            .copied()
+            .find(|&id| derives(lib, &self.instances[id].class, class))
+    }
+
+    pub fn array(&mut self, element_type: &str, values: Vec<Value>) -> Value {
+        let id = self.arrays.len();
+        self.arrays.push(Array {
+            ty: element_type.into(),
+            values,
+        });
+        Value::Array(id)
+    }
+
+    /// Set an editor-supplied auto property before delivering events.
+    pub fn set_property(
+        &mut self,
+        lib: &Library,
+        instance: usize,
+        member: &str,
+        value: Value,
+    ) -> Result<(), String> {
+        let instance = self.instances.get_mut(instance).ok_or("unknown instance")?;
+        let prop = property(lib, &instance.class, member)
+            .ok_or_else(|| format!("missing property {}.{member}", instance.class))?;
+        let PropertyBody::Auto { backing } = prop.property.body else {
+            return Err(format!("{member} has no auto backing"));
+        };
+        let key = prop
+            .p
+            .string(backing)
+            .map_err(|e| e.to_string())?
+            .to_ascii_lowercase();
+        let slot = instance
+            .vars
+            .get_mut(&prop.owner.to_ascii_lowercase())
+            .and_then(|v| v.get_mut(&key))
+            .ok_or_else(|| format!("missing backing for {member}"))?;
+        slot.value = value;
+        Ok(())
+    }
+
+    fn receiver(&mut self, lib: &Library, v: &Value) -> Result<usize> {
+        match v {
+            Value::Object { id, class } => match self.binding(lib, *id, class) {
+                Some(i) => Ok(i),
+                None => self
+                    .bind(lib, *id, class)
+                    .map_err(|e| Fault::new(ErrorKind::MissingMethod, e)),
+            },
+            Value::None => Err(Fault::new(ErrorKind::NoneReceiver, "operation on None")),
+            _ => Err(Fault::new(
+                ErrorKind::TypeMismatch,
+                "expected an object receiver",
+            )),
+        }
+    }
+
+    fn push(
+        &mut self,
+        lib: &Library,
+        s: &mut Stack,
+        code: FunctionRef,
+        instance: Option<usize>,
+        args: Vec<Value>,
+        dest: Place,
+    ) -> Result<()> {
+        // An unbounded recursive script must not consume unbounded frame memory.
+        if s.frames.len() >= 256 {
+            return Err(Fault::new(ErrorKind::StackLimit, "256 live frames"));
+        }
+        let d = code.get(lib)?;
+        if args.len() != d.function.params.len() {
+            return Err(Fault::new(
+                ErrorKind::TypeMismatch,
+                format!(
+                    "{} expects {} arguments, got {}",
+                    d.name,
+                    d.function.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut locals = BTreeMap::new();
+        let mut args = args.into_iter();
+        for v in d.function.params.iter().chain(&d.function.locals) {
+            let ty = name(d.file, v.ty)?.to_owned();
+            let value = args.next().unwrap_or_else(|| Value::default_for(&ty));
+            locals.insert(
+                name(d.file, v.name)?.to_ascii_lowercase(),
+                Slot { ty, value },
+            );
+        }
+        if self.trace_calls {
+            self.entered
+                .push((code.class.clone(), d.state.into(), d.name.into()))
+        }
+        s.frames.push(Frame {
+            code,
+            instance,
+            pc: 0,
+            locals,
+            dest,
+        });
+        Ok(())
+    }
+
+    pub fn start(
+        &mut self,
+        lib: &Library,
+        instance: usize,
+        member: &str,
+        args: Vec<Value>,
+    ) -> Result<u64, String> {
+        let i = self.instances.get(instance).ok_or("unknown instance")?;
+        let code = method(lib, &i.class, &i.state, member, false)
+            .ok_or_else(|| format!("missing {}::{member}", i.class))?;
+        self.launch(lib, code, Some(instance), args)
+    }
+
+    pub fn start_static(
+        &mut self,
+        lib: &Library,
+        class: &str,
+        member: &str,
+        args: Vec<Value>,
+    ) -> Result<u64, String> {
+        let code = method(lib, class, "", member, true)
+            .ok_or_else(|| format!("missing global {class}.{member}"))?;
+        self.launch(lib, code, None, args)
+    }
+
+    fn launch(
+        &mut self,
+        lib: &Library,
+        code: FunctionRef,
+        instance: Option<usize>,
+        args: Vec<Value>,
+    ) -> Result<u64, String> {
+        let id = self.next_stack;
+        let mut stack = Stack {
+            id,
+            ..Stack::default()
+        };
+        self.push(lib, &mut stack, code, instance, args, Place::Discard)
+            .map_err(|e| e.message)?;
+        self.next_stack = id.checked_add(1).ok_or("stack IDs exhausted")?;
+        self.stacks.insert(id, stack);
+        self.ready.push_back(id);
+        Ok(id)
+    }
+
+    fn place(&self, lib: &Library, f: &Frame, key: &str) -> Result<Place> {
+        let key = key.to_ascii_lowercase();
+        if key == "::nonevar" {
+            return Ok(Place::Discard);
+        }
+        if f.locals.contains_key(&key) {
+            return Ok(Place::Local(key));
+        }
+        if let Some(i) = f.instance {
+            if key == "::state" {
+                return Ok(Place::State(i));
+            }
+            let instance = &self.instances[i];
+            for (p, o) in lib.hierarchy(&f.code.class) {
+                let owner = name(p, o.name)?.to_ascii_lowercase();
+                if instance
+                    .vars
+                    .get(&owner)
+                    .is_some_and(|m| m.contains_key(&key))
+                {
+                    return Ok(Place::Member(i, owner, key));
+                }
+                // Inherited auto properties also appear as bare identifiers in shipped code.
+                if let Some(prop) = o
+                    .properties
+                    .iter()
+                    .find(|v| p.string(v.name).is_ok_and(|s| s.eq_ignore_ascii_case(&key)))
+                {
+                    if let PropertyBody::Auto { backing } = prop.body {
+                        return Ok(Place::Member(
+                            i,
+                            owner,
+                            name(p, backing)?.to_ascii_lowercase(),
+                        ));
+                    }
+                }
+            }
+        }
+        Err(Fault::bytecode(format!(
+            "unknown slot {key} in {}",
+            f.code.class
+        )))
+    }
+
+    fn slot<'a>(&'a self, f: &'a Frame, place: &Place) -> Option<&'a Slot> {
+        match place {
+            Place::Local(k) => f.locals.get(k),
+            Place::Member(i, owner, k) => self.instances.get(*i)?.vars.get(owner)?.get(k),
+            _ => None,
+        }
+    }
+
+    fn read(&self, lib: &Library, f: &Frame, p: &Pex, v: Operand) -> Result<Value> {
+        let Operand::Identifier(id) = v else {
+            return literal(p, v);
+        };
+        let key = name(p, id)?;
+        if key.eq_ignore_ascii_case("self") {
+            let i = f
+                .instance
+                .and_then(|i| self.instances.get(i))
+                .ok_or_else(|| Fault::bytecode("self in global"))?;
+            return Ok(Value::Object {
+                id: i.object,
+                class: i.class.clone(),
+            });
+        }
+        let place = self.place(lib, f, key)?;
+        match place {
+            Place::State(i) => Ok(Value::String(self.instances[i].state.clone())),
+            Place::Discard => Ok(Value::None),
+            _ => self
+                .slot(f, &place)
+                .map(|v| v.value.clone())
+                .ok_or_else(|| Fault::bytecode("missing variable")),
+        }
+    }
+
+    fn store(&mut self, f: &mut Frame, dest: &Place, value: Value) -> Result<()> {
+        match dest {
+            Place::Discard => Ok(()),
+            Place::State(i) => match value {
+                Value::String(state) => {
+                    self.instances[*i].state = state;
+                    Ok(())
+                }
+                _ => Err(Fault::new(
+                    ErrorKind::TypeMismatch,
+                    "state must be a string",
+                )),
+            },
+            _ => {
+                let slot = match dest {
+                    Place::Local(k) => f.locals.get_mut(k),
+                    Place::Member(i, owner, k) => self
+                        .instances
+                        .get_mut(*i)
+                        .and_then(|i| i.vars.get_mut(owner))
+                        .and_then(|m| m.get_mut(k)),
+                    _ => None,
+                }
+                .ok_or_else(|| Fault::bytecode("missing destination"))?;
+                slot.value = value;
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(&mut self, s: &mut Stack, value: Value) -> Result<()> {
+        let f = s
+            .frames
+            .pop()
+            .ok_or_else(|| Fault::bytecode("empty return stack"))?;
+        if let Some(caller) = s.frames.last_mut() {
+            self.store(caller, &f.dest, value)
+        } else {
+            s.result = Some(value);
+            Ok(())
+        }
+    }
+
+    pub fn result(&self, stack: u64) -> Option<&Value> {
+        self.stacks.get(&stack)?.result.as_ref()
+    }
+}
