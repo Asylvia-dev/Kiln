@@ -4,7 +4,7 @@ use super::{
     REC_DELETED,
 };
 use crate::bin::latin1;
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeSet};
 
 mod placed;
 pub use placed::{EnableParent, LevelModifier, LinkedReference, PlacedActor};
@@ -214,6 +214,7 @@ fn read<T>(
         audit: Audit::default(),
     };
     let (consumed, ignored) = tags(kind).expect("supported actor record");
+    let mut seen = BTreeSet::new();
     for &(tag, bytes) in &all {
         if !consumed.contains(&tag) && !ignored.contains(&tag) {
             f.audit.unclassified.push(Preserved {
@@ -221,12 +222,47 @@ fn read<T>(
                 reason: "unclassified tag".into(),
                 bytes: bytes.into(),
             });
+        } else if !seen.insert(tag) && !repeatable(kind, &tag) {
+            f.audit
+                .issues
+                .push(format!("unexpected repeated {}", latin1(&tag)));
         }
     }
     Ok(Decoded {
         value: decode(&mut f)?,
         audit: f.audit,
     })
+}
+
+fn repeatable(kind: &Tag, tag: &Tag) -> bool {
+    match kind {
+        b"ACHR" => matches!(tag, b"XLKR" | b"XAPR" | b"PDTO"),
+        b"NPC_" => matches!(
+            tag,
+            b"SNAM"
+                | b"SPLO"
+                | b"DSTD"
+                | b"DMDL"
+                | b"DMDT"
+                | b"DMDS"
+                | b"DSTF"
+                | b"ATKD"
+                | b"ATKE"
+                | b"PRKR"
+                | b"CNTO"
+                | b"COED"
+                | b"PKID"
+                | b"PNAM"
+                | b"CSDT"
+                | b"CSDI"
+                | b"CSDC"
+                | b"TINI"
+                | b"TINC"
+                | b"TINV"
+                | b"TIAS"
+        ),
+        _ => false,
+    }
 }
 
 pub fn placed(ix: &MergedIndex, id: u32) -> R<Decoded<PlacedActor>> {

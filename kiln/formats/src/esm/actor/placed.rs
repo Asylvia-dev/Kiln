@@ -5,7 +5,7 @@ use crate::esm::{REC_DISABLED, REC_PERSISTENT};
 pub(super) const CONSUMED: &[Tag] = &[
     *b"EDID", *b"VMAD", *b"NAME", *b"DATA", *b"XSCL", *b"XESP", *b"XLKR", *b"XLRT", *b"XLCN",
     *b"XEZN", *b"XLCM", *b"XOWN", *b"XRNK", *b"XMRC", *b"XCNT", *b"INAM", *b"TNAM", *b"PDTO",
-    *b"XAPR", *b"XLRL", *b"XHOR", *b"XEMI", *b"XMBR", *b"XGLB",
+    *b"XAPR", *b"XLRL", *b"XHOR", *b"XEMI", *b"XMBR",
 ];
 // Ragdoll, legacy patrol script bytes, patrol timing/markers and rendering hints.
 pub(super) const IGNORED: &[Tag] = &[
@@ -204,18 +204,29 @@ pub(super) fn decode(f: &mut Fields<'_>) -> R<PlacedActor> {
                         _ => f.audit.unknown(tag, "patrol topic union", b),
                     }
                 }
-                b"INAM" | b"TNAM" | b"XLRL" | b"XHOR" | b"XEMI" | b"XMBR" | b"XGLB" => {
+                b"INAM" | b"TNAM" | b"XLRL" | b"XHOR" | b"XEMI" | b"XMBR" => {
                     let types: &[&Tag] = match tag {
                         b"INAM" => &[b"IDLE"],
                         b"TNAM" => &[b"DIAL"],
                         b"XLRL" => &[b"LCRT", b"LCTN"],
                         b"XHOR" => &[b"ACHR"],
                         b"XEMI" => &[b"LIGH", b"REGN"],
-                        b"XGLB" => &[b"GLOB"],
                         _ => &REFS[2..],
                     };
                     a.supporting_links
                         .push((*tag, f.link(tag, scalar()?, types)?));
+                }
+                b"XPRD" | b"XRDS" | b"XHLP" | b"XHTW" | b"XFVC" => {
+                    exact::<4>(tag, b)?;
+                }
+                b"XAPD" => {
+                    exact::<1>(tag, b)?;
+                }
+                b"XCLP" => {
+                    exact::<8>(tag, b)?;
+                }
+                b"XPPA" | b"XIS2" | b"XIBS" => {
+                    exact::<0>(tag, b)?;
                 }
                 _ => (),
             }

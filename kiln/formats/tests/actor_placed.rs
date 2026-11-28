@@ -102,3 +102,36 @@ fn actor_placement_uses_winning_group_and_supplier_for_each_link() {
     assert!(r.audit.issues.is_empty(), "{:?}", r.audit.issues);
     assert!(r.audit.missing.is_empty());
 }
+
+#[test]
+fn actor_audit_separates_wrong_types_and_broken_framing_from_absent_or_null_links() {
+    let p = Profile::new();
+    let fields = [
+        field(b"NAME", &0x901u32.to_le_bytes()), // A live keyword cannot be a placed base.
+        field(b"XMRC", &0x902u32.to_le_bytes()),
+        field(b"XLKR", &[0; 4]),
+    ]
+    .concat();
+    let mut truncated = fields.clone();
+    truncated.extend(b"END");
+    p.plugin(
+        "Skyrim.esm",
+        1,
+        &[],
+        &[
+            record(b"ACHR", 0, 0x900, &fields),
+            record(b"KYWD", 0, 0x901, &[]),
+            record(b"ACHR", 0, 0x903, &truncated),
+        ]
+        .concat(),
+    );
+    let ix = MergedIndex::build(&p.order("")).unwrap();
+    let report = actor::placed(&ix, 0x900).unwrap().audit;
+    assert_eq!(report.missing, [0x902]);
+    assert_eq!(report.nulls, 1);
+    assert!(report
+        .issues
+        .iter()
+        .any(|s| s.contains("NAME") && s.contains("KYWD") && s.contains("NPC_")));
+    assert!(actor::placed(&ix, 0x903).is_err());
+}

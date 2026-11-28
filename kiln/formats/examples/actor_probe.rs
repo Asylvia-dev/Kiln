@@ -1,0 +1,385 @@
+//! Read every live actor, placement, encounter zone and class in the merged load order.
+//! The exit status covers schema coverage, complete decoding, target types and known quest actors.
+use kiln_formats::{
+    bin::latin1,
+    esm::{actor, MergedIndex, REC_DELETED},
+    loadorder::LoadOrder,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    error::Error,
+    path::PathBuf,
+    process::ExitCode,
+};
+
+type R<T> = Result<T, Box<dyn Error>>;
+type Tag = [u8; 4];
+const TAGS: [Tag; 4] = [*b"ACHR", *b"NPC_", *b"ECZN", *b"CLAS"];
+const EMBRY_REF: u32 = 0x0003550c;
+const PLAYER_REF: u32 = 0x14;
+const CLAW: [(u32, &str); 3] = [
+    (0x0001347a, "LucanValerius"),
+    (0x0001347b, "CamillaValerius"),
+    (0x00039646, "MS13Arvel"),
+];
+
+#[derive(Default)]
+struct Problems {
+    count: usize,
+    examples: Vec<String>,
+}
+
+impl Problems {
+    fn add(&mut self, msg: String) {
+        self.count += 1;
+        if self.examples.len() < 8 {
+            self.examples.push(msg.replace(['\r', '\n'], " "));
+        }
+    }
+
+    fn show(&self, label: &str) {
+        if self.count != 0 {
+            println!(
+                "{label} count={} first={}",
+                self.count,
+                self.examples.join(" | ")
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct Count {
+    seen: usize,
+    decoded: usize,
+    links: usize,
+    nulls: usize,
+}
+
+struct UnknownValues {
+    first_record: u32,
+    counts: BTreeMap<Vec<u8>, usize>,
+}
+
+#[derive(Default)]
+struct Findings {
+    counts: BTreeMap<Tag, Count>,
+    missing: BTreeMap<u32, (usize, u32)>,
+    unknown: BTreeMap<(Tag, Tag, String), UnknownValues>,
+    damaged: Problems,
+    failures: Problems,
+}
+
+impl Findings {
+    fn record(&mut self, id: u32, tag: Tag, audit: actor::Audit) {
+        let count = self.counts.entry(tag).or_default();
+        count.decoded += 1;
+        count.links += audit.links;
+        count.nulls += audit.nulls;
+        for target in audit.missing {
+            self.missing.entry(target).or_insert((0, id)).0 += 1;
+        }
+        for value in audit.unknown {
+            let values = self
+                .unknown
+                .entry((tag, value.tag, value.reason))
+                .or_insert_with(|| UnknownValues {
+                    first_record: id,
+                    counts: BTreeMap::new(),
+                });
+            *values.counts.entry(value.bytes).or_default() += 1;
+        }
+        for issue in audit.issues {
+            self.failures
+                .add(format!("{} {id:08X} {issue}", latin1(&tag)));
+        }
+        for (list, findings) in [
+            (audit.damaged, &mut self.damaged),
+            (audit.unclassified, &mut self.failures),
+        ] {
+            for value in list {
+                findings.add(format!(
+                    "{} {id:08X} {} {}",
+                    latin1(&tag),
+                    latin1(&value.tag),
+                    value.reason
+                ));
+            }
+        }
+    }
+
+    fn show_unknown_values(&self) {
+        if self.unknown.is_empty() {
+            println!("preserved unknown values=0");
+            return;
+        }
+        let groups: Vec<_> = self
+            .unknown
+            .iter()
+            .map(|((tag, field, reason), values)| {
+                let counts = values
+                    .counts
+                    .iter()
+                    .map(|(bytes, count)| {
+                        let hex = bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+                        format!("{hex}:{count}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!(
+                    "{}/{} {} first={:08X} [{counts}]",
+                    latin1(tag),
+                    latin1(field),
+                    reason.replace(['\r', '\n'], " "),
+                    values.first_record
+                )
+            })
+            .collect();
+        // Leave room for counts, links, errors and the result inside the 40-line summary.
+        for row in groups.chunks(groups.len().div_ceil(16)) {
+            println!("NOTE unknown {}", row.join(" | "));
+        }
+    }
+}
+
+fn tag_names(tags: &[Tag]) -> String {
+    tags.iter()
+        .map(|tag| latin1(tag))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn ids(forms: &[u32]) -> String {
+    forms
+        .iter()
+        .map(|id| format!("{id:08X}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn run() -> R<()> {
+    let mut args = env::args_os().skip(1);
+    let data = PathBuf::from(args.next().ok_or("usage: actor_probe <Skyrim Data>")?);
+    if args.next().is_some() {
+        return Err("usage: actor_probe <Skyrim Data>".into());
+    }
+    let ix = MergedIndex::build(&LoadOrder::open(&data)?)?;
+    let mut roster = actor::RosterIndex::new(&ix);
+    let mut findings = Findings::default();
+    for issue in &ix.issues {
+        findings.failures.add(format!("index {issue}"));
+    }
+    let mut plugins = vec![[0usize; 4]; ix.order().plugins().len()];
+    let mut actors = BTreeMap::new();
+    let mut placements = BTreeMap::new();
+    let mut depth_counts = BTreeMap::<usize, usize>::new();
+    let mut inherited = vec![0usize; actor::CATEGORIES.len()];
+    let mut with_lists = BTreeSet::new();
+    let mut broken_chains = Problems::default();
+    let mut records: Vec<_> = ix
+        .records()
+        .filter(|(_, r)| TAGS.contains(&r.header.tag) && r.header.flags & REC_DELETED == 0)
+        .collect();
+    records.sort_unstable_by_key(|(_, r)| (r.contributor, r.header.offset));
+    for (id, rec) in records {
+        let tag = rec.header.tag;
+        let col = TAGS.iter().position(|t| *t == tag).unwrap();
+        plugins[rec.contributor][col] += 1;
+        findings.counts.entry(tag).or_default().seen += 1;
+        let audit = match &tag {
+            b"ACHR" => actor::placed(&ix, id).map(|r| {
+                placements.insert(id, r.value.base);
+                roster.add_placement(&r.value);
+                r.audit
+            }),
+            b"NPC_" => actor::npc(&ix, id).map(|r| {
+                roster.add_npc(&r.value);
+                for (&(bit, _), total) in actor::CATEGORIES.iter().zip(&mut inherited) {
+                    *total += usize::from(r.value.template_flags.uses(bit));
+                }
+                actors.insert(id, r.value.editor_id);
+                r.audit
+            }),
+            b"ECZN" => actor::zone(&ix, id).map(|r| r.audit),
+            b"CLAS" => actor::class(&ix, id).map(|r| r.audit),
+            _ => unreachable!(),
+        };
+        match audit {
+            Ok(a) => findings.record(id, tag, a),
+            Err(e) => findings.failures.add(format!(
+                "{} {} {id:08X} at {}: {e}",
+                ix.order().plugins()[rec.contributor].header.name,
+                latin1(&tag),
+                rec.header.offset
+            )),
+        }
+    }
+
+    for &id in actors.keys() {
+        match roster.suppliers(id) {
+            Ok(s) => {
+                // Each path starts with this actor. A deferred leveled pick is the final edge.
+                let depth = s
+                    .categories
+                    .iter()
+                    .map(|c| c.actors.len().saturating_sub(1) + usize::from(c.needs_pick))
+                    .max()
+                    .unwrap_or(0);
+                if s.categories.iter().any(|c| c.needs_pick) != s.leveled.is_some()
+                    || s.categories.iter().any(|c| c.actors.first() != Some(&id))
+                {
+                    findings
+                        .failures
+                        .add(format!("inconsistent template chains for {id:08X}"));
+                }
+                *depth_counts.entry(depth).or_default() += 1;
+                if s.leveled.is_some() {
+                    with_lists.insert(id);
+                }
+                for msg in s.issues {
+                    broken_chains.add(format!("{id:08X} {msg}"));
+                }
+            }
+            Err(e) => findings.failures.add(format!("suppliers {id:08X} {e}")),
+        }
+    }
+
+    // Group by record type so a long mod list cannot turn the summary into one line per plugin.
+    for (col, tag) in TAGS.into_iter().enumerate() {
+        let c = findings.counts.entry(tag).or_default();
+        let by_plugin = ix
+            .order()
+            .plugins()
+            .iter()
+            .zip(&plugins)
+            .map(|(p, counts)| format!("{}={}", p.header.name, counts[col]))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!(
+            "{} winners={} decoded={} live-links={} explicit-null={} by-plugin {by_plugin}",
+            latin1(&tag),
+            c.seen,
+            c.decoded,
+            c.links,
+            c.nulls
+        );
+        let (consumed, ignored) = actor::tags(&tag).ok_or("missing actor schema")?;
+        println!(
+            "{} consumed=[{}] ignored=[{}]",
+            latin1(&tag),
+            tag_names(consumed),
+            tag_names(ignored)
+        );
+    }
+    println!("NPC_ template-depth (edges from base, includes deferred list) {depth_counts:?}");
+    let categories = actor::CATEGORIES
+        .iter()
+        .zip(inherited)
+        .map(|(&(_, name), total)| format!("{name}={total}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!("NPC_ inherited-categories {categories}");
+    let awaiting_pick = placements
+        .values()
+        .flatten()
+        .filter(|base| with_lists.contains(*base))
+        .count();
+    println!(
+        "deferred LVLN template ACHR={awaiting_pick} NPC_={}",
+        with_lists.len()
+    );
+
+    let mut never = Vec::new();
+    let mut duplicates = Vec::new();
+    let mut once = 0;
+    for (base, refs) in roster.unique_placements() {
+        match refs {
+            [] => never.push(base),
+            [_] => once += 1,
+            _ => duplicates.push(format!("{base:08X}=[{}]", ids(refs))),
+        }
+    }
+    println!(
+        "unique bases={} placed-once={once}",
+        once + never.len() + duplicates.len()
+    );
+    if !never.is_empty() {
+        println!(
+            "NOTE unique bases never placed={} first=[{}]",
+            never.len(),
+            ids(&never[..never.len().min(8)])
+        );
+    }
+    if !duplicates.is_empty() {
+        println!(
+            "NOTE unique bases placed more than once={} {}",
+            duplicates.len(),
+            duplicates.join(" ")
+        );
+    }
+
+    let mut anchors = Vec::new();
+    for (base, expected) in CLAW {
+        let refs = roster.unique(base).unwrap_or_default();
+        let name = actors.get(&base).and_then(Option::as_deref);
+        match refs {
+            [placed] if name == Some(expected) && placements.get(placed) == Some(&Some(base)) => {
+                anchors.push(format!("{expected}={base:08X}->{placed:08X}"))
+            }
+            _ => findings.failures.add(format!(
+                "Golden Claw {expected} {base:08X} EDID={name:?} refs=[{}]",
+                ids(refs)
+            )),
+        }
+    }
+    match placements.get(&EMBRY_REF).copied().flatten() {
+        Some(base) if actors.get(&base).and_then(Option::as_deref) == Some("Embry") => {
+            anchors.push(format!("Embry={base:08X}->{EMBRY_REF:08X}"))
+        }
+        base => findings.failures.add(format!(
+            "expected Embry at {EMBRY_REF:08X}, decoded base {base:08X?}"
+        )),
+    }
+    if ix.get(PLAYER_REF).is_some() {
+        findings
+            .failures
+            .add("player reference 00000014 has a record".into());
+    } else {
+        anchors.push("player=00000014 absent".into());
+    }
+    println!("known actors {}", anchors.join(" "));
+
+    if let Some((n, first)) = findings.missing.remove(&PLAYER_REF) {
+        println!(
+            "NOTE engine-defined player reference {PLAYER_REF:08X} links={n} first={first:08X}"
+        );
+    }
+    if !findings.missing.is_empty() {
+        let missing: Vec<_> = findings
+            .missing
+            .iter()
+            .map(|(target, (n, first))| format!("{target:08X} x{n} first={first:08X}"))
+            .collect();
+        println!("NOTE absent or deleted targets {}", missing.join(" | "));
+    }
+    findings.show_unknown_values();
+    findings.damaged.show("NOTE damaged entries retained");
+    broken_chains.show("NOTE incomplete template chains");
+    findings.failures.show("FAIL reader");
+    if findings.failures.count != 0 {
+        return Err(format!("{} actor audit failures", findings.failures.count).into());
+    }
+    println!("PASS actor records");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("FAIL {}", e.to_string().replace(['\r', '\n'], " "));
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -87,7 +87,7 @@ pub(super) fn decode(f: &mut Fields<'_>) -> R<Npc> {
     };
     // Loot owns these fields. On damaged data its aggregate can fail before returning
     // even the healthy sibling entries. Recover independently framed fields in that case.
-    let recover_loot = match f.loot() {
+    let loot_error = match f.loot() {
         Ok(row) => {
             let loot::LootKind::Actor {
                 template,
@@ -116,16 +116,14 @@ pub(super) fn decode(f: &mut Fields<'_>) -> R<Npc> {
             }
             // The loot reader reports malformed inventory entries by their position among
             // all subrecords. Attach the corresponding bytes to this reader's diagnostic.
-            for issue in f.audit.issues.clone() {
-                let Some((_, tail)) = issue.split_once("subrecord ") else {
-                    continue;
-                };
-                let token = tail
-                    .split(|c: char| !c.is_ascii_digit())
-                    .next()
-                    .unwrap_or("");
-                if let Some((tag, b)) = token.parse::<usize>().ok().and_then(|i| f.all.get(i)) {
+            for issue in std::mem::take(&mut f.audit.issues) {
+                let index = issue
+                    .split_once("subrecord ")
+                    .and_then(|(_, tail)| tail.split([':', ' ']).next()?.parse::<usize>().ok());
+                if let Some((tag, b)) = index.and_then(|i| f.all.get(i)) {
                     f.audit.damaged(tag, issue, b);
+                } else {
+                    f.audit.issues.push(issue);
                 }
             }
             npc.name = row.name;
@@ -138,22 +136,23 @@ pub(super) fn decode(f: &mut Fields<'_>) -> R<Npc> {
             npc.sleep_outfit = sleep_outfit;
             npc.inventory = inventory;
             npc.factions = factions;
-            false
+            None
         }
-        Err(e) => {
-            f.audit.issues.push(format!("NPC_ loot: {e}"));
-            true
-        }
+        Err(e) => Some(e),
     };
     let mut current_tint = None;
     for (i, (tag, b)) in f.all.iter().copied().enumerate() {
         if &tag == b"TINI" {
             current_tint = None;
         }
-        let result = npc.field(f, i, &tag, b, &mut current_tint, recover_loot);
+        let result = npc.field(f, i, &tag, b, &mut current_tint, loot_error.is_some());
         if let Err(e) = result {
             f.audit.damaged(&tag, e.to_string(), b);
         }
+    }
+    if let Some(e) = loot_error.filter(|_| f.audit.damaged.is_empty()) {
+        // No bad entry explained the delegated error.
+        f.audit.issues.push(format!("NPC_ loot: {e}"));
     }
     let unknown = npc.template_flags.0 & !0x1fff;
     if unknown != 0 {
@@ -346,6 +345,24 @@ impl Npc {
     // This path is only used after loot reports a fatal error in a different field.
     fn recover_field(&mut self, f: &mut Fields<'_>, index: usize, tag: &Tag, b: &[u8]) -> R<()> {
         match tag {
+            b"KSIZ" | b"COCT" => {
+                let n = u32::from_le_bytes(exact(tag, b)?) as usize;
+                let actual = if tag == b"KSIZ" {
+                    f.all
+                        .iter()
+                        .filter(|(t, _)| t == b"KWDA")
+                        .map(|(_, v)| v.len() / 4)
+                        .sum()
+                } else {
+                    f.all.iter().filter(|(t, _)| t == b"CNTO").count()
+                };
+                if n != actual {
+                    f.audit.issues.push(format!(
+                        "{} declares {n} entries, found {actual}",
+                        latin1(tag)
+                    ));
+                }
+            }
             b"EDID" => self.editor_id = Some(crate::bin::latin1(b)),
             b"FULL" => self.name = Some(f.text(tag, b, loot::Table::Strings)?),
             b"TPLT" => self.template = form(f, tag, b, &[b"NPC_", b"LVLN"])?,
