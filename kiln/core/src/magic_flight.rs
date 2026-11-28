@@ -1,13 +1,14 @@
 use super::{Input, Kind, Spell, DT};
 use crate::m::{v3, V3};
 use crate::physics::{closest_between_segments, segment_triangle, Body, Empty, Physics, StaticWorld};
+use crate::refs::RefId;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 /// Poses are sampled at this tick boundary. Offset translates actor-local metres to flight space.
 /// Pass the targetable body indices only (no anchors or swords). IDs must be unique.
 pub struct Actor<'a> {
-    pub id: u32,
+    pub id: RefId,
     pub offset: V3,
     pub parts: &'a [usize],
     pub physics: &'a mut Physics,
@@ -15,7 +16,7 @@ pub struct Actor<'a> {
 
 #[derive(Debug)]
 pub struct MagicHit {
-    pub target: u32,
+    pub target: RefId,
     pub body: usize,
     /// Flight-space contact in metres, followed by momentum already applied (N s).
     pub point: V3,
@@ -33,7 +34,7 @@ pub struct Impact {
 
 pub struct Bolt {
     flight: Physics,
-    caster: u32,
+    caster: RefId,
     shoulder: Option<V3>,
     spell: Arc<Spell>,
     remaining: f32,
@@ -45,7 +46,7 @@ pub struct Bolt {
 struct Contact {
     t: f32,
     point: V3,
-    actor: Option<(u32, usize)>,
+    actor: Option<(RefId, usize)>,
 }
 
 /// Minimum distance from a *prefix* of the sweep to a convex shape is monotone. Bisect the
@@ -105,7 +106,7 @@ impl Actor<'_> {
 }
 
 impl Bolt {
-    pub(super) fn new(spell: Arc<Spell>, input: Input, mass: f32, visual_seed: u32, caster: u32) -> Self {
+    pub(super) fn new(spell: Arc<Spell>, input: Input, mass: f32, visual_seed: u32, caster: RefId) -> Self {
         let m = spell.missile;
         let (mut ball, _) = Body::capsule(mass, input.palm, input.palm, m.radius);
         ball.v = input.aim.norm_or(V3::Y) * m.speed;

@@ -69,5 +69,12 @@ if grep -r -n 'open_data_dir' kiln/app/src; then
   trip "app rescans archives instead of sharing the profile asset view"
 fi
 
+for opener in 'LoadOrder::open(' 'Archives::from_load_order('; do
+  sites=$(grep -rnF --include='*.rs' "$opener" kiln/app/src)
+  if [ "$(echo "$sites" | wc -l)" -ne 1 ] || [[ "$sites" != kiln/app/src/world.rs:* ]]; then
+    trip "only the shared Skyrim session may call $opener: $sites"
+  fi
+done
+
 [ $fail -eq 0 ] && echo "tripwires: clear"
 exit $fail

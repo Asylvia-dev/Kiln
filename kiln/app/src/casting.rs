@@ -1,14 +1,12 @@
 //! The game and scripted encounters feed the same queue. Edges use the equipment and footwork
 //! at the time they arrived. Charge, animation, mana and physical flight advance only on ticks.
-use crate::{collision::Collision, fight, magic_data, player_body::HandPose, ragdoll, to_local, tuning::Tuning, Bandit, DT};
+use crate::{actors, collision::Collision, fight, magic_data, player_body::HandPose, ragdoll, to_local, tuning::Tuning, Bandit, DT};
 use glam::Vec3;
 use kiln_core::{m::V3, magic::{Action, Actor, Bolt, Caster, Equipped, HandEdge, Impact, Input, Spell},
     swing::{CutSide, Footwork}};
 use kiln_formats::magic::MagicRecords;
 use std::sync::Arc;
 
-pub const BANDIT_ACTOR: u32 = 1;
-const PLAYER_ACTOR: u32 = 0;
 const POOL: f32 = 200.0;
 const SKILL: f32 = 15.0;
 const SEED: u32 = 0x4b494c4e;
@@ -77,7 +75,7 @@ impl Casting {
             }
         }
         if catalog.len() < 2 { return Err("spellmaker needs two valid installed aimed damage ingredients".into()); }
-        let mut caster = Caster::new(PLAYER_ACTOR, POOL, SEED);
+        let mut caster = Caster::new(actors::PLAYER, POOL, SEED);
         caster.hands[1].equip(Equipped::Sword);
         Ok(Self { catalog, caster, origin, bolts: Vec::new(), bursts: Vec::new(), palms: [Input::default(); 2],
             blade_hand: Some(1), edges: Vec::new(), release: [None; 2], parts: Vec::new() })
@@ -247,7 +245,7 @@ impl Casting {
             for bolt in &mut self.bolts {
                 let impact = match &mut scene {
                     Scene::Fight(b) => {
-                        let mut actors = [Actor { id: BANDIT_ACTOR, parts: &self.parts, physics: &mut b.rd.phys,
+                        let mut actors = [Actor { id: actors::BANDIT, parts: &self.parts, physics: &mut b.rd.phys,
                             offset: to_local(self.origin, b.rd.origin) }];
                         bolt.tick(&world, &mut actors, tune_magic.splash_impulse_ratio)
                     }
@@ -287,7 +285,7 @@ impl Casting {
 
     /// Effects and resources belong to this round. The player's chosen kit survives a restart.
     pub fn reset(&mut self) {
-        let mut fresh = Caster::new(PLAYER_ACTOR, POOL, SEED);
+        let mut fresh = Caster::new(actors::PLAYER, POOL, SEED);
         for (dst, src) in fresh.hands.iter_mut().zip(&self.caster.hands) { dst.equip(src.equipped().clone()); }
         self.caster = fresh;
         self.edges.clear();

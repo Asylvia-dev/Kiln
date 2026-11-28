@@ -601,7 +601,7 @@ impl Fight {
     /// Flight has already transferred momentum at this limb. Applying the damage and relaxing
     /// the tracking drives lets that same impulse move the actor. The AI's feet follow the body.
     pub fn apply_magic_hit(&mut self, rd: &mut Ragdoll, hit: &kiln_core::magic::MagicHit, t: &Tuning) -> bool {
-        if hit.target != crate::casting::BANDIT_ACTOR || self.foe.health.dead() { return false; }
+        if hit.target != crate::actors::BANDIT || self.foe.health.dead() { return false; }
         let name = &rd.names[hit.body];
         let zone = Zone::of_bone(name);
         let amount = hit.amounts.iter().map(|(_, _, magnitude)| magnitude).sum::<f32>();

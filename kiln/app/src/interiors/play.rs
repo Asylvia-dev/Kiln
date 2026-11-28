@@ -32,7 +32,11 @@ impl App {
             KeyCode::F5 => {
                 let save = self.game.snapshot();
                 validate_feet(&self.game.ground, &save)?;
-                save.write(slot, self.game.save_order())?;
+                if self.trip.is_some() {
+                    save.write_in(&crate::interior_trip::save_dir()?, slot, self.game.save_order())?;
+                } else {
+                    save.write(slot, self.game.save_order())?;
+                }
                 self.notice("Game saved");
             }
             KeyCode::F9 => {

@@ -26,19 +26,17 @@ pub fn start_cell(source: Source) -> (i32, i32) {
     }
 }
 
-/// Bring the equipped Kiln player from the user's Skyrim install. This needs only
-/// the avatar archives; indexing Skyrim's world would load an unrelated province.
+/// The province owns its terrain. The player's equipment comes from the selected Skyrim profile.
 pub fn avatar(
+    skyrim_data: &Path,
     gpu: &mut crate::Gpu,
     ground: &Collision,
     body: &Body,
     cam: &crate::Camera,
     tune: &crate::tuning::Tuning,
 ) -> Option<crate::interiors::IndoorAvatar> {
-    let path = crate::world::find_data_dir(None)?;
-    let order = kiln_formats::loadorder::LoadOrder::open(&path).ok()?;
-    let archives = crate::world::open_assets(&order).ok()?;
-    let mut avatar = crate::interiors::IndoorAvatar::load(&archives, ground, body, cam, tune)
+    let files = crate::optional_feature("Skyrim avatar", crate::world::SkyrimFiles::open(skyrim_data))?;
+    let mut avatar = crate::interiors::IndoorAvatar::load(&files.assets, ground, body, cam, tune)
         .map_err(|e| eprintln!("kiln: could not load equipped player: {e}"))
         .ok()?;
     avatar.upload(gpu);

@@ -6,6 +6,7 @@ mod flight;
 pub use flight::{Actor, Bolt, Impact, MagicHit};
 use crate::m::V3;
 use crate::rng::Rng;
+use crate::refs::RefId;
 use std::sync::Arc;
 
 pub use crate::DT;
@@ -152,7 +153,7 @@ impl Default for MagicTune {
 }
 
 pub struct Caster {
-    actor: u32,
+    actor: RefId,
     pub hands: [Hand; 2],
     pub magicka: f32,
     maximum: f32,
@@ -161,7 +162,7 @@ pub struct Caster {
 }
 
 impl Caster {
-    pub fn new(actor: u32, maximum: f32, seed: u32) -> Self {
+    pub fn new(actor: RefId, maximum: f32, seed: u32) -> Self {
         assert!(maximum.is_finite() && maximum >= 0.0);
         Self { actor, hands: Default::default(), magicka: maximum, maximum, regen_wait: 0, rng: Rng::new(seed) }
     }
@@ -228,7 +229,7 @@ mod tests {
 
     #[test]
     fn cancel_switch_and_competing_releases_do_not_overspend() {
-        let mut caster = Caster::new(0, 15.0, 4);
+        let mut caster = Caster::new(RefId::placed(0, 0), 15.0, 4);
         let tune = MagicTune::default();
         caster.hands[0].equip(Equipped::Spell(recipe()));
         caster.tick([input(true); 2], tune);
@@ -254,20 +255,20 @@ mod tests {
 
     #[test]
     fn fast_bolt_stops_on_thin_wall_and_splash_respects_cover() {
-        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0, 0);
+        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0, RefId::placed(0, 0));
         let mut front = Physics::new();
         let mut behind = Physics::new();
         for p in [&mut front, &mut behind] {
             p.bodies.push(Body::capsule(2.0, V3::ZERO, V3::Z * 0.2, 0.1).0);
         }
         let mut actors = [
-            Actor { id: 2, offset: V3::X * 4.5, parts: &[0], physics: &mut behind },
-            Actor { id: 1, offset: v3(3.5, 0.5, 0.0), parts: &[0], physics: &mut front },
+            Actor { id: RefId::placed(0, 2), offset: V3::X * 4.5, parts: &[0], physics: &mut behind },
+            Actor { id: RefId::placed(0, 1), offset: v3(3.5, 0.5, 0.0), parts: &[0], physics: &mut front },
         ];
         let impact = bolt.tick(&Wall, &mut actors, 0.5).unwrap();
         assert!((impact.point.x - 4.0).abs() < 1e-5);
         assert_eq!(impact.hits.len(), 1);
-        assert_eq!(impact.hits[0].target, 1);
+        assert_eq!(impact.hits[0].target, RefId::placed(0, 1));
         assert_eq!(impact.hits[0].amounts, [(12, Kind::Fire, 1.0)]);
         assert!(bolt.tick(&Wall, &mut actors, 0.5).is_none());
         assert_eq!(behind.bodies[0].v, V3::ZERO);
@@ -276,10 +277,10 @@ mod tests {
 
     #[test]
     fn exhausted_range_clips_the_last_sweep() {
-        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0, 0);
+        let mut bolt = Bolt::new(recipe(), input(false), 0.1, 0, RefId::placed(0, 0));
         let mut beyond = Physics::new();
         beyond.bodies.push(Body::capsule(1.0, V3::ZERO, V3::ZERO, 0.1).0);
-        let mut actors = [Actor { id: 1, offset: V3::X * 13.0, parts: &[0], physics: &mut beyond }];
+        let mut actors = [Actor { id: RefId::placed(0, 1), offset: V3::X * 13.0, parts: &[0], physics: &mut beyond }];
         for _ in 0..2 { assert!(bolt.tick(&Empty, &mut actors, 0.5).is_none()); }
         assert!(!bolt.active());
         assert!((bolt.body().x.x - 12.0).abs() < 1e-5);
@@ -289,10 +290,10 @@ mod tests {
     fn palm_through_wall_bursts_on_near_face_and_excludes_caster() {
         let origin = v3(3.7, 0.0, 0.0);
         let pose = Input { shoulder: origin, palm: v3(4.2, 0.0, 0.0), ..input(false) };
-        let mut bolt = Bolt::new(recipe(), pose, 0.1, 0, 17);
+        let mut bolt = Bolt::new(recipe(), pose, 0.1, 0, RefId::placed(0, 17));
         let mut caster = Physics::new();
         caster.bodies.push(Body::capsule(20.0, origin, origin, 0.2).0);
-        let mut actors = [Actor { id: 17, offset: V3::ZERO, parts: &[0], physics: &mut caster }];
+        let mut actors = [Actor { id: RefId::placed(0, 17), offset: V3::ZERO, parts: &[0], physics: &mut caster }];
         let impact = bolt.tick(&Wall, &mut actors, 0.5).unwrap();
         assert!((impact.point.x - 4.0).abs() < 1e-5 && (bolt.body().x.x - 3.95).abs() < 1e-5);
         assert!(impact.hits.is_empty());
