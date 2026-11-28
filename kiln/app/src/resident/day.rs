@@ -155,7 +155,7 @@ impl App {
         let tick = saved.resident.ok_or("missing saved Riverwood resident")?.tick;
         let expected = rebuilt.schedule.sample(tick);
         check(expected.travelling && !self.game.trip_resident()?.active, "resident should be walking off-screen")?;
-        let slot = saved.write_trip(self.game.save_order())?;
+        let slot = saved.write_trip_in(&crate::interior_trip::save_dir()?, self.game.save_order())?;
         let result = (|| -> Result<()> {
             self.game.npc_wait(13, 0)?;
             self.visit_slot(crate::KeyCode::F9, &slot)?;
@@ -164,8 +164,8 @@ impl App {
             let mut changed = saved.clone();
             let another = rebuilt.person.packages.iter().find(|p| p.form != expected.package)
                 .ok_or("need another installed package for the stale save check")?;
-            changed.resident.as_mut().ok_or("missing saved Riverwood resident")?.package = another.form;
-            changed.write(&slot, self.game.save_order())?;
+            changed.resident.as_mut().and_then(|r| r.assignment.as_mut()).ok_or("missing resident assignment")?.package = another.form;
+            changed.write_in(&crate::interior_trip::save_dir()?, &slot, self.game.save_order())?;
             self.visit_slot(crate::KeyCode::F9, &slot)?;
             check(self.game.snapshot() == saved, "F9 failed to reschedule a changed resident and restore the rest of the save")?;
             self.game.npc_wait(12, 0)?;
@@ -178,7 +178,6 @@ impl App {
             println!("PASS Trader E entry, off-screen morning walk, F9 mid-leg, four game hours indoors and E exit to daytime marker");
             Ok(())
         })();
-        std::fs::remove_file(slot)?;
         result?;
 
         // Physical capsule must be at the actual actor's location after materialization.

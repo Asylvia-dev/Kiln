@@ -65,15 +65,9 @@ mod tests {
         let ground = crate::Collision::from_parts((0, 0), &[], vec![], terrain);
         let mut body = crate::Body::at(&ground, 10., 0., -10.);
         body.streaming = true;
-        crate::Game {
-            files: None, visits: None, resident: None, parked: None, avatar: None, stream: None,
-            initial: crate::stream::Tile { centre: (0, 0), radius: 0 }, replay: None, failure: None,
-            world: None, ground, body, cam: Camera { pos: Vec3::ZERO, yaw: 0., pitch: 0., fov_y: 1. },
-            jump_queued: false, bandit: None, tune: crate::tuning::TuneFile::open(&install.0.join("tune.txt")),
-            tune_poll: 0., hit_queued: None, reset_queued: false, swing: kiln_core::swing::Swing::new(),
-            cut_aim: Default::default(), last_pose: crate::guard_pose(), hitstop: 0., kick: (0., 0.),
-            kick_v: (0., 0.), landed: false, magic: None,
-        }
+        let cam = Camera { pos: Vec3::ZERO, yaw: 0., pitch: 0., fov_y: 1. };
+        let tile = crate::stream::Tile { centre: (0, 0), radius: 0 };
+        crate::Game::new(ground, body, cam, tile, crate::tuning::TuneFile::open(&install.0.join("tune.txt")))
     }
 
     #[test]

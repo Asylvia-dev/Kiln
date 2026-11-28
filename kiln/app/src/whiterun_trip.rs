@@ -78,7 +78,6 @@ pub(super) fn launch(data: &Path, shot: Option<&str>) -> Result<()> {
     if !status.success() {
         return Err(format!("cold Whiterun --load {} exited {status}", slot.display()).into());
     }
-    std::fs::remove_file(slot)?;
     println!("PASS Whiterun gate, market walk, fresh-process restore and return to Tamriel");
     Ok(())
 }
@@ -124,7 +123,7 @@ impl App {
             Vec3::from(save.position).distance(marker) < 0.6,
             format!("missed WhiterunMarketplaceMarker: {:?}", save.position),
         )?;
-        let path = Save::new(Place::world(TAMRIEL), start.into(), 0.).write_trip(self.game.save_order())?;
+        let path = Save::new(Place::world(TAMRIEL), start.into(), 0.).write_trip_in(&crate::interior_trip::save_dir()?, self.game.save_order())?;
         self.visit_slot(KeyCode::F5, &path)?;
         check(Save::read(&path, self.game.save_order())? == save, "F5 did not store the live Whiterun spot")?;
         println!("{POSE_LINE}{}", pose_bits(&save));
@@ -166,7 +165,7 @@ impl App {
         self.game.settle_whiterun_stream(&mut self.state.as_mut().ok_or("live renderer missing")?.gpu)?;
         self.game.city_memory(&mut self.state.as_mut().ok_or("no live renderer")?.gpu, "outside the Whiterun gate")?;
         let outside = self.game.snapshot();
-        let outside_slot = outside.write_trip(self.game.save_order())?;
+        let outside_slot = outside.write_trip_in(&crate::interior_trip::save_dir()?, self.game.save_order())?;
         let city_slot = std::env::var_os(CITY_SLOT).ok_or("no original city slot")?;
         self.visit_slot(KeyCode::F9, Path::new(&city_slot))?;
         check(
@@ -206,7 +205,6 @@ impl App {
         self.visit_slot(KeyCode::F9, &outside_slot)?;
         check(self.game.trip_magic()?.cast.caster.magicka == spent, "return from a fallen city reload refilled magicka twice")?;
         println!("PASS fallen F9 to Tamriel or Whiterun starts one fresh round and keeps both equipped hands");
-        std::fs::remove_file(outside_slot)?;
         println!("PASS F9 restored the city and exterior slots across a live worldspace change");
         Ok(())
     }

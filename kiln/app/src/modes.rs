@@ -31,7 +31,35 @@ pub(crate) fn open_check_world(data: &std::path::Path) -> world::WorldFiles {
     world::WorldFiles::open(data).unwrap_or_else(|e| install_error("open Skyrim world", e))
 }
 
-fn check_failed(check: &str, error: impl std::fmt::Display) -> ! {
+pub(crate) fn installed<T, E: std::fmt::Display>(action: &str, result: Result<T, E>) -> T {
+    result.unwrap_or_else(|e| install_error(action, e))
+}
+
+pub(crate) fn check_bone(skel: &crate::body::Skeleton, name: &str) -> usize {
+    skel.find(name).unwrap_or_else(|| install_error("find skeleton bone", name))
+}
+
+// A headless check reports its first failed observation to its command-line caller.
+macro_rules! require {
+    ($condition:expr) => {
+        if !($condition) { return Err(stringify!($condition).into()); }
+    };
+    ($condition:expr, $($message:tt)+) => {
+        if !($condition) { return Err(format!($($message)+).into()); }
+    };
+}
+macro_rules! require_eq {
+    ($a:expr, $b:expr) => { require_eq!($a, $b, "{}", stringify!($a)); };
+    ($a:expr, $b:expr, $($message:tt)+) => {
+        match (&$a, &$b) {
+            (actual, expected) if actual != expected => return Err(format!("{}: got {actual:?}, expected {expected:?}", format_args!($($message)+)).into()),
+            _ => {}
+        }
+    };
+}
+pub(crate) use {require, require_eq};
+
+pub(crate) fn check_failed(check: &str, error: impl std::fmt::Display) -> ! {
     eprintln!("FAIL {check}: {error}");
     std::process::exit(1)
 }

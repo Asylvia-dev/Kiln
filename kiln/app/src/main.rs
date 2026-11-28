@@ -212,6 +212,11 @@ fn optional_feature<T, E: std::fmt::Display>(name: &str, result: Result<T, E>) -
 fn main() {
     let started = std::time::Instant::now();
     let mut a: Args = args();
+    if a.trip.is_some() {
+        if let Some(status) = interior_trip::supervise().unwrap_or_else(|e| modes::check_failed("trip saves", e)) {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    }
     for (matches, run) in modes::EARLY_MODES {
         if matches(&a) {
             run(a);
@@ -315,7 +320,7 @@ fn main() {
 
     if a.cast {
         let shots = a.shot.as_deref().map(|p| (std::path::Path::new(p), a.size.unwrap_or((1600, 900))));
-        cast_check::run(&data, &w, &ground, body.feet(1.0), shots).unwrap_or_else(|e| modes::install_error("playable casting check", e));
+        cast_check::run(&data, &w, &ground, body.feet(1.0), shots).unwrap_or_else(|e| modes::check_failed("playable casting check", e));
         return;
     }
     if a.check_textures {
@@ -325,7 +330,7 @@ fn main() {
         return;
     }
     if a.magic {
-        magic_check::run(&data, &w, &ground, body.feet(1.0)).unwrap_or_else(|e| modes::install_error("Riverwood magic check", e));
+        magic_check::run(&data, &w, &ground, body.feet(1.0)).unwrap_or_else(|e| modes::check_failed("Riverwood magic check", e));
         return;
     }
     if a.body || a.player { body_check::run(a, data, w, ground, body); }
@@ -390,18 +395,15 @@ fn main() {
     let event_loop = EventLoop::new().expect("event loop");
     let mut app = App {
         game: Game {
-            files, visits, resident, parked: None, avatar: None, stream: None,
-            initial: stream::Tile { centre: a.cell, radius: a.radius }, replay, failure: None,
-            world: Some(w), ground, body, cam, jump_queued: false,
-            bandit, tune, tune_poll: 0.0, hit_queued: None, reset_queued: false,
-            swing: kiln_core::swing::Swing::new(), cut_aim: Default::default(), last_pose: initial_pose,
-            hitstop: 0.0, kick: (0.0, 0.0), kick_v: (0.0, 0.0), landed: false, magic: None,
+            files, visits, resident, replay, bandit, world: Some(w), last_pose: initial_pose,
+            ..Game::new(ground, body, cam, stream::Tile { centre: a.cell, radius: a.radius }, tune)
         },
         trip: a.trip, static_bench: a.static_bench, started, window_size: a.size, shot_path: a.shot,
         state: None, keys: HashSet::new(), grabbed: false, last: std::time::Instant::now(),
         input_epoch: std::time::Instant::now(), slash_gesture: Default::default(),
         frames: 0, fps_frames: 0, fps_t: 0.0, max_frames: a.frames,
         audio: if a.frames.is_some() || a.road_bench { None } else { audio::Audio::start() },
+        province_avatar_data: a.world.and_then(|_| world::find_data_dir(None)),
         sounds: session.as_ref().map(|s| audio::Sounds::load(&s.assets)),
         noise: 0, hud: None,
     };
@@ -416,6 +418,12 @@ struct State {
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
     depth: wgpu::TextureView,
+}
+
+impl State {
+    fn drawable(&self) -> bool {
+        self.config.width > 0 && self.config.height > 0 && self.window.is_minimized() != Some(true)
+    }
 }
 
 /// The bandit standing in the yard: his look, his ragdoll data, his live body.
@@ -506,6 +514,7 @@ struct App {
     fps_t: f32,
     max_frames: Option<u32>,
     audio: Option<audio::Audio>,
+    province_avatar_data: Option<std::path::PathBuf>,
     sounds: Option<audio::Sounds>,
     /// Picks among sound variations and nudges pitch, so repeats don't sound canned.
     noise: u32,
@@ -695,7 +704,8 @@ impl ApplicationHandler for App {
             self.game.avatar = self.game.indoor_avatar(&mut gpu);
         } else if files.is_none() {
             gpu.upload(&self.game.world.take().expect("initial province"));
-            self.game.avatar = province::avatar(&mut gpu, &self.game.ground, &self.game.body, &self.game.cam, &self.game.tune.value);
+            self.game.avatar = self.province_avatar_data.as_deref().and_then(|path|
+                province::avatar(path, &mut gpu, &self.game.ground, &self.game.body, &self.game.cam, &self.game.tune.value));
         } else {
             let w = self.game.world.take().expect("initial exterior");
             gpu.set_chunk(self.game.initial.centre, uploader.prepare(&w));
@@ -760,8 +770,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(sz) => {
                 if let Some(s) = &mut self.state {
-                    s.config.width = sz.width.max(1);
-                    s.config.height = sz.height.max(1);
+                    s.config.width = sz.width;
+                    s.config.height = sz.height;
+                    if sz.width == 0 || sz.height == 0 { return; }
                     s.surface.configure(&s.gpu.device, &s.config);
                     s.depth = s.gpu.depth_view(s.config.width, s.config.height);
                 }
@@ -809,6 +820,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if !self.state.as_ref().is_some_and(State::drawable) { return; }
                 let now = std::time::Instant::now();
                 let timing = self.game.replay.is_some();
                 let stamp = || timing.then(std::time::Instant::now);
@@ -987,6 +999,6 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        if let Some(s) = &self.state { s.window.request_redraw(); }
+        if let Some(s) = self.state.as_ref().filter(|s| s.drawable()) { s.window.request_redraw(); }
     }
 }

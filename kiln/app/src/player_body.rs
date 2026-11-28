@@ -12,6 +12,7 @@ mod grip_check;
 mod hand_socket;
 pub use crate::combat_motion::HandPose;
 
+use crate::modes::{check_bone, check_failed, installed};
 use crate::{arms, body::Character, char_model, gpu::Gpu, sword, to_local};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use kiln_core::{
@@ -530,9 +531,9 @@ pub fn check(
 ) -> bool {
     use crate::{gpu::Camera, tuning::Tuning, DT, EYE};
     use kiln_core::swing::{guard, Swing};
-    let mut player = PlayerBody::load(arch).expect("load player armor and skeleton");
+    let mut player = installed("load player armor and skeleton", PlayerBody::load(arch));
     let t = Tuning::default();
-    let sword_mesh = crate::body::Prop::load(arch, crate::SWORD, &["Scb"]).expect("load player sword");
+    let sword_mesh = installed("load player sword", crate::body::Prop::load(arch, crate::SWORD, &["Scb"]));
     let eye = to_local(rd.origin, feet + Vec3::Y * EYE);
     let mut gpu = shot.map(|_| {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -541,7 +542,7 @@ pub fn check(
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
-        .expect("player capture adapter");
+        .unwrap_or_else(|| check_failed("player capture", "no GPU adapter"));
         let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
         gpu.upload(w);
         player.upload(&mut gpu);
@@ -559,7 +560,7 @@ pub fn check(
     let mut swing = Swing::new();
     let initial = player.motion_target(feet, rd.origin, eye, basis, &swing, guard(), guard(), 0.0);
     let blade = sword::Sword::attach(&mut rd, initial, &t.sword);
-    let knuckles = [player.ch.skel.find("NPC R Finger10 [RF10]").unwrap(), player.ch.skel.find("NPC R Finger40 [RF40]").unwrap()];
+    let knuckles = [check_bone(&player.ch.skel, "NPC R Finger10 [RF10]"), check_bone(&player.ch.skel, "NPC R Finger40 [RF40]")];
     let mut miss = 0.0f32;
     let mut chamber_bend = f32::MAX;
     let mut materials = false;
@@ -636,7 +637,7 @@ pub fn check(
             let path = std::path::Path::new(path);
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let out = path.with_file_name(format!("{stem}-player-{label}.png"));
-            gpu.screenshot(&cam, 1120, 700, &out).expect("write player screenshot");
+            gpu.screenshot(&cam, 1120, 700, &out).unwrap_or_else(|e| check_failed("write player screenshot", e));
             if matches!(label, "ready" | "cut" | "overhead" | "strike" | "block") {
                 // A straight-on view can hide the pommel in the cuff. Inspect the same
                 // simulated pose from the sword side and above, with shoulder and elbow in frame.
@@ -652,7 +653,7 @@ pub fn check(
                     let dir = (look - pos).normalize();
                     let detail = Camera { pos, yaw: (-dir.x).atan2(-dir.z), pitch: dir.y.asin(), fov_y: 55f32.to_radians() };
                     let out = path.with_file_name(format!("{stem}-player-{label}-{name}.png"));
-                    gpu.screenshot(&detail, 850, 640, &out).expect("write player arm view");
+                    gpu.screenshot(&detail, 850, 640, &out).unwrap_or_else(|e| check_failed("write player arm view", e));
                 }
             }
             println!("kiln: wrote {}", out.display());
@@ -879,7 +880,7 @@ fn steep_attacks(
         let mut max_bend = 0.0f32;
         let mut last_elbow = None;
         let mut max_elbow_step = 0.0f32;
-        let knuckles = [player.ch.skel.find("NPC R Finger10 [RF10]").unwrap(), player.ch.skel.find("NPC R Finger40 [RF40]").unwrap()];
+        let knuckles = [check_bone(&player.ch.skel, "NPC R Finger10 [RF10]"), check_bone(&player.ch.skel, "NPC R Finger40 [RF40]")];
         for k in 0..492 {
             match k {
                 20 | 76 => {

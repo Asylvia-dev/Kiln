@@ -37,11 +37,13 @@ impl ResidentPlay {
         if self.active { self.actor.draw(gpu, alpha); } else { self.actor.hide(gpu); }
     }
 
-    pub fn snapshot(&self) -> ResidentState {
-        ResidentState { actor: self.life.person.home.form, package: self.life.schedule.sample(self.tick).package, tick: self.tick }
+    pub fn snapshot(&self) -> ResidentRow {
+        let actor = placed(self.life.person.home.form);
+        let package = self.life.schedule.sample(self.tick).package;
+        ResidentRow { assignment: Some(ResidentState { actor, package }), tick: self.tick }
     }
 
-    pub fn restore_tick(&self, state: Option<ResidentState>) -> u64 {
+    pub fn restore_tick(&self, state: Option<ResidentRow>) -> u64 {
         self.life.read_tick(state, self.start)
     }
 
