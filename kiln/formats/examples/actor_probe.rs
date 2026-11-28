@@ -2,7 +2,7 @@
 //! The exit status covers schema coverage, complete decoding, target types and known quest actors.
 use kiln_formats::{
     bin::latin1,
-    esm::{actor, MergedIndex, REC_DELETED},
+    esm::{actor, loot, MergedIndex, REC_DELETED},
     loadorder::LoadOrder,
 };
 use std::{
@@ -235,6 +235,74 @@ fn ids(forms: &[u32]) -> String {
         .join(",")
 }
 
+type LootTemplates = BTreeMap<u32, (loot::TemplateFlags, loot::Link)>;
+
+// actor_sources expands LVLN entries. Verify the prefix from loot's own TPLT
+// and ACBS projection so two distinct list holders with identical outcomes
+// cannot pass as the same boundary.
+fn compare_category(
+    ix: &MergedIndex,
+    templates: &LootTemplates,
+    id: u32,
+    category: u16,
+    suppliers: &actor::Suppliers,
+) -> R<bool> {
+    let sources = loot::actor_sources(ix, id, category)?.values;
+    let chain = suppliers
+        .categories
+        .iter()
+        .find(|c| c.category == category)
+        .ok_or("missing roster category")?;
+    if chain.actors.first() != Some(&id) {
+        return Err("wrong roster root".into());
+    }
+    let next = |npc: &u32| -> R<loot::Link> {
+        let &(flags, template) = templates
+            .get(npc)
+            .ok_or_else(|| format!("no loot NPC_ {npc:08X}"))?;
+        Ok(if flags.uses(category) { template } else { None })
+    };
+    for edge in chain.actors.windows(2) {
+        if next(&edge[0])? != Some(edge[1]) {
+            return Err(format!("loot does not inherit {:08X} -> {:08X}", edge[0], edge[1]).into());
+        }
+    }
+    let holder = *chain.actors.last().expect("checked root");
+    let target = next(&holder)?
+        .and_then(|id| Some((id, ix.get(id)?)))
+        .filter(|(_, r)| r.header.flags & REC_DELETED == 0);
+    let list = match target {
+        Some((id, r)) if r.header.tag == *b"LVLN" => Some(id),
+        Some((id, r)) if r.header.tag == *b"NPC_" && !chain.actors.contains(&id) => {
+            return Err(format!("roster stops at {holder:08X} before loot NPC_ {id:08X}").into());
+        }
+        _ => None,
+    };
+    if chain.needs_pick != list.is_some() || (chain.needs_pick && list != suppliers.leveled) {
+        return Err(format!(
+            "holder {holder:08X} loot LVLN={list:08X?}, roster pick={} LVLN={:08X?}",
+            chain.needs_pick, suppliers.leveled
+        )
+        .into());
+    }
+    if !chain.needs_pick && sources != [holder] {
+        return Err(format!(
+            "roster supplier {holder:08X}, loot suppliers [{}]",
+            ids(&sources)
+        )
+        .into());
+    }
+    if chain.needs_pick
+        && holder != id
+        && loot::actor_sources(ix, holder, category)?.values != sources
+    {
+        return Err(
+            format!("loot outcomes differ starting at the list holder {holder:08X}").into(),
+        );
+    }
+    Ok(chain.needs_pick)
+}
+
 fn run() -> R<()> {
     let mut args = env::args_os().skip(1);
     let data = PathBuf::from(args.next().ok_or("usage: actor_probe <Skyrim Data>")?);
@@ -252,6 +320,8 @@ fn run() -> R<()> {
     }
     let mut plugins = vec![[0usize; 4]; ix.order().plugins().len()];
     let mut actors = BTreeMap::new();
+    let mut loot_templates = LootTemplates::new();
+    let (mut concrete, mut deferred, mut disagreements) = (0, 0, 0);
     let mut placements = BTreeMap::new();
     let mut depth_counts = BTreeMap::<usize, usize>::new();
     let mut inherited = vec![0usize; actor::CATEGORIES.len()];
@@ -274,6 +344,19 @@ fn run() -> R<()> {
                 r.audit
             }),
             b"NPC_" => actor::npc(&ix, id).map(|r| {
+                match loot::read(&ix, id).map(|row| row.kind) {
+                    Ok(loot::LootKind::Actor {
+                        template_flags,
+                        template,
+                        ..
+                    }) => {
+                        loot_templates.insert(id, (template_flags, template));
+                    }
+                    Ok(_) => findings
+                        .failures
+                        .add(format!("loot {id:08X} is not an actor")),
+                    Err(e) => findings.failures.add(format!("loot NPC_ {id:08X}: {e}")),
+                }
                 findings.npc_numbers(&r.value);
                 for (&(bit, _), total) in actor::CATEGORIES.iter().zip(&mut inherited) {
                     *total += usize::from(r.value.template_flags.uses(bit));
@@ -302,6 +385,18 @@ fn run() -> R<()> {
     for &id in actors.keys() {
         match roster.suppliers(id) {
             Ok(s) => {
+                for &(category, name) in actor::CATEGORIES {
+                    match compare_category(&ix, &loot_templates, id, category, &s) {
+                        Ok(false) => concrete += 1,
+                        Ok(true) => deferred += 1,
+                        Err(e) => {
+                            disagreements += 1;
+                            findings
+                                .failures
+                                .add(format!("supplier {id:08X} {name}: {e}"));
+                        }
+                    }
+                }
                 if let (Some(own), Some(supplier)) = (s.recorded_unique, s.base_data_unique) {
                     if own != supplier {
                         differing_unique.add(format!("{id:08X} own={own} supplier={supplier}"));
@@ -329,7 +424,10 @@ fn run() -> R<()> {
                     broken_chains.add(format!("{id:08X} {msg}"));
                 }
             }
-            Err(e) => findings.failures.add(format!("suppliers {id:08X} {e}")),
+            Err(e) => {
+                disagreements += actor::CATEGORIES.len();
+                findings.failures.add(format!("suppliers {id:08X} {e}"));
+            }
         }
     }
 
@@ -368,6 +466,8 @@ fn run() -> R<()> {
         .collect::<Vec<_>>()
         .join(" ");
     println!("NPC_ inherited-categories {categories}");
+    println!("loot::actor_sources NPC_={} categories={} concrete={concrete} deferred={deferred} disagreements={disagreements}",
+        actors.len(), actor::CATEGORIES.len());
     let awaiting_pick = placements
         .values()
         .flatten()
