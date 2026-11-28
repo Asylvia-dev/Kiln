@@ -8,6 +8,10 @@ use std::cell::RefCell;
 
 mod placed;
 pub use placed::{EnableParent, LevelModifier, LinkedReference, PlacedActor};
+mod class;
+pub use class::{Class, ClassData, Skill, TrainingSkill};
+mod npc;
+pub use npc::*;
 mod zone;
 pub use zone::{EncounterZone, ZoneFlags};
 
@@ -71,6 +75,8 @@ pub struct Decoded<T> {
 pub fn tags(kind: &Tag) -> Option<(&'static [Tag], &'static [Tag])> {
     match kind {
         b"ACHR" => Some((placed::CONSUMED, placed::IGNORED)),
+        b"NPC_" => Some((npc::CONSUMED, npc::IGNORED)),
+        b"CLAS" => Some((class::CONSUMED, class::IGNORED)),
         b"ECZN" => Some((zone::CONSUMED, zone::IGNORED)),
         _ => None,
     }
@@ -84,6 +90,17 @@ struct Fields<'a> {
     audit: Audit,
 }
 impl Fields<'_> {
+    fn text(&self, tag: &Tag, b: &[u8], table: loot::Table) -> R<loot::Text> {
+        if self.ix.order().plugins()[self.rec.contributor].header.flags & 0x80 != 0 {
+            Ok(loot::Text::Localized {
+                contributor: self.rec.contributor,
+                table,
+                id: u32::from_le_bytes(exact(tag, b)?),
+            })
+        } else {
+            Ok(loot::Text::Inline(b.to_vec()))
+        }
+    }
     fn check_type(&mut self, tag: &Tag, form: Link, types: &[&Tag]) {
         let Some(id) = form else { return };
         let Some(target) = self
@@ -168,6 +185,9 @@ fn exact<const N: usize>(tag: &Tag, b: &[u8]) -> R<[u8; N]> {
 fn num(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
+fn word(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(b[at..at + 2].try_into().unwrap())
+}
 fn float(b: &[u8], at: usize) -> f32 {
     f32::from_bits(num(b, at))
 }
@@ -212,4 +232,10 @@ pub fn placed(ix: &MergedIndex, id: u32) -> R<Decoded<PlacedActor>> {
 }
 pub fn zone(ix: &MergedIndex, id: u32) -> R<Decoded<EncounterZone>> {
     read(ix, id, b"ECZN", zone::decode)
+}
+pub fn class(ix: &MergedIndex, id: u32) -> R<Decoded<Class>> {
+    read(ix, id, b"CLAS", class::decode)
+}
+pub fn npc(ix: &MergedIndex, id: u32) -> R<Decoded<Npc>> {
+    read(ix, id, b"NPC_", npc::decode)
 }
