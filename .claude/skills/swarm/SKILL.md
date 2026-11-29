@@ -41,12 +41,12 @@ One file per lane, under 60 lines. `lane-rules.md` already covers how to work, s
 
 ## 4. Review, gate, merge, one lane at a time
 
-1. **Read the report, then the diff** (`git diff master...lane-<lane>`). For a large diff, give it to an Opus reviewer with the brief and ask what breaks, what left the lane's file set and which expected values changed. Send real problems back with `bash tools/swarm.sh resume <lane> <message.md>`, which continues the lane's own session in its worktree.
-2. **Gate:** `bash tools/swarm.sh gate <lane>` merges `master` into the lane, runs the full gate there and stamps the tree that passed.
-3. **Land:** `bash tools/swarm.sh land <lane> "<merge message>"` merges that stamped tree into `master` and proves `master` is now exactly it. The gate already ran on those bytes, so it isn't run again. The message says what the lane gives the game and ends with your co-author line.
-4. **Tell the other lanes `master` moved** only if their files are affected.
+1. **Read the report, then the diff** (`git diff main...lane-<lane>`). For a large diff, give it to an Opus reviewer with the brief and ask what breaks, what left the lane's file set and which expected values changed. Send real problems back with `bash tools/swarm.sh resume <lane> <message.md>`, which continues the lane's own session in its worktree.
+2. **Gate:** `bash tools/swarm.sh gate <lane>` merges `main` into the lane, runs the full gate there and stamps the tree that passed.
+3. **Land:** `bash tools/swarm.sh land <lane> "<merge message>"` merges that stamped tree into `main` and proves `main` is now exactly it. The gate already ran on those bytes, so it isn't run again. The message says what the lane gives the game and ends with your co-author line.
+4. **Tell the other lanes `main` moved** only if their files are affected.
 
-Merging into `master` needs the owner's OK: either for that merge, or a standing rule for the wave. When the owner's rule is "after review from a Fable agent", the pre-merge reviewer runs on Fable (`model: fable`), or the Fable coordinator reads a small diff itself; an Opus review alone doesn't satisfy it. `notes/swarm/wave.md` records the rule in force, in the owner's words.
+Merging into `main` needs the owner's OK: either for that merge, or a standing rule for the wave. When the owner's rule is "after review from a Fable agent", the pre-merge reviewer runs on Fable (`model: fable`), or the Fable coordinator reads a small diff itself; an Opus review alone doesn't satisfy it. `notes/swarm/wave.md` records the rule in force, in the owner's words.
 
 ## 5. Rules that came from what went wrong
 

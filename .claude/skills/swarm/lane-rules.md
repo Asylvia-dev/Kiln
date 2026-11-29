@@ -8,7 +8,7 @@ You are the **{LANE}** lane of the Kiln swarm: a headless agent in your own git 
 - **Nobody answers questions while you run.** Take the option most consistent with `docs/DESIGN.md` and Skyrim's own data, and list it under "Decisions for the owner".
 - **Build** with `CARGO_TARGET_DIR={TARGET}` exported, through `kiln/build.sh`, using Git's bash.
 - **Line endings.** Before writing an existing file, check its line endings and keep them. The repo does no conversion.
-- **Check as you go, cheaply.** Use `bash tools/check.sh --quick` and the one or two focused checks your brief names while you work. Run the full `bash tools/check.sh` once, at the end, after `git merge master`.
+- **Check as you go, cheaply.** Use `bash tools/check.sh --quick` and the one or two focused checks your brief names while you work. Run the full `bash tools/check.sh` once, at the end, after `git merge main`.
 - **A failing check is a finding.** Fix the cause. Never loosen a threshold, re-pin an expected number, mark a test ignored or delete a check to get green. If an expected value has to change because behaviour changed on purpose, change it in its own commit and list the old and new values in your report.
 - **New checks assert what must hold,** such as an invariant, a bound with a stated reason or agreement between two code paths. Don't pin exact tick counts or measured numbers that any retune would move.
 - **Timing needs a quiet machine.** Take a benchmark only when no other `kiln-app` is running (`tasklist`), and say that it was taken alone.
@@ -19,7 +19,7 @@ You are the **{LANE}** lane of the Kiln swarm: a headless agent in your own git 
 
 ## Your last message is the report, at most 40 lines
 
-1. Branch and last commit, and whether `git merge master` and the full `tools/check.sh` passed.
+1. Branch and last commit, and whether `git merge main` and the full `tools/check.sh` passed.
 2. What changed, in five lines or fewer.
 3. What you verified, with the exact commands, and what you did not verify.
 4. Every edit outside your files.
