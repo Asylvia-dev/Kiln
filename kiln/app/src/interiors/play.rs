@@ -21,6 +21,12 @@ pub(crate) fn restored_body(ground: &Collision, save: &Save) -> Result<Body> {
     Ok(body)
 }
 
+/// What the crosshair rests on within reach.
+pub(crate) enum Aimed {
+    Object(u32),
+    Person(String),
+}
+
 impl App {
     fn notice(&mut self, line: &str) {
         println!("kiln: {line}");
@@ -72,18 +78,39 @@ impl App {
         if let Err(e) = result { self.notice(&format!("{}: {e}", match key { KeyCode::F5 => "Save failed", KeyCode::F9 => "Load failed", _ => "Activation failed" })); }
     }
 
-    pub(crate) fn activate(&mut self) -> Result<bool> {
-        if self.game.bandit.as_ref().and_then(fight::you_fell).is_some() { return Ok(false); }
-        let visits = self.game.visits.as_ref().ok_or("no active place")?;
+    /// What E would act on right now: a door or an item within reach under the crosshair, or
+    /// else a person. The prompt and the key both ask here, so they can never disagree.
+    pub(crate) fn aimed_at(&self) -> Option<Aimed> {
+        if self.game.bandit.as_ref().and_then(fight::you_fell).is_some() { return None; }
+        let visits = self.game.visits.as_ref()?;
         let eye = if self.game.body.third {
             player_body::first_eye(self.game.body.eye(1.0), self.game.cam.yaw, self.game.cam.pitch)
         } else { self.game.cam.pos };
-        let Some(form) = visits.meshes.pick_from_camera(self.game.cam.pos, self.game.cam.dir(), eye, REACH, &self.game.ground) else {
-            if let Some(name) = self.game.resident.as_ref().and_then(|r| r.identify(self.game.cam.pos, self.game.cam.dir(), eye, REACH, &self.game.ground)) {
-                self.notice(&name.to_owned());
+        if let Some(form) = visits.meshes.pick_from_camera(self.game.cam.pos, self.game.cam.dir(), eye, REACH, &self.game.ground) {
+            return Some(Aimed::Object(form));
+        }
+        self.game.resident.as_ref().and_then(|r| r.identify(self.game.cam.pos, self.game.cam.dir(), eye, REACH, &self.game.ground))
+            .map(|name| Aimed::Person(name.to_owned()))
+    }
+
+    /// The prompt for what is aimed at. A person gets a name and no verb: E only names them so far.
+    pub(crate) fn prompt(&self) -> Option<crate::hud::Aim> {
+        if self.game.body.fly || self.game.replay.is_some() { return None; }
+        match self.aimed_at()? {
+            Aimed::Object(form) => self.game.visits.as_ref()?.prompt(form).map(|(verb, name)| (Some(verb), name)),
+            Aimed::Person(name) => Some((None, name)),
+        }
+    }
+
+    pub(crate) fn activate(&mut self) -> Result<bool> {
+        let visits = self.game.visits.as_ref().ok_or("no active place")?;
+        let form = match self.aimed_at() {
+            Some(Aimed::Object(form)) => form,
+            Some(Aimed::Person(name)) => {
+                self.notice(&name);
                 return Ok(true);
             }
-            return Ok(false)
+            None => return Ok(false),
         };
         let (mut next, message) = visits.use_target(form, self.game.body.feet(1.0), self.game.cam.yaw)?;
         next.resident = self.game.resident.as_ref().map(|r| r.snapshot());

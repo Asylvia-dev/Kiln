@@ -14,6 +14,7 @@ pub mod magic;
 pub mod navmesh;
 pub mod nif;
 pub mod pex;
+pub mod swf;
 pub mod tes3;
 pub mod tes4;
 

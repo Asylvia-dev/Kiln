@@ -36,7 +36,7 @@ pub(crate) fn run(a: Args, data: PathBuf, w: world::WorldData, ground: Collision
     let ragdata = kiln_formats::nif::ragdoll(&skel_bytes).unwrap_or_else(|e| crate::modes::install_error("ragdoll", e));
     let f0 = body.feet(1.0);
     let cam_yaw = start_yaw(&w, f0);
-    let (feet0, char_yaw) = bandit_spot(&ground, f0, cam_yaw);
+    let (feet0, char_yaw) = bandit_spot(&ground, f0, cam_yaw, 3.0);
     let player_trial = Bandit::stand_up(&ch, &ragdata, feet0, char_yaw, &Default::default());
     ok &= player_body::check(&arch, &w, &ground, &ch, player_trial, f0, cam_yaw, a.shot.as_deref());
     if a.player {

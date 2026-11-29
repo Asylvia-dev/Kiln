@@ -2,6 +2,39 @@
 
 Newest first. One entry per real choice, with the reason.
 
+## 2026-11-28 — The HUD is Skyrim's own art, read from the install
+
+The owner looked at the rectangle HUD below and said it "sucks and is not stylized at all". They had asked for "an hud from Skyrim", and the install has exactly that: the HUD is a Flash movie of vector shapes, and the typeface is in another. So Kiln reads both (`kiln_formats::swf`) and paints them itself, and the entry below now describes only the fallback.
+
+- **A reader and a painter, no Flash player.** The art needs solid, gradient and bitmap fills and masks, and has no outlines or morphs in the parts drawn, so the reader keeps fills and skips outlines, counting them. No dependency was added.
+- **No script runs.** The movie's script moves the compass, empties the meters and places the brackets. Kiln does those from what the movie's frames show: health and the foe's bar close on the middle in their own timelines. Which end magicka and stamina keep is in the script alone, so it stays from memory and unverified.
+- **Painted once per window size into one texture,** at the size it is shown, so nothing is scaled on screen. A meter empties by cropping.
+- **The earlier HUD stays as the fallback** for an install whose movie is missing or refused.
+- Colours are blended in the movie's stored values while painting and linearly when laid over the game, so translucent art may sit slightly differently on the scene than in Skyrim. The owner judges that by eye.
+
+## 2026-11-28 — The HUD is Kiln's own drawing in Skyrim's arrangement
+
+The owner asked for "an hud from Skyrim or in that style that functions and displays properly". Skyrim's HUD is a Scaleform movie and its typeface is inside another, and Kiln reads neither, so the HUD is drawn from flat rectangles in Skyrim's arrangement: compass on top, the enemy's health and name under it, magicka, health and stamina along the bottom, a crosshair and an activation prompt.
+
+- **Laid out in a centred 16:9 area.** The owner's display is 3440×1440; meters pinned to the window's corners would sit at the edge of sight. A test places every piece at five window sizes and fails on an overlap or a piece off screen.
+- **Text is drawn at its size, in a face Windows ships.** The old notice text was one 24-pixel line scaled up, which goes blocky. Bahnschrift Condensed is the nearest stock face to Skyrim's; no font is bundled or installed.
+- **The prompt and the E key share one pick,** so the screen can't promise what the key won't do. It offers only what the game can do: `Open`, `Take`, and a bare name for a person, because nothing can be said to anyone yet.
+- **Names come from the install.** A door shows its destination's own name through the string tables; the bandit has no record yet, so "Bandit" is Kiln's word.
+- Unverified against the running game: that magicka keeps its left end and stamina its right as they empty. That is from memory.
+
+## 2026-11-28 — A change is judged in the window the player opens
+
+The owner played the build and said: "It feels like we have made no progress what so ever ... we can't even get down the fucking opening walk from Riverrun to Whiterun? And fight a bandit with out it being fucking janky." An audit agreed with them. On 2026-11-27, 11,800 lines went into `kiln/formats`, 4,400 into `kiln/script` and 1,500 into `kiln/app`, and that day's changelog has no line about look or feel. Every check passed, several at 0.0 mm, while the default launch stood a grey bandit three metres away who had the player at 82 health after 240 frames with no key pressed. The checks compare the code with itself; none looks at the window.
+
+So a change a player would notice is now proved in the playable window: `KILN_HOLD` walks without hands, `KILN_TRACE` records what each presented frame showed, and the before and after captures come from `--live-shot`. A new PASS line is not that proof. Four choices came from the first traces, on the owner's 3440×1440 display at 240 Hz:
+
+- **The game advances by the average of the last twelve frame times** (`frame.average`). On the road at 1600×900 the measured frame time varied by 14% and the camera's step by 15% from frame to frame; averaging brought the change between neighbouring steps from 12% to 1.6%. That evens the game's clock. It does not make frames arrive evenly: from the default start they took 13.3 to 14.0 ms at 1600×900 with the GPU otherwise idle, against a 4.2 ms refresh, and 20 ms at 3840×2160 while another program held 63% of the GPU. Holding each frame for a fixed number of refreshes, and a clean measure of what the scene costs, are the next steps and are not done. Snapping to the refresh was not chosen because the game can't tell a fixed-rate display from a variable one. Every measured time still counts once, so the clock doesn't drift. Timed replays keep the measured time.
+- **The eye never jumps in a fall.** When a fall's speed passed 2.5 m/s the eye's lag behind the feet was dropped in one tick, 17 cm across two frames in the trace. The lag now closes on the same spring in the air. A jump still places the eye on the feet exactly, which the jump-cut check requires because the sword hand is placed from it, and a landing still stops it with them.
+- **The sky's ray comes from the camera's rotation and lens.** It was rebuilt by unprojecting a point 6 cm ahead and subtracting the camera's position, which rounds differently at every step. A calculation of that rounding gives up to 2 pixels at 4K in Riverwood and 13 at the far side of the map. Measured at 3840×2160 with two shots 2.5 cm apart and no turn, the sky's mean change fell from 0.47 of 255 to 0.02, and the share of sky pixels changing by more than 2 from 2% to none. The same loss remains in positions rebuilt from depth and in every vertex; camera-relative drawing is the fix and is not done.
+- **The bandit waits 18 m ahead in play** (`bandit.waits`), beyond the 12 m at which he takes the player on. Checks and road modes keep three metres.
+
+The meters follow Skyrim's layout and its rule of showing a meter only while it is in use. Proposed and not decided, because the 2026-11-26 order was the owner's: playable work on the Riverwood to Whiterun walk and the bandit fight comes before more readers.
+
 ## 2026-11-27 — Scripts run one stack at a time, as plain data, and say which rules are unverified
 
 `kiln-script` keeps frames, stacks, instances and arrays as plain data with no closures, so a later lane can save them. The stack at the head of the queue runs until it ends, waits on a latent call or spends its budget, and a stack that spent its budget continues first: the game never interleaves two stacks inside a script, and the first version, which gave each stack one instruction a turn, let two events read the same stale value. An event's handler is chosen when its stack starts, so a second event sees the state the first one left. A new instance starts in its nearest ancestor's auto state; 55 installed classes rely on that and a test that computed its expected answers the interpreter's own way missed it, so the probe's answers now come from freshly parsed files. A failed object cast gives none and records nothing, as the game does. Strings stop at 65,535 bytes and the error list at 1,024 entries; those caps are Kiln's. Not modelled yet: what the game does with a script's lock while a stack waits or calls into another script, and fairness between objects (one long stack delays every other object's). `kiln/script/RULES.md` lists these beside the rules whose source could not be opened, float comparison tolerance among them.

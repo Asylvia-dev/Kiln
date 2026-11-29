@@ -292,3 +292,9 @@ fight.fallen_lift = 0.3
 # Seconds the fallen view takes to rise to that height
 fight.fallen_settle = 0.6
 
+# How far ahead of you he waits when a game starts (m); applies at the next start
+bandit.waits = 18
+
+# Frame times the game's clock averages, 1 to 32; 1 moves by each frame's own measured time
+frame.average = 12
+

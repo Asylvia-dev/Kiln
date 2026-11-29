@@ -191,10 +191,14 @@ fn world_from_depth(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     let w = g.inv_view_proj * ndc;
     return w.xyz / w.w;
 }
+// The ray through a pixel, from the camera's rotation and lens alone. Unprojecting a point six
+// centimetres ahead and subtracting the camera's position rounded the ray by up to two pixels at
+// 4K in Riverwood and thirteen across the map, differently at every step: the sky shook as you walked.
 fn view_dir_from_uv(uv: vec2<f32>) -> vec3<f32> {
-    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.5, 1.0);
-    let w = g.inv_view_proj * ndc;
-    return normalize(w.xyz / w.w - g.cam_pos.xyz);
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - g.jitter.xy;
+    let lens_y = g.proj.x * 2.0 * g.screen.w;
+    let ray = vec3<f32>(ndc.x * g.screen.x * g.screen.w / lens_y, ndc.y / lens_y, -1.0);
+    return normalize(ray * mat3x3<f32>(g.view[0].xyz, g.view[1].xyz, g.view[2].xyz));
 }
 
 // ---- Atmosphere (Hillaire 2020, "A Scalable and Production Ready Sky and Atmosphere Rendering

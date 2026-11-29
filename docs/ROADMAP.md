@@ -51,6 +51,8 @@ The [exterior guide](EXTERIORS.md) has the numbers.
 
 **Order, set on 2026-11-26.** Before any of these grows, the engine gets its spine: load order in the game, an actor runtime, one physics world per area, and `main.rs` split into game state and modes. Morrowind, Oblivion and Hammerfell are paused until then (see the [decision log](DECISIONS.md)).
 
+**2026-11-28.** The owner played the result and found the game no further on: most of the spine so far is readers and an interpreter that nothing in the game uses. Proposed, for the owner to confirm: the next work is what they meet on the walk from Riverwood to Whiterun and in the bandit fight, and a reader or the interpreter grows only when one of those needs it. The first such job is a bandit built from his own NPC record, which the actor reader can now supply.
+
 These are proposed milestones. The two small reader experiments can start as soon as the road works, before the save format is settled. Full province work can follow the Skyrim milestones.
 
 | Milestone | First playable proof | What to expand after it passes |

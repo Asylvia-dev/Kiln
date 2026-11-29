@@ -45,6 +45,9 @@ bash kiln/build.sh run --release -p kiln-formats --example sound_probe -- "$DATA
 echo "== compiled scripts, and which archive or loose file each asset comes from"
 bash kiln/build.sh run --release -p kiln-formats --example pex_probe -- "$DATA"
 bash kiln/build.sh run --release -p kiln-formats --example asset_probe -- "$DATA"
+echo "== Skyrim's own HUD movie and font, and its art painted at five window sizes"
+bash kiln/build.sh run --release -p kiln-formats --example swf_probe -- "$DATA"
+SKYRIM_DATA="$DATA" bash kiln/build.sh test --release -p kiln-app installed_skyrim_hud_fits_every_window -- --ignored
 echo "== placed actors and the NPC records they stand on"
 bash kiln/build.sh run --release -p kiln-formats --example actor_probe -- "$DATA"
 echo "== every script's state functions and every quest stage on the interpreter"

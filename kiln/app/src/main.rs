@@ -45,6 +45,7 @@ mod block_check;
 mod body_check;
 mod carry_check;
 mod fight_check;
+mod pace;
 mod jump_cut_check;
 mod magic_check;
 mod magic_data;
@@ -157,9 +158,9 @@ fn start_yaw(w: &world::WorldData, feet: Vec3) -> f32 {
     }).unwrap_or(0.0)
 }
 
-/// Where the bandit stands: about three metres in front of you on level, open ground (both feet
+/// Where the bandit stands: about `ahead` metres in front of you on level, open ground (both feet
 /// on the same surface, not half on a rock), facing you. Shared by the game and `--body`.
-fn bandit_spot(ground: &Collision, feet: Vec3, yaw: f32) -> (Vec3, f32) {
+fn bandit_spot(ground: &Collision, feet: Vec3, yaw: f32, ahead: f32) -> (Vec3, f32) {
     let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
     let side = Vec3::new(fwd.z, 0.0, -fwd.x);
     let level = |p: Vec3| -> Option<f32> {
@@ -182,18 +183,19 @@ fn bandit_spot(ground: &Collision, feet: Vec3, yaw: f32) -> (Vec3, f32) {
         let clear = ground.collide(p.x, f, p.z, 0.6) == (p.x, p.z);
         (hi - lo < 0.06 && clear).then_some(f)
     };
-    for ring in 0..12 {
+    // A far spot may fall inside a house or a fence line: look wider there before giving up.
+    for ring in 0..(ahead * 4.0) as usize {
         let r = ring as f32 * 0.25;
         let steps = (ring * 6).max(1);
         for k in 0..steps {
             let a = k as f32 / steps as f32 * std::f32::consts::TAU;
-            let p = feet + fwd * 3.0 + side * (a.cos() * r) + fwd * (a.sin() * r);
+            let p = feet + fwd * ahead + side * (a.cos() * r) + fwd * (a.sin() * r);
             if let Some(y) = level(p) {
                 return (Vec3::new(p.x, y, p.z), yaw + std::f32::consts::PI);
             }
         }
     }
-    let at = feet + fwd * 3.0;
+    let at = feet + fwd * ahead;
     let t = ground.terrain(at.x, at.z).unwrap_or(feet.y);
     (Vec3::new(at.x, t, at.z), yaw + std::f32::consts::PI)
 }
@@ -406,6 +408,11 @@ fn main() {
         province_avatar_data: a.world.and_then(|_| world::find_data_dir(None)),
         sounds: session.as_ref().map(|s| audio::Sounds::load(&s.assets)),
         noise: 0, hud: None,
+        hold: std::env::var("KILN_HOLD").unwrap_or_default().chars().filter_map(|c| Some(match c {
+            'w' => KeyCode::KeyW, 'a' => KeyCode::KeyA, 's' => KeyCode::KeyS, 'd' => KeyCode::KeyD, '+' => KeyCode::ShiftLeft, _ => return None,
+        })).collect(),
+        trace: std::env::var_os("KILN_TRACE").and_then(|p| std::fs::File::create(p).ok()).map(std::io::BufWriter::new),
+        pace: Default::default(), aim_wait: 0.0,
     };
     app.game.swing.tune = app.game.tune.value.swing;
     event_loop.run_app(&mut app).expect("run");
@@ -449,7 +456,7 @@ impl Bandit {
         let ch = body::Character::load(arch, SKELETON, &BANDIT).ok()?;
         let rag = kiln_formats::nif::ragdoll(&arch.read(SKELETON).ok()??).ok()?;
         let opponent_yaw = if stationary { cam.yaw + std::f32::consts::PI } else { cam.yaw };
-        let (home, yaw) = bandit_spot(ground, body.feet(1.0), opponent_yaw);
+        let (home, yaw) = bandit_spot(ground, body.feet(1.0), opponent_yaw, if stationary { 3.0 } else { tune.bandit_waits.max(1.5) });
         let mut rd = Bandit::stand_up(&ch, &rag, home, yaw, &tune.stance);
         let sword_mesh = body::Prop::load(arch, SWORD, &["Scb"]).ok()?;
         let mut player = player_body::PlayerBody::load(arch).map_err(|e| eprintln!("kiln: no player model: {e}")).ok();
@@ -520,6 +527,14 @@ struct App {
     noise: u32,
     /// The fight's health bars, drawn over the finished frame.
     hud: Option<hud::Hud>,
+    /// `KILN_HOLD=ws...` holds movement keys (w a s d, `+` for sprint) so a walk in the real window
+    /// needs no hands, and `KILN_TRACE=file` writes each presented frame's measured and used time
+    /// step, tick fraction and camera.
+    hold: Vec<KeyCode>,
+    trace: Option<std::io::BufWriter<std::fs::File>>,
+    pace: pace::Pace,
+    /// Seconds until the HUD next asks what the crosshair rests on.
+    aim_wait: f32,
 }
 
 impl App {
@@ -579,6 +594,33 @@ impl App {
         }
     }
 
+    /// What the HUD shows of the game this frame.
+    pub(crate) fn hud_view(&self) -> hud::View {
+        let fight = self.game.bandit.as_ref().and_then(|b| b.fight.as_ref());
+        let p = &self.game.body.cur;
+        let you = hud::Vitals {
+            health: fight.map_or(1.0, |f| f.you.fraction()),
+            magicka: self.game.magic.as_ref().map_or(1.0, |m| m.cast.magicka_left()),
+            stamina: if p.max_stamina > 0.0 { (p.stamina / p.max_stamina).clamp(0.0, 1.0) } else { 1.0 },
+        };
+        // The bandit has no record yet, so his name is ours.
+        let foe = fight.map(|f| {
+            let to_him = f.foe.walker.feet(1.0) - self.game.body.feet(1.0);
+            hud::Foe {
+                name: "Bandit", health: f.foe.health.fraction(),
+                engaged: to_him.with_y(0.0).length() < 6.0 || f.over.is_some(),
+                hostile: f.foe.health.fraction() > 0.0 && !matches!(f.foe.brain.plan, kiln_core::ai::Plan::Stand | kiln_core::ai::Plan::Down),
+                bearing: to_him.x.atan2(-to_him.z).to_degrees(),
+            }
+        });
+        let menu = self.game.magic.as_ref().is_some_and(|m| m.book.open);
+        let fallen = self.game.bandit.as_ref().and_then(fight::you_fell).is_some();
+        hud::View {
+            on: self.game.replay.is_none() && !menu, you, foe,
+            heading: -self.game.cam.yaw.to_degrees(), crosshair: !self.game.body.fly && !fallen,
+        }
+    }
+
     fn update(&mut self, dt: f32) {
         if self.game.magic.as_ref().is_some_and(|m| m.book.open) { return; }
         self.game.tune_poll -= dt;
@@ -610,7 +652,7 @@ impl App {
                 b.rd.hit(body, at, dir * imp, &st);
             }
         }
-        let k = |c| self.keys.contains(&c);
+        let k = |c| self.keys.contains(&c) || self.hold.contains(&c);
         let axis = |pos: KeyCode, neg: KeyCode| (k(pos) as i32 - k(neg) as i32) as f32;
         let (mx, mz) = (axis(KeyCode::KeyD, KeyCode::KeyA), axis(KeyCode::KeyW, KeyCode::KeyS));
         let (shift_held, space_held) = (k(KeyCode::ShiftLeft), k(KeyCode::Space));
@@ -691,7 +733,15 @@ impl ApplicationHandler for App {
         config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         let mut gpu = Gpu::new(&adapter, config.format);
-        self.hud = Some(hud::Hud::new(&gpu.device, config.format));
+        let mut hud = hud::Hud::new(&gpu.device, config.format);
+        // Skyrim's own HUD art and font, from the install. Without them Kiln draws its own.
+        if let Some(files) = &self.game.files {
+            match hud::Source::load(files.assets()) {
+                Ok(source) => hud.wear(source),
+                Err(e) => eprintln!("kiln: drawing Kiln's own HUD: {e}"),
+            }
+        }
+        self.hud = Some(hud);
         surface.configure(&gpu.device, &config);
         let files = self.game.files.clone();
         if let Some(files) = files.as_ref().filter(|_| self.game.replay.is_none()) {
@@ -824,8 +874,10 @@ impl ApplicationHandler for App {
                 let now = std::time::Instant::now();
                 let timing = self.game.replay.is_some();
                 let stamp = || timing.then(std::time::Instant::now);
-                let dt = (now - self.last).as_secs_f32().min(0.1);
+                let measured = (now - self.last).as_secs_f32().min(0.1);
                 self.last = now;
+                // Timed replays keep the measured time: their frame records are compared run to run.
+                let dt = if timing { measured } else { self.pace.step(measured, self.game.tune.value.frame_average) };
                 if self.frames > 0 {
                     if let (Some(stream), Some(s)) = (&mut self.game.stream, &mut self.state) {
                         let p = self.game.body.cur;
@@ -840,6 +892,13 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.update(dt);
+                // What E would act on, asked ten times a second: often enough to feel immediate.
+                self.aim_wait -= dt;
+                if self.aim_wait <= 0.0 {
+                    self.aim_wait = 0.1;
+                    let aim = self.prompt();
+                    if let Some(hud) = &mut self.hud { hud.aim(aim); }
+                }
                 if let Some(hud) = &mut self.hud { hud.advance(dt); }
                 if self.game.failure.is_some() { el.exit(); return; }
                 let Some(s) = &self.state else { return };
@@ -905,12 +964,13 @@ impl ApplicationHandler for App {
                     s.gpu.set_pushers(&push);
                 }
                 let cam = Camera { pos: self.game.cam.pos, yaw: self.game.cam.yaw + self.game.kick.0, pitch: self.game.cam.pitch + self.game.kick.1, fov_y: self.game.cam.fov_y };
-                s.gpu.render(&view, &s.depth, &cam, s.config.width as f32 / s.config.height as f32);
-                if let (Some(hud), Some(f)) = (&mut self.hud, self.game.bandit.as_ref().and_then(|b| b.fight.as_ref())) {
-                    let (you, him) = (self.game.body.feet(1.0), f.foe.walker.feet(1.0));
-                    let engaged = (you - him).with_y(0.0).length() < 6.0 || f.over.is_some();
-                    hud.bars.update(f.you.fraction(), f.foe.health.fraction(), engaged, dt);
+                if let Some(t) = &mut self.trace {
+                    use std::io::Write;
+                    let _ = writeln!(t, "{measured},{dt},{},{},{},{},{},{}", self.game.body.acc, cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch);
                 }
+                s.gpu.render(&view, &s.depth, &cam, s.config.width as f32 / s.config.height as f32);
+                let shown = self.hud_view();
+                if let Some(hud) = &mut self.hud { hud.frame(shown, dt); }
                 if let Some(hud) = &mut self.hud {
                     hud.panel = self.game.magic.as_ref().map(|m| m.book.rects(s.config.width as f32, s.config.height as f32)).unwrap_or_default();
                     hud.draw(&s.gpu.device, &s.gpu.queue, &view, s.config.width, s.config.height);
@@ -957,12 +1017,14 @@ impl ApplicationHandler for App {
                         self.game.failure = Some("frame limit truncated the road benchmark".into());
                     } else if let Some(path) = &self.shot_path {
                         let (w, h) = (s.config.width, s.config.height);
-                        let bars = self.hud.as_ref().map(|hud| hud.rects(w as f32, h as f32)).unwrap_or_default();
-                        let written = if bars.is_empty() { s.gpu.screenshot(&cam, w, h, std::path::Path::new(path)) } else {
-                            // The health bars are an overlay on the window; stamp them into the capture too.
-                            let mut rgba = s.gpu.capture(&cam, w, h);
-                            hud::stamp(&mut rgba, w, h, &bars);
-                            gpu::write_png(std::path::Path::new(path), w, h, &rgba)
+                        let written = match &self.hud {
+                            // The HUD is an overlay on the window; stamp it into the capture too.
+                            Some(hud) => {
+                                let mut rgba = s.gpu.capture(&cam, w, h);
+                                hud.stamp_onto(&mut rgba, w, h);
+                                gpu::write_png(std::path::Path::new(path), w, h, &rgba)
+                            }
+                            None => s.gpu.screenshot(&cam, w, h, std::path::Path::new(path)),
                         };
                         match written {
                             Ok(()) => println!("kiln: playable view written to {path}"),

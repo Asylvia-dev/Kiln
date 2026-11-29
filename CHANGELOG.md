@@ -2,6 +2,19 @@
 
 What changed for someone playing, newest first. One line per change, in a player's words.
 
+## 2026-11-28
+
+- You start in Riverwood with nobody on top of you. The bandit waits 18 metres ahead and takes you on when you walk up to him. `bandit.waits` in `tune.txt` sets the distance.
+- A steady walk advances by steady steps instead of following each frame's uneven timing (`frame.average` in `tune.txt`; 1 is the old behaviour). The game still draws fewer frames than a 240 Hz display shows, so motion is not fully smooth yet.
+- Walking off a ledge no longer drops your view in a single frame as the fall begins.
+- The clouds no longer shift when you move without turning.
+- Magicka, health and stamina meters sit along the bottom of the screen. Each appears when it drops or a fight starts and fades once it is full.
+- A compass runs along the top of the screen and turns with you. Once the bandit has taken you on, a red mark shows which way he is, and his health and name sit under the compass.
+- Look at a door or a loose item within reach and the screen says what E will do: "E Open, Riverwood Trader", "E Take, Iron Mace". Looking at Embry shows his name.
+- A small crosshair marks the middle of the view.
+- The HUD keeps its place and its sharpness at any window size, and stays in the middle on an ultrawide display.
+- The HUD is Skyrim's own: the compass with its knotwork ends, the framed magicka, health and stamina meters, the enemy's bar and the brackets round his name, the crosshair, and the game's Futura lettering, all read from your install.
+
 ## 2026-11-27
 
 - You can shrink Kiln to a tiny window, minimise it and restore it without crashing. The game pauses while minimised.

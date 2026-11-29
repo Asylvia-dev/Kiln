@@ -31,6 +31,8 @@ pub(super) struct Visits {
     city: Arc<WorldFiles>,
     objects: BTreeMap<Place, Vec<Target>>,
     names: HashMap<u32, String>,
+    /// What the install calls each place a door leads to, for the prompt.
+    place_names: BTreeMap<Place, String>,
     pub save: Save,
     pub meshes: ActivationMeshes,
     inventory_cursor: usize,
@@ -77,7 +79,18 @@ impl Visits {
         if gates.is_empty() { return Err("WhiterunWorld has no reciprocal Tamriel gate".into()); }
         objects.insert(city_place, gates);
         Self::reconcile(&objects, &mut save)?;
-        let mut visits = Self { tamriel: files.clone(), city, objects, names, save, meshes: Default::default(), inventory_cursor: 0 };
+        // A place's name is its record's FULL, through the string tables of the plugin that
+        // supplied it. A door whose place has none still opens; its prompt says "Door".
+        let strings = esm::strings::Strings::load(ix, files.assets(), "english")
+            .map_err(|e| eprintln!("kiln: door prompts have no place names: {e}")).ok();
+        let place_names = objects.keys().filter_map(|&place| {
+            let rec = ix.get(place.global)?;
+            let data = ix.data(rec).ok()?;
+            let full = esm::subrecords(&data).into_iter().find(|(tag, _)| tag == b"FULL")?.1;
+            let text = strings.as_ref()?.text(rec, esm::strings::Table::Strings, full).ok()??;
+            Some((place, text.utf8_or_windows1252().into_owned())).filter(|(_, name)| !name.is_empty())
+        }).collect();
+        let mut visits = Self { tamriel: files.clone(), city, objects, names, place_names, save, meshes: Default::default(), inventory_cursor: 0 };
         visits.meshes = visits.targets(visits.files_for(visits.save.place), &visits.save)?;
         Ok(visits)
     }
@@ -136,6 +149,18 @@ impl Visits {
             .filter(|t| !save.is_taken(&save.place.reference(t.reference.form)))
             .map(|t| t.reference.clone()).collect();
         files.activation_meshes(&refs)
+    }
+
+    /// What E does to `form` and what it is called, as the prompt shows it before you press.
+    pub fn prompt(&self, form: u32) -> Option<(&'static str, String)> {
+        let target = self.objects.get(&self.save.place)?.iter().find(|t| t.reference.form == form)?;
+        Some(match target.destination {
+            Some(place) => ("Open", self.place_names.get(&place).cloned().unwrap_or_else(|| "Door".into())),
+            None => {
+                let (name, count) = (self.names.get(&target.reference.base)?, target.reference.count);
+                ("Take", if count == 1 { name.clone() } else { format!("{name} ({count})") })
+            }
+        })
     }
 
     pub fn use_target(&self, form: u32, feet: Vec3, yaw: f32) -> Result<(Save, Option<String>)> {

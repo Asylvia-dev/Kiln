@@ -34,6 +34,10 @@ pub struct Tuning {
     pub splash_impulse_ratio: f32,
     pub regen_fraction_s: f32,
     pub regen_delay_s: f32,
+    /// How far ahead the bandit waits when a game starts (m), and how many frame times the game's
+    /// clock averages.
+    pub bandit_waits: f32,
+    pub frame_average: f32,
 }
 
 impl Default for Tuning {
@@ -41,7 +45,7 @@ impl Default for Tuning {
         let t = kiln_core::tune::DEFAULTS;
         let magic = kiln_core::magic::MagicTune::default();
         use kiln_core::tune::*;
-        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0, fight: Default::default(), projectile_mass_kg: magic.mass_kg, splash_impulse_ratio: magic.splash_impulse_ratio, regen_fraction_s: magic.regen_fraction_s, regen_delay_s: magic.regen_delay_ticks as f32 * crate::DT }
+        Tuning { stance: Stance::default(), shove: 80.0, hard_hit: 220.0, push_nudge: 1.5, walk_speed: t[WALK_SPEED], sprint_mult: t[SPRINT_MULT], jump_speed: t[JUMP_SPEED], ground_friction: t[GROUND_FRICTION], air_control: t[AIR_CONTROL], sword: SwordTune::default(), swing: kiln_core::swing::SwingTune::default(), swing_dead_zone: 8.0, combat: CombatTune::default(), hitstop: 1.0, kick: 1.0, fight: Default::default(), projectile_mass_kg: magic.mass_kg, splash_impulse_ratio: magic.splash_impulse_ratio, regen_fraction_s: magic.regen_fraction_s, regen_delay_s: magic.regen_delay_ticks as f32 * crate::DT, bandit_waits: 18.0, frame_average: 12.0 }
     }
 }
 
@@ -135,6 +139,8 @@ macro_rules! fields {
             ("bandit.guard_hold", fight.ai.guard_hold, "How long he keeps his guard up after your attack (s)"),
             ("bandit.strafe", fight.ai.strafe, "His sideways drift while circling (share of walk speed)"),
             ("bandit.aggro", fight.ai.aggro, "Beyond this distance he lets you go and waits (m)"),
+            ("bandit.waits", bandit_waits, "How far ahead of you he waits when a game starts (m); applies at the next start"),
+            ("frame.average", frame_average, "Frame times the game's clock averages, 1 to 32; 1 moves by each frame's own measured time"),
             ("bandit.give_up", fight.ai.give_up, "Once he has taken you on, how far he follows you (along his path) before he gives up (m)"),
             ("bandit.too_close", fight.ai.too_close, "Closer than this he backs off (m)"),
             ("bandit.defend_range", fight.ai.defend_range, "He answers attacks started within this distance (m)"),

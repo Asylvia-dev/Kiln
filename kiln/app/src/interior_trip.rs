@@ -154,7 +154,7 @@ impl App {
         self.walk_and_use(MACE, false)?;
         self.game.check_inventory()?;
         self.check_room(false)?;
-        check(self.hud.as_ref().is_some_and(|h| h.rects(1600.0, 900.0).len() > 24), "pickup produced no HUD text")?;
+        check(self.hud.as_ref().is_some_and(|h| h.notice_showing()), "pickup produced no HUD text")?;
         println!("PASS took the single Iron Mace; its placed and activatable geometry disappeared");
         self.walk_and_use(RETURN_DOOR, false)?;
         self.game.check_marker(Place::world(TAMRIEL), EXIT)?;
@@ -176,7 +176,7 @@ impl App {
         let line = self.game.visits.as_mut().ok_or("missing inventory")?.inventory_line();
         check(line == "Inventory 1/1   Iron Mace ×1", format!("unexpected restored inventory display: {line}"))?;
         self.visit_key(KeyCode::KeyI);
-        check(self.hud.as_ref().is_some_and(|h| h.rects(1600.0, 900.0).len() > 24), "I did not show the restored inventory")?;
+        check(self.hud.as_ref().is_some_and(|h| h.notice_showing()), "I did not show the restored inventory")?;
         println!("PASS fresh process restored the exterior door position, yaw and exact inventory entry");
         self.walk_and_use(FRONT_DOOR, false)?;
         self.game.check_marker(Place::interior(TRADER), ENTRY)?;
@@ -271,6 +271,22 @@ impl App {
                 }
                 let feet = self.game.body.feet(1.0);
                 let before = self.game.snapshot();
+                // The prompt names what E is about to act on, from the same pick E uses.
+                let prompt = self.prompt();
+                let Some((Some(verb), name)) = &prompt else { return Err(format!("no prompt for selectable form {form:06X}: {prompt:?}").into()) };
+                check(*verb == if form == MACE { "Take" } else { "Open" } && !name.is_empty() && (form != MACE || name == "Iron Mace"),
+                    format!("wrong prompt for {form:06X}: {verb} {name}"))?;
+                println!("PASS prompt for {form:06X}: E {verb}, {name}");
+                if let (Some(path), true) = (self.shot_path.as_deref().map(Path::new), form == FRONT_DOOR) {
+                    let (shown, hud, gpu) = (self.hud_view(), self.hud.as_mut().ok_or("no HUD")?, &self.state.as_ref().ok_or("no renderer")?.gpu);
+                    hud.aim(prompt.clone());
+                    hud.frame(shown, 1.0);
+                    let mut rgba = gpu.capture(&self.game.cam, 1600, 900);
+                    hud.stamp_onto(&mut rgba, 1600, 900);
+                    let out = path.with_file_name(format!("{}-door-prompt.png", path.file_stem().and_then(|s| s.to_str()).unwrap_or("trip")));
+                    crate::gpu::write_png(&out, 1600, 900, &rgba)?;
+                    println!("kiln: door prompt shot {}", out.display());
+                }
                 let pixels = (form == MACE).then(|| PickupPixels::capture(self, target)).transpose()?;
                 self.visit_key(KeyCode::KeyE);
                 let after = self.game.snapshot();

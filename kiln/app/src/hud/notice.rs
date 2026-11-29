@@ -46,10 +46,15 @@ impl Notice {
         self.remaining = (self.remaining - dt).max(0.0);
     }
 
-    pub fn append(&self, out: &mut Vec<Rect>, w: f32, h: f32) {
+    pub fn showing(&self) -> bool {
+        self.remaining > 0.0 && !self.runs.is_empty()
+    }
+
+    /// Drawn in the top-left of the centred 16:9 area that starts `x0` pixels in and is `w` wide.
+    pub fn append(&self, out: &mut Vec<Rect>, x0: f32, w: f32, h: f32) {
         if self.remaining == 0.0 || self.runs.is_empty() || w <= 0.0 || h <= 0.0 { return; }
         let scale = (h / 1080.0).max(0.8).min(w * 0.90 / (self.width + 16.0));
-        let (left, top) = ((w * 0.042).round(), (h * 0.08).round());
+        let (left, top) = ((x0 + w * 0.042).round(), (h * super::pieces::NOTICE_TOP).round());
         let fade = (self.remaining / 0.35).min(1.0);
         out.push(Rect { x0: left - 8.0 * scale, y0: top, x1: left + (self.width + 8.0) * scale,
             y1: top + HEIGHT as f32 * scale, rgba: [0.014, 0.013, 0.012, fade * 0.64] });
@@ -90,30 +95,36 @@ extern "system" {
 }
 
 pub(super) fn raster(text: &[u16]) -> Option<Vec<u32>> {
-    let bitmap = BitmapInfo { size: std::mem::size_of::<BitmapInfo>() as u32, width: WIDTH as i32,
-        height: -(HEIGHT as i32), planes: 1, bits_per_pixel: 32, ..Default::default() };
-    let face: Vec<_> = "Segoe UI\0".encode_utf16().collect();
+    raster_sized(text, "Segoe UI", 24, 500, WIDTH, HEIGHT)
+}
+
+/// One left-aligned, vertically centred line in `face` at `px` pixels, as `width` × `height`
+/// coverage. Windows substitutes another face without saying so when `face` is not installed.
+pub(super) fn raster_sized(text: &[u16], face: &str, px: i32, weight: i32, width: usize, height: usize) -> Option<Vec<u32>> {
+    let bitmap = BitmapInfo { size: std::mem::size_of::<BitmapInfo>() as u32, width: width as i32,
+        height: -(height as i32), planes: 1, bits_per_pixel: 32, ..Default::default() };
+    let face: Vec<_> = face.encode_utf16().chain([0]).collect();
     let mut bits = std::ptr::null_mut();
-    let mut bounds = [0, 0, WIDTH as i32, HEIGHT as i32];
+    let mut bounds = [0, 0, width as i32, height as i32];
     // SAFETY: the DC and both selected objects belong to this thread. The bitmap
-    // has WIDTH × HEIGHT DWORDs, retained through the flush and copy. GDI objects
+    // has width × height DWORDs, retained through the flush and copy. GDI objects
     // are restored and released even if creating or drawing the line fails.
     unsafe {
         let dc = CreateCompatibleDC(0);
         if dc == 0 { return None; }
         let dib = CreateDIBSection(dc, &bitmap, 0, &mut bits, 0, 0);
-        let font = CreateFontW(-24, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr());
+        let font = CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr());
         let mut pixels = None;
         if dib != 0 && !bits.is_null() && font != 0 {
             let old_dib = SelectObject(dc, dib);
             let old_font = SelectObject(dc, font);
             if old_dib != 0 && old_font != 0 {
-                bits.write_bytes(0, WIDTH * HEIGHT);
+                bits.write_bytes(0, width * height);
                 SetTextColor(dc, 0x00ff_ffff);
                 SetBkColor(dc, 0);
                 // DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS.
                 if DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut bounds, 0x8824) != 0 && GdiFlush() != 0 {
-                    pixels = Some(std::slice::from_raw_parts(bits, WIDTH * HEIGHT).to_vec());
+                    pixels = Some(std::slice::from_raw_parts(bits, width * height).to_vec());
                 }
             }
             if old_font != 0 { SelectObject(dc, old_font); }
@@ -135,17 +146,17 @@ mod tests {
         let mut notice = Notice::default();
         let mut rects = Vec::new();
         notice.show("Taken: Sweetroll");
-        notice.append(&mut rects, 1280.0, 720.0);
+        notice.append(&mut rects, 0.0, 1280.0, 720.0);
         assert!(rects.len() > 24, "expected a background and readable glyph runs");
         let first_alpha = rects[0].rgba[3];
         assert!(rects.iter().all(|r| r.x0 >= 0.0 && r.x1 <= 1280.0 && r.y0 >= 0.0 && r.y1 <= 720.0));
         notice.advance(2.6);
         rects.clear();
-        notice.append(&mut rects, 1280.0, 720.0);
+        notice.append(&mut rects, 0.0, 1280.0, 720.0);
         assert!(rects[0].rgba[3] < first_alpha);
         notice.advance(0.3);
         rects.clear();
-        notice.append(&mut rects, 1280.0, 720.0);
+        notice.append(&mut rects, 0.0, 1280.0, 720.0);
         assert!(rects.is_empty());
     }
 }

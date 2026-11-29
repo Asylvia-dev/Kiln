@@ -43,7 +43,7 @@ pub fn run(data: &Path, world: &WorldData, ground: &Collision, feet: Vec3) -> Re
         .unwrap_or_else(|| install_error("find bandit skeleton", SKELETON));
     let skeleton = installed("read bandit ragdoll", nif::ragdoll(&bytes));
     let yaw = start_yaw(world, feet);
-    let (home, facing) = bandit_spot(ground, feet, yaw);
+    let (home, facing) = bandit_spot(ground, feet, yaw, 3.0);
     let scene = Scene { ground, character: &character, skeleton: &skeleton, feet, home, facing };
     let first = scene.cast(&spell, fire.missile, true)?;
     let second = scene.cast(&spell, fire.missile, false)?;

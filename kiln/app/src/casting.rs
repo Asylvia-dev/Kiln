@@ -90,6 +90,11 @@ impl Casting {
 
     pub fn queue(&mut self, edge: Edge) { self.edges.push(edge); }
 
+    /// Magicka left, as a share of the full pool.
+    pub fn magicka_left(&self) -> f32 {
+        (self.caster.magicka / POOL).clamp(0.0, 1.0)
+    }
+
     pub fn has_sword(&self) -> bool {
         self.caster.hands.iter().any(|h| matches!(h.equipped(), Equipped::Sword))
     }
